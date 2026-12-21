@@ -364,7 +364,7 @@ impl App {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
         if theme::active(ui.ctx()) == theme::PalId::LeSserafim {
-            ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 176));
+            ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 52));
         } else {
             ui.painter().rect_filled(rect, 0, p.ground);
         }
