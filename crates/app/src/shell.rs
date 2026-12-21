@@ -1084,10 +1084,10 @@ pub fn drag_window_area(ui: &egui::Ui, rect: Rect, id: &str) {
 /// translucent over the LE SSERAFIM photo backdrop, solid for other themes.
 #[cfg(target_os = "windows")]
 pub fn window_titlebar(ui: &mut egui::Ui) {
-    let ctx = ui.ctx();
+    let ctx = ui.ctx().clone();
     let p = theme::pal(ui);
     let rect = ui.max_rect();
-    let le = theme::active(ctx) == theme::PalId::LeSserafim;
+    let le = theme::active(&ctx) == theme::PalId::LeSserafim;
     let fill = if le { Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 42) } else { p.ground };
     ui.painter().rect_filled(rect, 0, fill);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
