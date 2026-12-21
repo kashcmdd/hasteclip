@@ -68,6 +68,7 @@ mod meter;
 mod moments;
 mod nav;
 mod nitro_share;
+mod nitrowake;
 mod picture;
 mod placement_ui;
 mod player;
@@ -177,6 +178,7 @@ fn main() -> eframe::Result<()> {
             if let Err(e) = autostart::set(false) {
                 log::warn!("couldn't take HasteClip off the startup list: {e}");
             }
+            crate::nitrowake::uninstall();
         })
         .run();
     #[cfg(target_os = "linux")]
@@ -211,6 +213,12 @@ fn main() -> eframe::Result<()> {
     // instance: the real one beside it may be an older build using them.)
     if !test_instance {
         proxy::forget_kept();
+    }
+    // Windows: the bundled NitroWake tray app installs itself and starts on
+    // the first launch, so the wake phrase works with no extra step.
+    #[cfg(windows)]
+    if !test_instance && tray::build_folder().is_none() {
+        nitrowake::ensure_installed();
     }
     // Started with the computer: straight to the tray, unless it's set to
     // open its window then (Settings' Start in the tray), so the settings

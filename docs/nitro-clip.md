@@ -42,7 +42,9 @@ fork's branding (see upstream `TRADEMARKS.md`).
   actions. The token is sent only in the `Authorization` header and is never
   logged or put in a URL. Upstream “Share with a link” is untouched.
 - **NitroWake wake phrase.** `wake/` contains a small self-contained .NET 9
-  Windows tray app (`NitroWake.exe`, `System.Speech`) listening offline for
+  Windows tray app (`NitroWake.exe`, `System.Speech`) bundled into the NitroClip
+  Windows installer/portable package and auto-installed, auto-started (per-user
+  Run key) and removed on uninstall so there is no manual setup step. It listens offline for
   **“jarvis give me a blumbkin”** (pronounced *blum-kin*) and sending
   `{"do":"save_clip"}` over NitroClip's local control API on
   `127.0.0.1:52131`. It accepts fuzzy variants (`jervis`, `gimme`, `blumkin`,

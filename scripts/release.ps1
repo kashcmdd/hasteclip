@@ -8,7 +8,8 @@
 #   pwsh scripts/release.ps1 -Version 0.0.1-local
 # Needs Rust, and `vpk` (dotnet tool install -g vpk --version 1.2.161).
 param(
-    [Parameter(Mandatory)][string]$Version
+    [Parameter(Mandatory)][string]$Version,
+    [string]$WakeExe = ''
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -40,6 +41,12 @@ try {
     Set-Content Cargo.lock $lock -NoNewline
 }
 Copy-Item target\release\hasteclip.exe $stage
+if ($WakeExe -and (Test-Path $WakeExe)) {
+    Copy-Item $WakeExe (Join-Path $stage 'NitroWake.exe')
+    Write-Host "Bundled NitroWake.exe in the installer/portable package"
+} else {
+    Write-Warning "No NitroWake.exe supplied; the installer will not include the wake phrase listener"
+}
 
 $zip = Join-Path $work "ffmpeg-$ffmpegVersion.zip"
 if (-not (Test-Path $zip) -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $ffmpegSha256) {
