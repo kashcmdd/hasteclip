@@ -7,7 +7,7 @@
 //!   state and size trays use (`assets/tray/`, made by `scripts/icons.sh`).
 //! - macOS: idle, a template image, which macOS tints to suit the menu bar,
 //!   as its own icons. Capturing, the clapperboard in the state's colour and
-//!   the horse in the bar's own colour (black on a light bar, white on a dark
+//!   the dot in the bar's own colour (black on a light bar, white on a dark
 //!   one), redrawn by macOS when the bar changes (`tray.rs`).
 
 #[cfg(any(target_os = "macos", test))]
@@ -74,9 +74,9 @@ pub fn glyph_pngs(status: Status) -> [&'static [u8]; 8] {
 }
 
 /// macOS, while capturing: the glyph with its clapperboard in `status`'s
-/// colour and the horse in the bar's own (black on a light bar, white on a
+/// colour and the dot in the bar's own (black on a light bar, white on a
 /// dark one), as on Windows. `glyph` and `horse` are masks (their alpha
-/// counts): the whole glyph and the horse alone. `dark_bar` picks the app's
+/// counts): the whole glyph and the dot alone. `dark_bar` picks the app's
 /// dark-look colours, else its light-look ones, which keep their contrast on
 /// a light bar (`theme.rs`).
 #[cfg(any(target_os = "macos", test))]
@@ -96,7 +96,7 @@ pub fn mac_coloured(glyph: &RgbaImage, horse: &RgbaImage, status: Status, dark_b
         if a == 0 {
             continue;
         }
-        // How much of what's here is horse (the gaps keep the two apart, so
+        // How much of what's here is dot (the gaps keep the two apart, so
         // this is 0 or 1 but at their soft edges).
         let h = (f32::from(horse.get_pixel(x, y)[3]) / f32::from(a)).min(1.0);
         let c = |i: usize| (board[i] * (1.0 - h) + fg[i] * h).round() as u8;
@@ -119,7 +119,7 @@ mod tests {
     }
 
     /// Every state has its images at every size, the size they say, with the
-    /// clapperboard in the state's colour and the horse still white.
+    /// clapperboard in the state's colour and the dot still white.
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn state_images_are_there() {
@@ -135,18 +135,18 @@ mod tests {
         }
     }
 
-    /// macOS: the clapperboard in the state's colour, the horse in the bar's.
+    /// macOS: the clapperboard in the state's colour, the dot in the bar's.
     #[test]
     fn mac_states_are_coloured() {
         let load = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
         let glyph = load(include_bytes!("../assets/tray-mac.png"));
-        let horse = load(include_bytes!("../assets/tray-mac-horse.png"));
+        let dot = load(include_bytes!("../assets/tray-mac-dot.png"));
         assert_eq!(glyph.dimensions(), horse.dimensions());
         for dark in [false, true] {
             let pal = if dark { &crate::theme::DARK } else { &crate::theme::LIGHT };
             let fg = if dark { [255; 3] } else { [0; 3] };
             for (status, c) in [(Status::Clipping, pal.live), (Status::Recording, pal.rec), (Status::Streaming, pal.stream)] {
-                let img = mac_coloured(&glyph, &horse, status, dark);
+                let img = mac_coloured(&glyph, &dot, status, dark);
                 let solid = |rgb: [u8; 3]| img.pixels().filter(|p| p[3] == 255 && p.0[..3] == rgb).count();
                 assert!(solid([c.r(), c.g(), c.b()]) > 20, "{status:?} dark {dark}: too little star colour");
                 assert!(solid(fg) > 1, "{status:?} dark {dark}: too little centre dot");

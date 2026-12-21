@@ -38,7 +38,7 @@ const ZIP: &str = "HasteClip-mac-arm64.zip";
 const RELEASES: &str = "https://api.github.com/repos/kashcmdd/hasteclip/releases?per_page=10";
 /// What the new app's signature must say: our identifier, our certificate
 /// (`codesign -dr -` on a release). Anything else isn't put in place.
-const REQUIREMENT: &str = r#"=identifier "io.github.kaillr.HasteClip" and certificate root = H"57f24a68cb31a35998890f8b6f9b94b74918c2ea""#;
+const REQUIREMENT: &str = r#"=identifier "io.github.nitroclip.NitroClip" and certificate root = H"57f24a68cb31a35998890f8b6f9b94b74918c2ea""#;
 
 /// The installed app bundle, if it's one we can update: signed as a release
 /// is, and somewhere that isn't a disk image or a build folder.
@@ -330,7 +330,7 @@ mod tests {
         let app = dir.join("HasteClip.app");
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
         std::fs::copy("/bin/echo", app.join("Contents/MacOS/hasteclip")).unwrap();
-        std::fs::write(app.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.kaillr.HasteClip</string><key>CFBundleExecutable</key><string>hasteclip</string><key>CFBundleShortVersionString</key><string>99.0.0</string></dict></plist>"#).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.nitroclip.NitroClip</string><key>CFBundleExecutable</key><string>hasteclip</string><key>CFBundleShortVersionString</key><string>99.0.0</string></dict></plist>"#).unwrap();
         // Ad hoc, with our identifier: still not ours.
         assert!(Command::new("codesign").args(["--force", "--sign", "-"]).arg(&app).status().unwrap().success());
         assert!(!signed_by_us(&app));

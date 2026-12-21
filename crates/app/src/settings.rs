@@ -1733,6 +1733,10 @@ pub struct RecordSettings {
     pub nitro_wake_enabled: bool,
     pub nitro_wake_setup_asked: bool,
     pub nitro_wake_sensitivity: WakeSensitivity,
+    /// Allow voice commands that stop clipping/recording or mute the mic.
+    /// Off by default: an accidental or heard-on-speakers phrase can't stop
+    /// a recording or silence your mic.
+    pub nitro_wake_allow_destructive: bool,
     /// With a plan: clips go up to cloud storage by themselves, and an edited
     /// one again as its new version.
     pub cloud_backup: bool,
@@ -1845,11 +1849,12 @@ impl Default for RecordSettings {
             delete_permanently: false,
             nitro_share_url: crate::nitro_share::DEFAULT_URL.to_owned(),
             nitro_share_token: String::new(),
-            nitro_share_expiry_hours: 0,
+            nitro_share_expiry_hours: 720,
             nitro_share_vertical: false,
             nitro_wake_enabled: true,
             nitro_wake_setup_asked: true,
             nitro_wake_sensitivity: WakeSensitivity::Medium,
+            nitro_wake_allow_destructive: false,
             cloud_backup: true,
             keep_local_days: None,
             library_sort: LibrarySort::Newest,
@@ -1896,7 +1901,7 @@ pub struct SaveSound {
 
 impl Default for SaveSound {
     fn default() -> Self {
-        Self { enabled: true, sound: "horse".into(), volume: 0.5, custom: Vec::new(), recorded: true }
+        Self { enabled: true, sound: "chime".into(), volume: 0.5, custom: Vec::new(), recorded: true }
     }
 }
 
@@ -2225,6 +2230,9 @@ impl RecordSettings {
         // Light and system themes are removed for now: everything is Nitro dark.
         if s.theme != Theme::Dark {
             s.theme = Theme::Dark;
+        }
+        if s.save_sound.sound == "horse" {
+            s.save_sound.sound = "chime".into();
         }
         s.upgrade_capture();
         s.upgrade_webcams();

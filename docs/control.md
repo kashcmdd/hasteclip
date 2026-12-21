@@ -1,9 +1,9 @@
-# Controlling HasteClip from other apps
+# Controlling NitroClip from other apps
 
-Other apps on the same computer can control a running HasteClip. They can
+Other apps on the same computer can control a running NitroClip. They can
 save clips, start and stop clipping, recording and streaming, switch scenes
 and presets, show and hide sources, and mute or turn sounds up and down.
-HasteClip tells them what it's doing as it changes.
+NitroClip tells them what it's doing as it changes.
 
 The [Stream Deck plugin](https://github.com/hasteclip/hasteclip-streamdeck)
 works this way, and anything else can too (Touch Portal, Bitfocus Companion,
@@ -11,9 +11,12 @@ a script).
 
 The code is `crates/app/src/control.rs`.
 
+NitroClip uses the same control port as upstream HasteClip (`52131`), so the
+two apps cannot run side by side on one account.
+
 ## Connecting
 
-1. Open a TCP connection to `127.0.0.1:52131`. It's the port HasteClip
+1. Open a TCP connection to `127.0.0.1:52131`. It's the port NitroClip
    already holds so that only one copy of it runs.
 2. Write the four bytes `ctrl`.
 3. From then on, each side writes one JSON object per line (UTF-8, ending in
@@ -26,22 +29,22 @@ The code is `crates/app/src/control.rs`.
 
    `hello` is the protocol version you speak (2, see [Versions](#versions)).
    `client` is optional: a name for your app.
-4. HasteClip says hello back with its own protocol version and its version,
+4. NitroClip says hello back with its own protocol version and its version,
    then sends its state:
 
    ```json
-   {"hello":2,"app":"HasteClip","version":"0.14.0"}
+   {"hello":2,"app":"NitroClip","version":"0.14.0"}
    {"state":{"clipping":true,"recording":false,...}}
    ```
 
-Only this computer can connect. Only the HasteClip that's running answers: a
-development test instance running beside it doesn't hold the port. A HasteClip
+Only this computer can connect. Only the NitroClip that's running answers: a
+development test instance running beside it doesn't hold the port. A NitroClip
 from before control closes the connection without a word, so if that happens,
 the user needs to update.
 
 ## State
 
-HasteClip sends `{"state":{...}}` right after its hello, and again, whole,
+NitroClip sends `{"state":{...}}` right after its hello, and again, whole,
 whenever any of it changes. While recording or live, that's every second,
 because the time changes.
 
@@ -89,7 +92,7 @@ A sound:
 ## Requests
 
 Each request is one line, `{"do":"<what>", ...}`. To hear how it went, add an
-`id` (any number). HasteClip then answers that line:
+`id` (any number). NitroClip then answers that line:
 
 ```json
 {"reply":7,"ok":true}
@@ -102,34 +105,34 @@ see it.
 
 | Request | What it does |
 |---|---|
-| `{"do":"save_clip"}` | Saves a clip while clipping. While recording, it also marks the moment (and only marks it when clipping is off), as the Save clip shortcut does. Add `"secs":30` to save only the last 30 seconds; more than `clip_secs` (or right after clipping started, more than it has yet) saves everything there is, as left out or `0` does. A HasteClip whose hello says 1 (0.8) ignores `secs` and saves everything. |
+| `{"do":"save_clip"}` | Saves a clip while clipping. While recording, it also marks the moment (and only marks it when clipping is off), as the Save clip shortcut does. Add `"secs":30` to save only the last 30 seconds; more than `clip_secs` (or right after clipping started, more than it has yet) saves everything there is, as left out or `0` does. A NitroClip whose hello says 1 (0.8) ignores `secs` and saves everything. |
 | `{"do":"screenshot"}` | Takes a screenshot. |
 | `{"do":"mark"}` | Marks the moment in the recording. |
 | `{"do":"clipping"}` | Starts or stops clipping. Add `"on":true` or `"on":false` to only start or only stop. |
 | `{"do":"recording"}` | Starts or stops recording, with `on` as above. |
-| `{"do":"stream"}` | Goes live or ends the stream, with `on` as above. Going live is asked first, in HasteClip's window, as it always is. Ending isn't. |
+| `{"do":"stream"}` | Goes live or ends the stream, with `on` as above. Going live is asked first, in NitroClip's window, as it always is. Ending isn't. |
 | `{"do":"scene","scene":3}` | Shows scene 3. `{"do":"scene","step":1}` shows the next one and `"step":-1` the one before, going round at the end. |
-| `{"do":"preset","preset":2}` | Uses preset 2, as picking it on the Sources page does. While only clipping, HasteClip asks first in its window, because clipping starts again. While recording or live, it can't. |
+| `{"do":"preset","preset":2}` | Uses preset 2, as picking it on the Sources page does. While only clipping, NitroClip asks first in its window, because clipping starts again. While recording or live, it can't. |
 | `{"do":"source","source":"webcam:4"}` | Shows or hides a video source in the scene shown, with `on` as above. |
 | `{"do":"mute","sound":"src-…"}` | Mutes or unmutes a sound. Add `"muted":true` or `"muted":false` to only mute or only unmute. |
 | `{"do":"volume","sound":"src-…","db":-6}` | Sets a sound's volume. `"by":2` turns it up 2 dB instead, and `"by":-2` turns it down. |
-| `{"do":"open"}` | Brings HasteClip's window to the front. |
+| `{"do":"open"}` | Brings NitroClip's window to the front. |
 
 Saving a clip, taking a screenshot, marking the moment, muting and changing
 the volume happen the moment the request arrives, the same way a shortcut is
-handled. The rest happens in HasteClip's next frame, which can be later while
+handled. The rest happens in NitroClip's next frame, which can be later while
 a game covers its window.
 
 ## Versions
 
 This is version 2. New fields and requests may be added without a new
-version, so ignore what you don't know. A request HasteClip doesn't know is
+version, so ignore what you don't know. A request NitroClip doesn't know is
 answered with `"ok":false` and `"why":"Not understood"`. When an older
-HasteClip would quietly ignore something new, the version goes up instead, so
-a client can tell from HasteClip's hello. A client of an older version is
+NitroClip would quietly ignore something new, the version goes up instead, so
+a client can tell from NitroClip's hello. A client of an older version is
 still answered.
 
-| Version | HasteClip | What's new |
+| Version | NitroClip | What's new |
 |---|---|---|
 | 1 | 0.8 | Everything here but `save_clip`'s `secs`. |
 | 2 | After 0.8 | `save_clip` saves the last `secs` asked for. Version 1 ignores `secs` and saves everything. |
@@ -144,7 +147,7 @@ import json, socket
 s = socket.create_connection(("127.0.0.1", 52131))
 s.sendall(b'ctrl{"hello":2,"client":"example"}\n')
 lines = s.makefile()
-print(lines.readline())  # HasteClip's hello
+print(lines.readline())  # NitroClip's hello
 print(lines.readline())  # its state
 s.sendall(b'{"id":1,"do":"save_clip"}\n')
 for line in lines:

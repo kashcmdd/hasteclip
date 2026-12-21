@@ -116,7 +116,7 @@ mod detector {
     /// The models, built into the app (`assets/wake`, see its README).
     const MELSPECTROGRAM: &[u8] = include_bytes!("../assets/wake/melspectrogram.onnx");
     const EMBEDDING: &[u8] = include_bytes!("../assets/wake/embedding_model.onnx");
-    const CLASSIFIER: &[u8] = include_bytes!("../assets/wake/hasteclip.onnx");
+    const CLASSIFIER: &[u8] = include_bytes!("../assets/wake/voice_wake.onnx");
 
     /// How sure the classifier must be, frame by frame, and for how many
     /// frames (80 ms each) in a row. Picked on held-out voices and 25 h of

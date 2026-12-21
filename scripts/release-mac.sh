@@ -44,7 +44,7 @@ trap - EXIT
 
 cp target/aarch64-apple-darwin/release/hasteclip "$app/Contents/MacOS/"
 strip -x "$app/Contents/MacOS/hasteclip"
-cp crates/app/assets/hasteclip.icns "$app/Contents/Resources/"
+cp crates/app/assets/nitroclip.icns "$app/Contents/Resources/"
 
 # Next to the app's binary, where media::tool looks first.
 fetch() { # name sha256
@@ -68,7 +68,7 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <dict>
     <key>CFBundleName</key><string>HasteClip</string>
     <key>CFBundleDisplayName</key><string>HasteClip</string>
-    <key>CFBundleIdentifier</key><string>io.github.kaillr.HasteClip</string>
+    <key>CFBundleIdentifier</key><string>io.github.nitroclip.NitroClip</string>
     <key>CFBundleExecutable</key><string>hasteclip</string>
     <key>CFBundleIconFile</key><string>hasteclip</string>
     <key>CFBundlePackageType</key><string>APPL</string>

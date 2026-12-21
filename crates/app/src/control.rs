@@ -419,7 +419,7 @@ fn serve(stream: TcpStream, hub: &Hub) {
     let _ = socket.set_read_timeout(None);
     let (out, queue) = mpsc::sync_channel(BACKLOG);
     spawn_writer(writer, queue);
-    let _ = out.try_send(line(&json!({ "hello": VERSION, "app": "HasteClip", "version": env!("CARGO_PKG_VERSION") })));
+    let _ = out.try_send(line(&json!({ "hello": VERSION, "app": "NitroClip", "version": env!("CARGO_PKG_VERSION") })));
     let id = hub.join(out.clone(), socket);
     while let Some(text) = read_line(&mut reader) {
         if text.trim().is_empty() {
@@ -822,7 +822,7 @@ mod tests {
         client.send("ctrl{\"hello\":1,\"client\":\"test\"}\n");
         let hello = client.next();
         assert_eq!(hello["hello"], VERSION);
-        assert_eq!(hello["app"], "HasteClip");
+        assert_eq!(hello["app"], "NitroClip");
         joined(control);
         client
     }

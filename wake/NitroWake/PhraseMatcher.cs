@@ -77,6 +77,14 @@ public static class PhraseMatcher
         return norm.Length == 0 ? Array.Empty<string>() : norm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
     }
 
+    /// <summary>Commands that stop capture or silence the mic. They can be
+    /// triggered by a friend's voice on speakers or stream audio, so they are
+    /// opt-in and need a high confidence plus a chime.</summary>
+    public static bool IsDestructive(VoiceCommandKind kind) => kind is
+        VoiceCommandKind.ClippingOff or
+        VoiceCommandKind.RecordingOff or
+        VoiceCommandKind.MuteMic;
+
     public static VoiceCommand? TryCommand(string? text)
     {
         var t = Tokens(text);

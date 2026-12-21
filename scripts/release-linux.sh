@@ -85,8 +85,8 @@ cp "$work/$ffmpeg_build/LICENSE.txt" "$stage/ffmpeg-LICENSE.txt"
 "$stage/ffmpeg" -hide_banner -version >/dev/null
 "$stage/ffprobe" -hide_banner -version >/dev/null
 
-cp crates/app/assets/io.github.kaillr.HasteClip.desktop "$stage/"
-cp crates/app/assets/glyph-icon/256.png "$stage/io.github.kaillr.HasteClip.png"
+cp crates/app/assets/io.github.nitroclip.NitroClip.desktop "$stage/"
+cp crates/app/assets/glyph-icon/256.png "$stage/io.github.nitroclip.NitroClip.png"
 cat > "$stage/README.txt" <<EOF
 HasteClip $version for Linux (x86-64)
 

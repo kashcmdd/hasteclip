@@ -33,7 +33,7 @@ pub fn install_dir() -> Option<PathBuf> {
         return None;
     }
     // A release folder has the desktop entry beside the binary.
-    if !dir.join("io.github.kaillr.HasteClip.desktop").is_file() {
+    if !dir.join("io.github.nitroclip.NitroClip.desktop").is_file() {
         return None;
     }
     Some(dir)

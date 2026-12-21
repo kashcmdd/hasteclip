@@ -196,6 +196,18 @@ public sealed class SpeechListener : IDisposable
         var command = PhraseMatcher.TryCommand(text);
         if (command == null) return;
         if (confidence < _config.MinConfidence) return;
+        if (PhraseMatcher.IsDestructive(command.Kind))
+        {
+            if (!_config.AllowDestructive)
+            {
+                WakeLog.Write($"ignored destructive command (opt-in off): {command.Label()}");
+                return;
+            }
+            // Destructive actions need much higher confidence than saving a clip,
+            // and a chime so anyone nearby knows it's about to happen.
+            if (confidence < Math.Max(_config.MinConfidence, 0.55)) return;
+            try { System.Media.SystemSounds.Asterisk.Play(); } catch { }
+        }
         var now = Environment.TickCount64;
         lock (this)
         {

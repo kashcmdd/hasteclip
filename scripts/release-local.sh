@@ -91,12 +91,14 @@ fi
 vpk '[win]' pack "${PACK_ARGS[@]}"
 
 cat > "$OUT/NITRO_RELEASE_NOTES.txt" <<NOTES
-NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab.
+NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-21; see NOTICE.md.
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
 - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
-- Wake phrase listener: bundled and auto-installed/started on first launch by NitroClip; Settings -> Clipping -> Voice shows live diagnostics and a Restart button.
+- Dark-only Night Chart UI; custom background gets real frosted-glass panels/sidebar/titlebar/cards.
+- NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
 - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
-- Share with a link uploads a browser copy to https://clips.nitrocmd.app with zero setup; share dialog shows encoding progress, optional expiry, optional vertical 9:16 copy.
+- Share to Nitro uploads a browser copy to https://clips.nitrocmd.app with zero setup, progress/Cancel, optional expiry (30 days default), vertical 9:16 copy, saved links and revoke. Upload tokens only go over HTTPS or private-network HTTP; temp curl configs are cleaned up on every path.
+- Security: clip-import limits and media/asset allow-list; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
 NOTES
 git archive --format=zip --prefix="hasteclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
 

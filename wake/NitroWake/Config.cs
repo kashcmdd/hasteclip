@@ -8,6 +8,8 @@ public sealed class WakeConfig
     public bool Enabled { get; set; } = true;
     public bool Notifications { get; set; } = true;
     public double MinConfidence { get; set; } = 0.15;
+    /// <summary>Stop clipping/recording and mute-mic voice commands are opt-in.</summary>
+    public bool AllowDestructive { get; set; } = false;
 
     public static string DefaultDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NitroWake");

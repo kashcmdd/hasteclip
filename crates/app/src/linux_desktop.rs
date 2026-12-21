@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use crate::portal_shortcuts::APP_ID;
 
-const DESKTOP_FILE: &str = include_str!("../assets/io.github.kaillr.HasteClip.desktop");
+const DESKTOP_FILE: &str = include_str!("../assets/io.github.nitroclip.NitroClip.desktop");
 /// The glyph without the macOS plate, as on Windows, at each size of the
 /// icon theme's (made by scripts/icons.sh). PNGs, not an SVG: KDE draws an
 /// SVG icon with Qt, which ignores paint-order (the glyph's keyline covered
@@ -49,7 +49,7 @@ pub fn integrate() {
     let old = home.join("icons/hicolor/scalable/apps").join(format!("{APP_ID}.svg"));
     wrote |= std::fs::remove_file(old).is_ok();
     if wrote {
-        log::info!("added HasteClip to the desktop's apps ({})", desktop.display());
+        log::info!("added NitroClip to the desktop's apps ({})", desktop.display());
     }
 }
 

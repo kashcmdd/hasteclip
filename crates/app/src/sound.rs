@@ -20,9 +20,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use crate::settings::{CustomSound, SaveSound};
 
 /// Built-in sounds: id and name.
-pub const BUILTIN: [(&str, &str); 2] = [("horse", "Horse"), ("chime", "Chime")];
-
-const HORSE: &[u8] = include_bytes!("../assets/sounds/horse.ogg");
+pub const BUILTIN: [(&str, &str); 1] = [("chime", "Chime")];
 /// Decoded sounds are stereo f32 at this rate.
 const RATE: u32 = 48_000;
 /// Longer sounds are cut off: it's a cue, not a song.
@@ -123,10 +121,10 @@ fn pcm(sound: &str) -> Result<Pcm, String> {
     }
     let pcm = Arc::new(match sound {
         "chime" => chime(),
-        "horse" => decode(Source::Bytes(HORSE))?,
         s => match s.strip_prefix("file:") {
             Some(path) => decode(Source::File(Path::new(path)))?,
-            None => decode(Source::Bytes(HORSE))?, // an id from a newer or older version: the default
+            // Unknown/legacy built-in (including removed "horse"): the default cue.
+            None => chime(),
         },
     });
     if let Ok(mut c) = cache().lock() {

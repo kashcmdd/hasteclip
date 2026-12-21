@@ -37,6 +37,15 @@ pub fn is_archive(path: &Path) -> bool {
 }
 /// The newest manifest this app writes and reads.
 const FORMAT: u32 = 1;
+/// Limits so a crafted or corrupt archive can't fill the disk or exhaust
+/// memory/CPU. Generous for real libraries, far below a zip bomb.
+const MAX_ENTRIES: usize = 20_000;
+const MAX_CLIPS: usize = 5_000;
+const MAX_TOTAL_BYTES: u64 = 32 << 30;
+const MAX_MANIFEST_BYTES: u64 = 8 << 20;
+const MAX_ENTRY_BYTES: u64 = 16 << 30;
+/// Media files a clip library may contain.
+const MEDIA_EXTS: [&str; 7] = ["mp4", "mov", "webm", "mkv", "png", "jpg", "jpeg"];
 
 #[derive(Serialize, Deserialize)]
 struct Manifest {
@@ -168,17 +177,29 @@ impl Imported {
 pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, String> {
     let f = std::fs::File::open(file).map_err(|e| format!("Couldn't open {}: {e}", file.display()))?;
     let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|_| "This isn't a NitroClip (HasteClip) clips file.".to_owned())?;
+    if zip.len() > MAX_ENTRIES {
+        return Err(format!("This clips file has too many files to import safely ({} > {MAX_ENTRIES}).", zip.len()));
+    }
     let manifest: Manifest = {
         let mut m = zip.by_name("manifest.json").map_err(|_| "This isn't a NitroClip (HasteClip) clips file (it has no list of clips).".to_owned())?;
+        if m.size() > MAX_MANIFEST_BYTES {
+            return Err("The list of clips in it is too large to read safely.".into());
+        }
         let mut s = String::new();
-        m.read_to_string(&mut s).map_err(|e| e.to_string())?;
+        m.take(MAX_MANIFEST_BYTES + 1).read_to_string(&mut s).map_err(|e| e.to_string())?;
         serde_json::from_str(&s).map_err(|e| format!("The list of clips in it can't be read: {e}"))?
     };
     if manifest.format > FORMAT {
         return Err(format!("These clips were exported by a newer NitroClip ({}). Update NitroClip to import them.", manifest.app));
     }
+    if manifest.clips.len() > MAX_CLIPS {
+        return Err(format!("This clips file lists too many clips to import safely ({} > {MAX_CLIPS}).", manifest.clips.len()));
+    }
     // Everything but the list itself is copied out (or skipped and counted).
     let total: u64 = (0..zip.len()).filter_map(|i| zip.by_index_raw(i).ok().filter(|f| f.name().is_ok_and(|n| n != "manifest.json")).map(|f| f.size())).sum();
+    if total > MAX_TOTAL_BYTES {
+        return Err(format!("This clips file is too large to unpack safely (over {} GB).", MAX_TOTAL_BYTES >> 30));
+    }
     progress.1.store(total, std::sync::atomic::Ordering::Relaxed);
 
     let have_ids: HashSet<String> = files_in(&lib.join(crate::store::DIR)).iter().filter_map(|p| p.parent()?.file_name()?.to_str().map(str::to_owned)).collect();
@@ -187,7 +208,7 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
         let folder = e.folder.as_deref().map(safe_name).filter(|f| !f.is_empty());
         let dir = folder.as_ref().map_or_else(|| lib.to_path_buf(), |f| lib.join(f));
         let name = safe_name(&e.name);
-        if name.is_empty() {
+        if name.is_empty() || !allowed_media(&name) {
             continue;
         }
         let id = e.id.clone().filter(|id| crate::store::valid_id(id));
@@ -212,7 +233,12 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
                 let assets = crate::store::create_assets_dir(lib, id).map_err(|err| err.to_string())?;
                 for n in names {
                     let rel = &n[prefix.len()..];
-                    // Only plain names inside the folder: nothing can land outside it.
+                    // Only known edit assets with plain names inside the folder:
+                    // nothing can land outside it, and no .exe/.lnk or other
+                    // unrelated file from a crafted archive is written.
+                    if !allowed_asset(rel) {
+                        continue;
+                    }
                     let Some(dest) = inside(&assets, rel) else { continue };
                     extract(&mut zip, &n, &dest, progress)?;
                 }
@@ -227,11 +253,40 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
 fn add_file<W: Write + std::io::Seek>(zip: &mut zip::ZipWriter<W>, name: &str, from: &Path, options: zip::write::SimpleFileOptions, progress: &Progress) -> Result<(), String> {
     zip.start_file(name, options).map_err(|e| e.to_string())?;
     let mut f = std::fs::File::open(from).map_err(|e| format!("Couldn't read {}: {e}", from.display()))?;
-    copy(&mut f, zip, progress).map_err(|e| format!("Couldn't write {}: {e}", from.display()))
+    copy(&mut f, zip, progress).map(|_| ()).map_err(|e| format!("Couldn't write {}: {e}", from.display()))
+}
+
+fn allowed_media(name: &str) -> bool {
+    Path::new(name)
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| MEDIA_EXTS.iter().any(|x| e.eq_ignore_ascii_case(x)))
+}
+
+fn allowed_video_ext(ext: &str) -> bool {
+    matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mov" | "webm" | "mkv")
+}
+
+/// Files an edit folder legitimately holds: `edit.json`, `original.<video>`,
+/// `trimmed.<video>`. Renders in progress are skipped on export.
+fn allowed_asset(rel: &str) -> bool {
+    if rel.contains('/') || rel.contains('\\') {
+        return false;
+    }
+    if rel == "edit.json" {
+        return true;
+    }
+    let p = Path::new(rel);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("");
+    let ext = p.extension().and_then(|s| s.to_str()).unwrap_or("");
+    matches!(stem, "original" | "trimmed") && allowed_video_ext(ext)
 }
 
 fn extract<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str, to: &Path, progress: &Progress) -> Result<(), String> {
     let mut entry = zip.by_name(name).map_err(|_| format!("{name} is missing from the file"))?;
+    if entry.size() > MAX_ENTRY_BYTES {
+        return Err(format!("{name} is too large to import safely"));
+    }
     if let Some(dir) = to.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
@@ -239,7 +294,10 @@ fn extract<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str, to
     let partial = capture::output::in_progress(to);
     let result = (|| {
         let mut out = std::io::BufWriter::with_capacity(1 << 20, std::fs::File::create(&partial)?);
-        copy(&mut entry, &mut out, progress)?;
+        let written = copy(&mut entry, &mut out, progress)?;
+        if written > MAX_ENTRY_BYTES {
+            return Err(std::io::Error::other("entry too large to import safely"));
+        }
         out.flush()?;
         std::fs::rename(&partial, to)
     })();
@@ -249,14 +307,16 @@ fn extract<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str, to
     result.map_err(|e| format!("Couldn't write {}: {e}", to.display()))
 }
 
-/// Copy, counting the bytes into `progress`.
-fn copy(from: &mut impl Read, to: &mut impl Write, progress: &Progress) -> std::io::Result<()> {
+/// Copy, counting the bytes into `progress`; returns bytes copied.
+fn copy(from: &mut impl Read, to: &mut impl Write, progress: &Progress) -> std::io::Result<u64> {
     let mut buf = vec![0u8; 1 << 20];
+    let mut total = 0u64;
     loop {
         let n = from.read(&mut buf)?;
         if n == 0 {
-            return Ok(());
+            return Ok(total);
         }
+        total += n as u64;
         to.write_all(&buf[..n])?;
         progress_add(progress, n as u64);
     }
@@ -477,6 +537,17 @@ mod tests {
         assert_eq!(inside(dir, ""), None);
         assert_eq!(safe_name(".."), "");
         assert!(!safe_name("a/b").contains('/'));
+        assert!(allowed_media("clip.mp4"));
+        assert!(allowed_media("Screenshot.PNG"));
+        assert!(!allowed_media("x.exe"));
+        assert!(!allowed_media("x.lnk"));
+        assert!(!allowed_media("noext"));
+        assert!(allowed_asset("edit.json"));
+        assert!(allowed_asset("original.mp4"));
+        assert!(allowed_asset("trimmed.mov"));
+        assert!(!allowed_asset("../x.mp4"));
+        assert!(!allowed_asset("evil.lnk"));
+        assert!(!allowed_asset("sub/original.mp4"));
     }
 
     /// A file exported by the other version (`HASTECLIP_IMPORT_FROM`) comes

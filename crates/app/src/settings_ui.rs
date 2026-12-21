@@ -1082,7 +1082,7 @@ impl App {
                     if r.changed() {
                         self.settings.nitro_wake_enabled = enabled;
                         self.settings.nitro_wake_setup_asked = true;
-                        crate::nitrowake::sync(enabled, self.settings.nitro_wake_sensitivity.min_confidence());
+                        crate::nitrowake::sync(enabled, self.settings.nitro_wake_sensitivity.min_confidence(), self.settings.nitro_wake_allow_destructive);
                     }
                     if self.settings.nitro_wake_enabled {
                         let chosen = settings::WakeSensitivity::ALL.iter().position(|x| *x == self.settings.nitro_wake_sensitivity).unwrap_or(1);
@@ -1090,7 +1090,13 @@ impl App {
                         l.row(Row::new("Wake sensitivity").tip("Wake sensitivity", "High hears quieter or less exact speech; Low needs a clearer phrase."), |ui| {
                             if let Some(i) = ui_kit::segmented_opts(ui, "wake_sensitivity", &opts, chosen, None, true) {
                                 self.settings.nitro_wake_sensitivity = settings::WakeSensitivity::ALL[i];
-                                crate::nitrowake::sync(true, self.settings.nitro_wake_sensitivity.min_confidence());
+                                crate::nitrowake::sync(true, self.settings.nitro_wake_sensitivity.min_confidence(), self.settings.nitro_wake_allow_destructive);
+                                let _ = crate::nitrowake::restart();
+                            }
+                        });
+                        l.row(Row::new("Allow stop and mute voice commands").tip("Allow stop and mute voice commands", "Off: “nitro stop clipping”, “nitro stop recording” and “nitro mute mic” are ignored so words from your speakers can't stop a recording or silence your mic. On: accepted only at high confidence, with a confirmation chime. Save, screenshot, mark and start stay on."), |ui| {
+                            if ui_kit::switch(ui, &mut self.settings.nitro_wake_allow_destructive).changed() {
+                                crate::nitrowake::sync(true, self.settings.nitro_wake_sensitivity.min_confidence(), self.settings.nitro_wake_allow_destructive);
                                 let _ = crate::nitrowake::restart();
                             }
                         });

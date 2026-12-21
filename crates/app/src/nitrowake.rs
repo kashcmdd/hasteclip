@@ -311,25 +311,30 @@ mod imp {
         unsafe { let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name); }
     }
 
-    fn write_config(min_confidence: f64) -> Result<(), String> {
+    fn write_config(min_confidence: f64, allow_destructive: bool) -> Result<(), String> {
         let Some(dir) = wake_dir() else { return Err("no local app data folder".into()) };
         std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
         let path = dir.join("config.json");
         let tmp = dir.join("config.json.tmp");
-        let body = serde_json::json!({"Enabled": true, "Notifications": true, "MinConfidence": min_confidence}).to_string();
+        let body = serde_json::json!({
+            "Enabled": true,
+            "Notifications": true,
+            "MinConfidence": min_confidence,
+            "AllowDestructive": allow_destructive
+        }).to_string();
         std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
         std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
     }
 
     pub fn stop() { kill_running(); }
 
-    pub fn sync(enabled: bool, min_confidence: f64) {
+    pub fn sync(enabled: bool, min_confidence: f64, allow_destructive: bool) {
         // Never register NitroWake with Windows startup: it must only listen
         // while NitroClip is open and the user opted in.
         remove_run_key();
         if enabled {
             let _ = set_wake_disabled(false);
-            let _ = write_config(min_confidence);
+            let _ = write_config(min_confidence, allow_destructive);
             ensure_installed();
         } else {
             kill_running();
@@ -384,7 +389,7 @@ mod imp {
     pub fn restart() -> Result<(), String> { Err("NitroWake is Windows only".into()) }
     pub fn open_log_dir() {}
     pub fn stop() {}
-    pub fn sync(_enabled: bool, _min_confidence: f64) {}
+    pub fn sync(_enabled: bool, _min_confidence: f64, _allow_destructive: bool) {}
     pub fn status_word(enabled: bool) -> &'static str { if enabled { "Failed" } else { "Off" } }
 }
 

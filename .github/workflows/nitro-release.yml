@@ -15,7 +15,7 @@ on:
         default: 0.11.0-nitro.1
 
 permissions:
-  contents: write
+  contents: read
 
 concurrency: nitro-release
 
@@ -23,9 +23,9 @@ jobs:
   wake:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 9.0.x
 
@@ -56,7 +56,7 @@ jobs:
           Compress-Archive -Path "$stage\*" -DestinationPath Releases\NitroWake-win-x64.zip -Force
           Get-Item Releases\NitroWake-win-x64.zip | Format-List Name,Length
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: wake
           path: Releases/NitroWake-win-x64.zip
@@ -66,9 +66,9 @@ jobs:
     needs: wake
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: wake
           path: wake-artifact
@@ -80,20 +80,22 @@ jobs:
           Expand-Archive wake-artifact\NitroWake-win-x64.zip -DestinationPath wake-artifact\exe -Force
           Get-Item wake-artifact\exe\NitroWake.exe | Format-List Name,Length
 
-      - uses: actions/setup-dotnet@v5
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1 # v5
         with:
           dotnet-version: 9.0.x
 
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          toolchain: stable
 
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           # Cache the local workspace crates too (capture/media/app); by default
           # Swatinem skips them and every release recompiles all three.
           cache-workspace-crates: true
 
       # Keep the pinned ffmpeg and OBS game-hook downloads between releases.
-      - uses: actions/cache@v4
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             target/release-package/ffmpeg-*.zip
@@ -107,27 +109,33 @@ jobs:
 
       - name: Build NitroClip Windows release (Velopack)
         shell: pwsh
-        run: |
-          $wakeExe = Join-Path $env:GITHUB_WORKSPACE 'wake-artifact\exe\NitroWake.exe'
-          pwsh -NoProfile -File scripts/release.ps1 -Version ${{ inputs.version }} -WakeExe $wakeExe
         env:
+          VERSION: ${{ inputs.version }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-nitro\.[0-9]+$') {
+            throw "Invalid version: $($env:VERSION) (expected X.Y.Z-nitro.N)"
+          }
+          $wakeExe = Join-Path $env:GITHUB_WORKSPACE 'wake-artifact\exe\NitroWake.exe'
+          pwsh -NoProfile -File scripts/release.ps1 -Version $env:VERSION -WakeExe $wakeExe
 
       - name: Add NitroWake release notes header
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
           @'
-          NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab.
+          NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-21; see NOTICE.md.
           - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
           - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
-          - Wake phrase listener: bundled and auto-installed/started on first launch by NitroClip; NitroWake-win-x64.zip is also attached for standalone installs.
+          - Dark-only Night Chart UI with frosted-glass panels over a custom background.
+          - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
           - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
-          - Share with a link uploads a browser copy to https://clips.nitrocmd.app with zero setup (auto-registers an uploader token).
+          - Share to Nitro uploads to https://clips.nitrocmd.app with zero setup; upload tokens only over HTTPS/private HTTP, 30-day default expiry, server quotas/rate limits/MP4 validation.
           '@ | Set-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
           Get-ChildItem Releases | Select-Object Name,Length
 
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: windows-app
           path: Releases/*
@@ -136,10 +144,12 @@ jobs:
   publish:
     needs: [wake, windows-app]
     runs-on: ubuntu-24.04
+    permissions:
+      contents: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           path: Releases
           merge-multiple: true
@@ -150,6 +160,10 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: |
           set -euo pipefail
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+-nitro\.[0-9]+$ ]]; then
+            echo "Invalid version: $VERSION (expected X.Y.Z-nitro.N)" >&2
+            exit 1
+          fi
           ls -la Releases
           tag="v${VERSION}"
           if gh release view "$tag" >/dev/null 2>&1; then

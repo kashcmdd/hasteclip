@@ -224,7 +224,7 @@ fn main() -> eframe::Result<()> {
     let settings = RecordSettings::load();
     #[cfg(windows)]
     if !test_instance {
-        nitrowake::sync(settings.nitro_wake_enabled, settings.nitro_wake_sensitivity.min_confidence());
+        nitrowake::sync(settings.nitro_wake_enabled, settings.nitro_wake_sensitivity.min_confidence(), settings.nitro_wake_allow_destructive);
     }
     let background = std::env::args().any(|a| a == autostart::BACKGROUND) && settings.start_in_tray && tray::available();
     logfile::header(background, &settings.output_dir);
@@ -502,7 +502,7 @@ pub(crate) fn quit_now() {
 }
 
 /// The app icon (`assets/icon-mac.svg` rendered to PNG), shown in the Dock and taskbar
-/// while running. Release bundles use `assets/hasteclip.icns` instead. On
+/// while running. Release bundles use `assets/nitroclip.icns` instead. On
 /// Windows and Linux, where app icons aren't drawn on a plate, the glyph
 /// without the macOS one: with the plate, it looked small.
 pub(crate) fn app_icon() -> egui::IconData {
@@ -2389,7 +2389,7 @@ impl App {
             if let Some(on) = choice {
                 self.settings.nitro_wake_setup_asked = true;
                 self.settings.nitro_wake_enabled = on;
-                crate::nitrowake::sync(on, self.settings.nitro_wake_sensitivity.min_confidence());
+                crate::nitrowake::sync(on, self.settings.nitro_wake_sensitivity.min_confidence(), self.settings.nitro_wake_allow_destructive);
                 self.wake_prompt = false;
                 if on { self.toast("Nitro wake phrase is on"); }
             }

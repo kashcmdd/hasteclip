@@ -89,10 +89,40 @@ fn clean_base(raw: &str) -> Result<String, String> {
     if url.is_empty() {
         return Err("Share server URL is empty".into());
     }
-    if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(|c| c.is_whitespace()) {
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err("The share server URL must start with https:// (or http:// on your own network)".into());
     }
+    if url.starts_with("http://") && !private_http_host(&url) {
+        return Err("Share tokens are only sent over http:// to localhost or private network addresses; use https:// for a public server".into());
+    }
     Ok(url)
+}
+
+/// Whether an `http://` URL names a loopback/private/tailnet host (allowed
+/// for local testing and the homelab's own LAN); any public server must use
+/// HTTPS so the upload token isn't sent in clear text.
+fn private_http_host(url: &str) -> bool {
+    let rest = url.strip_prefix("http://").unwrap_or("");
+    let hostport = rest.split('/').next().unwrap_or("");
+    let host = if let Some(v6) = hostport.strip_prefix('[') {
+        v6.split(']').next().unwrap_or("")
+    } else {
+        hostport.split(':').next().unwrap_or("")
+    };
+    if host.eq_ignore_ascii_case("localhost") || host.ends_with(".localhost") || host.ends_with(".local") {
+        return true;
+    }
+    let Ok(ip) = host.parse::<std::net::IpAddr>() else { return false };
+    match ip {
+        std::net::IpAddr::V4(v) => {
+            let o = v.octets();
+            v.is_loopback() || v.is_private() || v.is_link_local() || (o[0] == 100 && (64..=127).contains(&o[1]))
+        }
+        std::net::IpAddr::V6(v) => {
+            let seg = v.segments();
+            v.is_loopback() || (seg[0] & 0xfe00) == 0xfc00 || (seg[0] & 0xffc0) == 0xfe80
+        }
+    }
 }
 
 fn token_of(raw: &str) -> Result<String, String> {
@@ -193,26 +223,31 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
     if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
         headers.push(format!("X-Clip-Game: {}", b64(game)));
     }
-    if expiry_hours > 0 {
-        headers.push(format!("X-Clip-Expires-Hours: {expiry_hours}"));
-    }
+    headers.push(format!("X-Clip-Expires-Hours: {expiry_hours}"));
     let cfg_body: String = headers.into_iter().map(|h| format!("header = \"{}\"\n", esc(h))).collect();
-    #[cfg(unix)]
-    {
-        use std::io::Write;
-        use std::os::unix::fs::OpenOptionsExt;
-        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&cfg_path) {
-            let _ = f.write_all(cfg_body.as_bytes());
-        } else {
-            return Err("couldn't create the upload config file".into());
+    let cfg_ok = {
+        #[cfg(unix)]
+        {
+            use std::io::Write;
+            use std::os::unix::fs::OpenOptionsExt;
+            match std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&cfg_path) {
+                Ok(mut f) => f.write_all(cfg_body.as_bytes()).is_ok(),
+                Err(_) => false,
+            }
         }
-    }
-    #[cfg(not(unix))]
-    {
-        if std::fs::write(&cfg_path, cfg_body).is_err() {
-            return Err("couldn't create the upload config file".into());
+        #[cfg(not(unix))]
+        {
+            std::fs::write(&cfg_path, cfg_body).is_ok()
         }
+    };
+    if !cfg_ok {
+        let _ = std::fs::remove_file(&cfg_path);
+        return Err("couldn't create the upload config file".into());
     }
+    let cleanup = |cfg: &Path, resp: &Path| {
+        let _ = std::fs::remove_file(cfg);
+        let _ = std::fs::remove_file(resp);
+    };
     let url = format!("{base}/api/v1/clips");
     let mut cmd = std::process::Command::new(curl);
     cmd.args(["-sS", "-X", "POST", "--config"]).arg(&cfg_path).args(["-T", "-", "--max-time", "600", "-o"]).arg(&resp_path).args(["-w", "%{http_code}", &url]);
@@ -225,11 +260,16 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            let _ = std::fs::remove_file(&cfg_path);
+            cleanup(&cfg_path, &resp_path);
             return Err(format!("couldn't start curl for the upload: {e}"));
         }
     };
-    let mut stdin = child.stdin.take().ok_or("couldn't open upload pipe")?;
+    let Some(mut stdin) = child.stdin.take() else {
+        let _ = child.kill();
+        let _ = child.wait();
+        cleanup(&cfg_path, &resp_path);
+        return Err("couldn't open the upload pipe".into());
+    };
     let (file_path, pr) = (video.to_path_buf(), progress.clone());
     let writer = std::thread::spawn(move || -> Result<(), String> {
         use std::io::{Read, Write};
@@ -252,24 +292,22 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
                     let _ = child.kill();
                     let _ = child.wait();
                     let _ = writer.join();
-                    let _ = std::fs::remove_file(&resp_path);
-                    let _ = std::fs::remove_file(&cfg_path);
+                    cleanup(&cfg_path, &resp_path);
                     return Err("Share cancelled".into());
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => { let _ = std::fs::remove_file(&resp_path); let _ = std::fs::remove_file(&cfg_path); return Err(format!("upload failed: {e}")); }
+            Err(e) => { cleanup(&cfg_path, &resp_path); return Err(format!("upload failed: {e}")); }
         }
     };
     let _ = writer.join();
-    let _ = std::fs::remove_file(&cfg_path);
     use std::io::Read;
     let mut stdout = String::new();
     if let Some(mut o) = child.stdout.take() { let _ = o.read_to_string(&mut stdout); }
     let mut stderr = String::new();
     if let Some(mut e) = child.stderr.take() { let _ = e.read_to_string(&mut stderr); }
     let body = std::fs::read(&resp_path).unwrap_or_default();
-    let _ = std::fs::remove_file(&resp_path);
+    cleanup(&cfg_path, &resp_path);
     let code: u16 = stdout.trim().parse().unwrap_or(0);
     if !status.success() || !(200..300).contains(&code) {
         #[derive(Deserialize)]
@@ -786,7 +824,11 @@ mod tests {
     fn base_and_token_validation() {
         assert_eq!(clean_base(" https://clips.nitrocmd.app/ ").unwrap(), "https://clips.nitrocmd.app");
         assert_eq!(clean_base("http://127.0.0.1:8102").unwrap(), "http://127.0.0.1:8102");
+        assert_eq!(clean_base("http://192.168.1.20:8102/").unwrap(), "http://192.168.1.20:8102");
+        assert_eq!(clean_base("http://[::1]:8102").unwrap(), "http://[::1]:8102");
         assert_eq!(clean_base("").unwrap(), DEFAULT_URL);
+        assert!(clean_base("http://clips.nitrocmd.app").is_err());
+        assert!(clean_base("http://example.com:8102").is_err());
         assert!(clean_base("clips.nitrocmd.app").is_err());
         assert!(clean_base("https://bad url").is_err());
         assert_eq!(token_of("  abc123  ").unwrap(), "abc123");

@@ -47,7 +47,7 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # A clone, not a copy, where the disk can (APFS): instant, and no more room.
 rm -f "$app/Contents/MacOS/hasteclip"
 cp -c "target/$profile/hasteclip" "$app/Contents/MacOS/hasteclip" 2>/dev/null || cp "target/$profile/hasteclip" "$app/Contents/MacOS/hasteclip"
-cp crates/app/assets/hasteclip.icns "$app/Contents/Resources/"
+cp crates/app/assets/nitroclip.icns "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -55,7 +55,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <dict>
     <key>CFBundleName</key><string>HasteClip Dev</string>
     <key>CFBundleDisplayName</key><string>HasteClip Dev</string>
-    <key>CFBundleIdentifier</key><string>io.github.kaillr.HasteClip.dev</string>
+    <key>CFBundleIdentifier</key><string>io.github.nitroclip.NitroClip.dev</string>
     <key>CFBundleExecutable</key><string>hasteclip</string>
     <key>CFBundleIconFile</key><string>hasteclip</string>
     <key>CFBundlePackageType</key><string>APPL</string>

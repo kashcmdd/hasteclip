@@ -208,7 +208,7 @@ def main() -> None:
             v = py + 0.5 - 2.0
             a = 1.0 if math.hypot(u - 16.0, v - 16.0) <= DOT_R + 0.4 else 0.0
             dot_mask.append((255, 255, 255, int(255 * a)))
-    save_png(ASSETS / "tray-mac-horse.png", dot_mask, 36, 36)
+    save_png(ASSETS / "tray-mac-dot.png", dot_mask, 36, 36)
 
     # Empty library glyph: white transparent mark on a 768 canvas (512 mark).
     mark512 = render_transparent(512, WHITE, WHITE, None, ss=1, mark_size=512)

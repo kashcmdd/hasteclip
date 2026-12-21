@@ -1,6 +1,6 @@
 # Training the "HasteClip that" detector
 
-How `crates/app/assets/wake/hasteclip.onnx` was made. Nothing here is part
+How `crates/app/assets/wake/voice_wake.onnx` was made. Nothing here is part
 of the app. Run it again to retrain (for example with the voice samples
 people export from the app). A full run takes ~4 h on an RTX 4060 Ti (8 GB) +
 12-thread CPU + 32 GB RAM, and ~200 GB of disk (downloads included).
@@ -73,7 +73,7 @@ inside sentences have exact phrase timings.
 5. `src/choose.py models/mlp512.pt 0.3`: thresholds and frames-in-a-row that
    catch the most held-out takes at ≤ 0.3 false saves an hour;
    `src/analyze.py` lists which near misses fire and which takes are missed.
-6. Copy `models/mlp512.onnx` to `crates/app/assets/wake/hasteclip.onnx`,
+6. Copy `models/mlp512.onnx` to `crates/app/assets/wake/voice_wake.onnx`,
    set `THRESHOLD`/`NEED` in `voice.rs`, and check the app agrees:
    `HASTECLIP_VOICE_TRACE=1 HASTECLIP_VOICE_SESSION=x.wav cargo test --release counts_a_session -- --ignored --nocapture`
    prints its per-frame probabilities (they matched Python to 0.005).

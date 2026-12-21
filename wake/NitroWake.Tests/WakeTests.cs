@@ -50,6 +50,18 @@ public class PhraseMatcherTests
     }
 
     [Theory]
+    [InlineData(VoiceCommandKind.ClippingOff, true)]
+    [InlineData(VoiceCommandKind.RecordingOff, true)]
+    [InlineData(VoiceCommandKind.MuteMic, true)]
+    [InlineData(VoiceCommandKind.SaveClip, false)]
+    [InlineData(VoiceCommandKind.ClippingOn, false)]
+    [InlineData(VoiceCommandKind.UnmuteMic, false)]
+    public void DestructiveCommandsAreOptIn(VoiceCommandKind kind, bool destructive)
+    {
+        Assert.Equal(destructive, PhraseMatcher.IsDestructive(kind));
+    }
+
+    [Theory]
     [InlineData("jarvis give me a blumbkin")]
     [InlineData("hasteclip that")]
     [InlineData("hey nitro what time is it")]
@@ -92,12 +104,14 @@ public class GrammarAndConfigTests
         var path = Path.Combine(dir, "config.json");
         try
         {
-            var cfg = new WakeConfig { Enabled = false, Notifications = false, MinConfidence = 0.7 };
+            var cfg = new WakeConfig { Enabled = false, Notifications = false, MinConfidence = 0.7, AllowDestructive = true };
             cfg.Save(path);
             var loaded = WakeConfig.Load(path);
             Assert.False(loaded.Enabled);
             Assert.False(loaded.Notifications);
             Assert.Equal(0.7, loaded.MinConfidence, 3);
+            Assert.True(loaded.AllowDestructive);
+            Assert.False(new WakeConfig().AllowDestructive);
         }
         finally
         {

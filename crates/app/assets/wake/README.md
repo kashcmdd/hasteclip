@@ -1,11 +1,11 @@
-# "HasteClip that" detector
+# Legacy “HasteClip that” detector (macOS/Linux only; disabled on Windows)
 
 Used by `src/voice.rs`, embedded byte for byte.
 
 - `melspectrogram.onnx`, `embedding_model.onnx`: openWakeWord's feature
   models (v0.5.1, https://github.com/dscripka/openWakeWord/releases), a
   re-implementation of Google's speech embedding model — Apache-2.0.
-- `hasteclip.onnx`: our classifier over 16 of those embeddings (~2 s of
+- `voice_wake.onnx`: our classifier over 16 of those embeddings (~2 s of
   sound): 1536 → 512 → 512 → 1 with LayerNorm, outputs a logit. Trained
   only on data that allows commercial use: synthetic takes from Piper and
   Kokoro voices (native and accented English), LibriSpeech, Multilingual
