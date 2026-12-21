@@ -19,6 +19,7 @@ mod app_icons;
 mod archive;
 mod autostart;
 mod away;
+mod background;
 mod canvas_ui;
 mod clipboard_ui;
 mod clips;
@@ -1649,12 +1650,11 @@ impl eframe::App for App {
         // LE SSERAFIM: paint the theme's original Y2K backdrop across the
         // window before the panels. The rail and page frames go translucent so
         // it shows through around cards and controls.
-        let backdrop = theme::active(&ctx) == theme::PalId::LeSserafim;
-        if backdrop {
-            let screen = ui.max_rect();
-            let painter = ui.painter().with_clip_rect(screen);
-            theme::paint_backdrop(&ctx, &painter, screen);
-        }
+        // Your own picture, if picked, replaces the theme's.
+        let screen = ui.max_rect();
+        let painter = ui.painter().with_clip_rect(screen);
+        let custom = background::paint(&ctx, &painter, screen, &self.settings.background_image, self.settings.background_dim, theme::pal(ui).base);
+        let backdrop = custom || theme::paint_backdrop(&ctx, &painter, screen);
         // Windows: built-in title bar (colored buttons on the right) so the
         // background/theme runs behind it too. Hidden in fullscreen viewer.
         #[cfg(target_os = "windows")]

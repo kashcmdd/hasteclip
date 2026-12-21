@@ -1699,6 +1699,11 @@ pub struct RecordSettings {
     pub game_folders: std::collections::BTreeMap<String, String>,
     /// Light, dark, or the system's.
     pub theme: Theme,
+    /// Your own background picture's file name (see `background.rs`); empty
+    /// for none.
+    pub background_image: String,
+    /// How much the picture is dimmed, in percent.
+    pub background_dim: u8,
     /// Closing the window keeps HasteClip running in the tray (where
     /// there is one) instead of quitting.
     pub close_to_tray: bool,
@@ -1849,6 +1854,8 @@ impl Default for RecordSettings {
             keep_local_days: None,
             library_sort: LibrarySort::Newest,
             theme: Theme::Dark,
+            background_image: String::new(),
+            background_dim: 60,
             close_to_tray: true,
             start_in_tray: true,
             close_asked: false,

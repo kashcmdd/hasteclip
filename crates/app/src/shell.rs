@@ -365,7 +365,7 @@ impl App {
     pub(crate) fn rail(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
-        if theme::active(ui.ctx()) == theme::PalId::LeSserafim {
+        if crate::background::shown(ui.ctx()) || theme::active(ui.ctx()) == theme::PalId::LeSserafim {
             ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 52));
         } else {
             ui.painter().rect_filled(rect, 0, p.ground);
@@ -1088,7 +1088,7 @@ pub fn window_titlebar(ui: &mut egui::Ui) {
     let p = theme::pal(ui);
     let rect = ui.max_rect();
     let le = theme::active(&ctx) == theme::PalId::LeSserafim;
-    let fill = if le { Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 42) } else { p.ground };
+    let fill = if le || crate::background::shown(&ctx) { Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 42) } else { p.ground };
     ui.painter().rect_filled(rect, 0, fill);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
 

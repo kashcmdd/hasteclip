@@ -138,7 +138,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "jarvis", "blumbkin", "nitro wake", "wake phrase"]),
-        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "le sserafim", "sserafim", "kpop", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
+        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "le sserafim", "sserafim", "kpop", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
         "Account" => f.shows(crate::account_ui::ACCOUNT_WORDS),
         "Cloud storage" => f.shows(crate::cloud_ui::CLOUD_WORDS),
@@ -1153,6 +1153,43 @@ impl App {
                     }
                 });
             }
+            if f.shows(&["appearance", "background", "wallpaper", "image", "picture", "dim"]) {
+                let set = !self.settings.background_image.is_empty();
+                let note = if set && crate::background::failed(l.ui.ctx()) {
+                    "Couldn't open that picture. Choose another"
+                } else if set {
+                    "Your own picture"
+                } else {
+                    "The theme's"
+                };
+                l.row(Row::new("Background image").note(note), |ui| {
+                    if Btn::normal("Choose…").small().show(ui).clicked()
+                        && let Some(path) = rfd::FileDialog::new().add_filter("Images", &crate::inspector_ui::IMAGE_EXTS).pick_file()
+                    {
+                        match crate::background::import(&path) {
+                            Ok(name) => {
+                                crate::background::delete(&self.settings.background_image);
+                                self.settings.background_image = name;
+                            }
+                            Err(e) => self.toast_error(format!("Couldn't use that picture: {e}")),
+                        }
+                    }
+                    if set && Btn::ghost("Remove").small().show(ui).clicked() {
+                        crate::background::delete(&self.settings.background_image);
+                        self.settings.background_image.clear();
+                    }
+                });
+                if set {
+                    let levels = [35u8, 60, 80];
+                    let chosen = levels.iter().position(|x| *x == self.settings.background_dim).unwrap_or(1);
+                    let opts = [Seg::from("Light"), Seg::from("Medium"), Seg::from("Strong")];
+                    l.row(Row::new("Background dimming").tip("Background dimming", "Stronger dimming makes text easier to read."), |ui| {
+                        if let Some(i) = ui_kit::segmented_opts(ui, "background_dim", &opts, chosen, None, true) {
+                            self.settings.background_dim = levels[i];
+                        }
+                    });
+                }
+            }
             if f.shows(&["open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised"]) {
                 let mut on = crate::autostart::is_on();
                 let (r, _) = l.row(Row::new(crate::autostart::label()), |ui| ui_kit::switch(ui, &mut on));
@@ -1599,6 +1636,9 @@ impl App {
                     fresh.stream.destinations = std::mem::take(&mut self.settings.stream.destinations);
                     // Not a setting: a star asked for and answered stays answered.
                     fresh.star = std::mem::take(&mut self.settings.star);
+                    if !self.settings.background_image.is_empty() {
+                        crate::background::delete(&self.settings.background_image);
+                    }
                     self.settings = fresh;
                     self.confirm_reset = false;
                     ui_kit::apply_theme(ui.ctx(), self.settings.theme);
