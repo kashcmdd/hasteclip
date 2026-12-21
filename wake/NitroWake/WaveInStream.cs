@@ -89,6 +89,7 @@ public sealed class WaveInStream : Stream
     private readonly Queue<byte[]> _queue = new();
     private byte[]? _current;
     private int _currentOffset;
+    private long _position;
     private volatile bool _disposed;
     private bool _closed;
 
@@ -268,17 +269,39 @@ public sealed class WaveInStream : Stream
             var n = Math.Min(count, _current!.Length - _currentOffset);
             Buffer.BlockCopy(_current, _currentOffset, buffer, offset, n);
             _currentOffset += n;
+            _position += n;
             return n;
         }
     }
 
     public override bool CanRead => true;
-    public override bool CanSeek => false;
+    // System.Speech's SpStreamWrapper ctor reads stream.Length and every Read
+    // reads/sets stream.Position; a live stream has no end, so report an
+    // effectively unbounded length and a growing position instead of throwing.
+    public override bool CanSeek => true;
     public override bool CanWrite => false;
-    public override long Length => throw new NotSupportedException();
-    public override long Position { get => 0; set => throw new NotSupportedException(); }
+    public override long Length => long.MaxValue;
+    public override long Position
+    {
+        get => Interlocked.Read(ref _position);
+        set
+        {
+            if (value != Interlocked.Read(ref _position)) throw new NotSupportedException();
+        }
+    }
     public override void Flush() { }
-    public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+    public override long Seek(long offset, SeekOrigin origin)
+    {
+        var target = origin switch
+        {
+            SeekOrigin.Begin => offset,
+            SeekOrigin.Current => Position + offset,
+            SeekOrigin.End => Length + offset,
+            _ => throw new ArgumentException("bad SeekOrigin", nameof(origin)),
+        };
+        if (target != Position) throw new NotSupportedException();
+        return target;
+    }
     public override void SetLength(long value) => throw new NotSupportedException();
     public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
 

@@ -27,9 +27,10 @@ use crate::ui_kit::{self, Btn, Dismissed as _, Kind};
 
 /// Where the NitroClip share service lives unless changed in Settings.
 pub(crate) const DEFAULT_URL: &str = "https://clips.nitrocmd.app";
-/// The server's default maximum upload size (keep in sync with
-/// `MAX_UPLOAD_MB=500` in the homelab `stacks/clips/.env`).
-pub(crate) const MAX_UPLOAD_MB: u64 = 500;
+/// Cloudflare's proxied request body limit is 100 MB, so the clip copy we
+/// upload stays comfortably under it (the server itself allows 500 MiB).
+/// Clips bigger than this are re-encoded down to fit, like cloud links.
+pub(crate) const MAX_UPLOAD_MB: u64 = 95;
 /// Most a thumbnail may be (the server caps it at 5 MiB too).
 const MAX_THUMB_BYTES: usize = 5 << 20;
 
@@ -250,19 +251,23 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     } else {
         configured_token.trim().to_owned()
     };
-    let src_size = std::fs::metadata(&clip).map_err(|e| format!("couldn't read the clip: {e}"))?.len();
-    if src_size > MAX_UPLOAD_MB << 20 {
-        return Err(format!("This clip is larger than {MAX_UPLOAD_MB} MB. Trim it or save a smaller copy first"));
-    }
     let work = Scratch::new()?;
     let video = work.0.join("video.mp4");
-    crate::links::web_copy(&clip, &video)?;
+    let output = media::Output {
+        codec: Some(media::OutputCodec::H264),
+        max_mb: Some(MAX_UPLOAD_MB as u32),
+        mix_only: true,
+        ..Default::default()
+    };
+    let progress = crate::links::Progress::default();
+    let source = crate::links::made_to_upload(&clip, &work.0, &output, &progress)?;
+    crate::links::web_copy(&source, &video)?;
     let info = media::probe(&video).map_err(|e| format!("couldn't read the clip copy: {e}"))?;
     let thumb = work.0.join("thumb.jpg");
     let thumb_bytes = crate::links::picture(&video, info.duration, &thumb).then(|| std::fs::read(&thumb).ok()).flatten().filter(|b| !b.is_empty() && b.len() <= MAX_THUMB_BYTES);
     let out_size = std::fs::metadata(&video).map_err(|e| e.to_string())?.len();
     if out_size > MAX_UPLOAD_MB << 20 {
-        return Err(format!("This clip is larger than {MAX_UPLOAD_MB} MB. Trim it or save a smaller copy first"));
+        return Err(format!("This clip is still larger than {MAX_UPLOAD_MB} MB after making a smaller copy; trim it or save a smaller copy first"));
     }
     size.store(out_size, Ordering::Relaxed);
     phase.store(PHASE_UPLOAD, Ordering::Relaxed);
