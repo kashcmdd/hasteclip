@@ -62,6 +62,8 @@ struct RevokeJob {
 pub struct Shared {
     pub id: String,
     pub url: String,
+    /// A newly auto-registered uploader token, saved to settings for revoke.
+    pub new_token: Option<String>,
 }
 
 /// The Share to Nitro dialog for one clip.
@@ -90,11 +92,8 @@ fn clean_base(raw: &str) -> Result<String, String> {
 
 fn token_of(raw: &str) -> Result<String, String> {
     let token = raw.trim().to_owned();
-    if token.is_empty() {
-        return Err("Sharing isn't set up on this PC (upload token missing)".into());
-    }
     if token.chars().any(|c| c.is_whitespace() || c == '\r' || c == '\n') {
-        return Err("The share upload token contains spaces or line breaks".into());
+        return Err("The saved share token contains spaces or line breaks".into());
     }
     Ok(token)
 }
@@ -151,6 +150,23 @@ fn failed(res: &mut ureq::http::Response<ureq::Body>) -> String {
     }
 }
 
+fn register_uploader(base: &str) -> Result<String, String> {
+    let a = agent(30);
+    let mut res = a.post(format!("{base}/api/v1/uploaders")).header("Content-Type", "application/json").send("{\"client\":\"NitroClip\"}").map_err(|e| offline(&e))?;
+    if !res.status().is_success() {
+        return Err(failed(&mut res));
+    }
+    #[derive(Deserialize)]
+    struct Token {
+        token: String,
+    }
+    let t: Token = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
+    if t.token.is_empty() {
+        return Err("the share server didn't return an upload token".into());
+    }
+    Ok(t.token)
+}
+
 fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64) -> Result<Shared, String> {
     let file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
     let a = agent(600);
@@ -176,7 +192,7 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
     if created.id.is_empty() || created.url.is_empty() {
         return Err("the share server didn't return a link".into());
     }
-    Ok(Shared { id: created.id, url: created.url })
+    Ok(Shared { id: created.id, url: created.url, new_token: None })
 }
 
 fn upload_thumb(base: &str, token: &str, id: &str, bytes: &[u8]) -> Result<(), String> {
@@ -224,8 +240,16 @@ impl Drop for Scratch {
     }
 }
 
-fn run_upload(base: String, token: String, clip: PathBuf, named: Named, phase: Arc<AtomicU8>, size: Arc<std::sync::atomic::AtomicU64>) -> Result<Shared, String> {
+fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Named, phase: Arc<AtomicU8>, size: Arc<std::sync::atomic::AtomicU64>) -> Result<Shared, String> {
     phase.store(PHASE_PREPARE, Ordering::Relaxed);
+    let mut new_token = None;
+    let token = if configured_token.trim().is_empty() {
+        let t = register_uploader(&base)?;
+        new_token = Some(t.clone());
+        t
+    } else {
+        configured_token.trim().to_owned()
+    };
     let src_size = std::fs::metadata(&clip).map_err(|e| format!("couldn't read the clip: {e}"))?.len();
     if src_size > MAX_UPLOAD_MB << 20 {
         return Err(format!("This clip is larger than {MAX_UPLOAD_MB} MB. Trim it or save a smaller copy first"));
@@ -242,7 +266,8 @@ fn run_upload(base: String, token: String, clip: PathBuf, named: Named, phase: A
     }
     size.store(out_size, Ordering::Relaxed);
     phase.store(PHASE_UPLOAD, Ordering::Relaxed);
-    let shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64)?;
+    let mut shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64)?;
+    shared.new_token = new_token;
     if let Some(bytes) = thumb_bytes {
         phase.store(PHASE_THUMB, Ordering::Relaxed);
         if let Err(e) = upload_thumb(&base, &token, &shared.id, &bytes) {
@@ -275,12 +300,11 @@ impl App {
                 return;
             }
         };
+        // No token configured: the upload thread registers an anonymous
+        // uploader token automatically, so sharing works out of the box.
         let token = match token_of(&self.settings.nitro_share_token) {
             Ok(t) => t,
-            Err(e) => {
-                self.toast_error(e);
-                return;
-            }
+            Err(_) => String::new(),
         };
         if !clip.is_file() {
             self.toast_error("Only clips stored on this computer can be shared");
@@ -359,6 +383,9 @@ impl App {
             let clip = self.nitro.job.take().map(|j| j.clip);
             match result {
                 Ok(shared) => {
+                    if let Some(t) = &shared.new_token {
+                        self.settings.nitro_share_token = t.clone();
+                    }
                     self.ctx().copy_text(shared.url.clone());
                     self.toast_icon(icon::LINK, format!("Link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
                     if let Some(clip) = clip {
@@ -514,7 +541,7 @@ mod tests {
         assert!(clean_base("clips.nitrocmd.app").is_err());
         assert!(clean_base("https://bad url").is_err());
         assert_eq!(token_of("  abc123  ").unwrap(), "abc123");
-        assert!(token_of("   ").is_err());
+        assert_eq!(token_of("   ").unwrap(), "");
         assert!(token_of("a b").is_err());
     }
 

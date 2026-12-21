@@ -31,12 +31,12 @@ fork's branding (see upstream `TRADEMARKS.md`).
   libraries): app `.ico`/PNG, Linux glyph sizes, tray idle/clipping/recording/
   streaming states and macOS tray masks. HasteClip's own voice trigger
   (“HasteClip that”) is deliberately unchanged.
-- **Share to Nitro.** Library and player share menus gain **Share to Nitro…**.
+- **Share with a link.** Library and player share menus have one **Share with a link…** item.
   It packages the clip as a browser-playable MP4 (remux/no metadata loss,
   same H.264/AAC check as upstream links), generates a preview JPEG, and
   uploads it to the NitroClip share service using the server URL and bearer
-  token configured in **Settings → Nitro share** (default
-  `https://clips.nitrocmd.app`). The upload is one-shot: the master clip stays
+  token, automatically registered with the default server
+  `https://clips.nitrocmd.app` on first share so there is no token setup. The upload is one-shot: the master clip stays
   on the PC. On success the public link `https://clips.nitrocmd.app/<id>` is
   copied to the clipboard and shown in a dialog with Copy and Revoke link
   actions. The token is sent only in the `Authorization` header and is never
