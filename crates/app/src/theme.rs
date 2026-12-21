@@ -352,15 +352,15 @@ fn paint_le_sserafim_wordmark(painter: &egui::Painter, rect: egui::Rect) {
     let line_h = fs * 0.80;
     let right = rect.max.x - (rect.width() * 0.055).max(26.0);
     let bottom = rect.max.y - (rect.height() * 0.06).max(18.0);
-    let font = font(fs, W::Bold);
+    let word_font = font(fs, W::Bold);
     let shadow = Color32::from_rgba_unmultiplied(26, 6, 18, 170);
     let glow = Color32::from_rgba_unmultiplied(255, 79, 184, 190);
     let main = Color32::from_rgb(0xFF, 0xE6, 0xF8);
     let draw_line = |text: &str, y: f32| {
         let pos = Pos2::new(right, y);
-        painter.text(pos + vec2(0.0, fs * 0.055), Align2::RIGHT_BOTTOM, text, font.clone(), shadow);
-        painter.text(pos + vec2(1.5, fs * 0.025), Align2::RIGHT_BOTTOM, text, font.clone(), glow);
-        painter.text(pos, Align2::RIGHT_BOTTOM, text, font.clone(), main);
+        painter.text(pos + vec2(0.0, fs * 0.055), Align2::RIGHT_BOTTOM, text, word_font.clone(), shadow);
+        painter.text(pos + vec2(1.5, fs * 0.025), Align2::RIGHT_BOTTOM, text, word_font.clone(), glow);
+        painter.text(pos, Align2::RIGHT_BOTTOM, text, word_font.clone(), main);
     };
     draw_line("SSERAFIM", bottom);
     draw_line("LE", bottom - line_h);
