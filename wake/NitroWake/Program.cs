@@ -50,11 +50,12 @@ internal static class Program
         {
             // Not fatal.
         }
-        WakeLog.Write("NitroWake starting");
+        var headless = HasArg(args, "--no-tray") || HasArg(args, "--headless");
+        WakeLog.Write(headless ? "NitroWake starting (hidden)" : "NitroWake starting");
         Application.SetHighDpiMode(HighDpiMode.SystemAware);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
-        Application.Run(new TrayApplicationContext());
+        Application.Run(new TrayApplicationContext(headless));
         WakeLog.Write("NitroWake exited");
         return 0;
     }

@@ -13,6 +13,9 @@ namespace NitroWake;
 internal sealed class TrayApplicationContext : ApplicationContext
 {
     private readonly WakeConfig _config;
+    private readonly bool _headless;
+    private bool _headlessDisabled;
+    private long _lastControlPollMs;
     private readonly SpeechListener _listener;
     private readonly NotifyIcon _notify;
     private readonly ContextMenuStrip _menu;
@@ -29,9 +32,11 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private string? _lastError;
     private bool _cleaned;
 
-    public TrayApplicationContext()
+    public TrayApplicationContext(bool headless = false)
     {
+        _headless = headless;
         _config = WakeConfig.Load();
+        _headlessDisabled = headless && File.Exists(ControlFile);
         _icon = LoadIcon();
         _menu = new ContextMenuStrip();
         _statusItem = new ToolStripMenuItem("Starting…") { Enabled = false };
@@ -58,7 +63,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _notify = new NotifyIcon
         {
             Icon = _icon,
-            Visible = true,
+            Visible = !headless,
             ContextMenuStrip = _menu,
         };
         _notify.MouseClick += (_, e) =>
@@ -74,10 +79,14 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
         _listener = new SpeechListener(_config, OnPhrase, OnListenerError);
         _timer = new System.Windows.Forms.Timer { Interval = 150 };
-        _timer.Tick += (_, _) => DrainUiQueue();
+        _timer.Tick += (_, _) =>
+        {
+            DrainUiQueue();
+            if (_headless) PollHeadlessControl();
+        };
         _timer.Start();
 
-        if (_config.Enabled)
+        if (_config.Enabled && !_headlessDisabled)
         {
             StartListening();
         }
@@ -85,6 +94,29 @@ internal sealed class TrayApplicationContext : ApplicationContext
         {
             UpdateMenu();
         }
+    }
+
+    private static string ControlFile => Path.Combine(WakeConfig.DefaultDir, "disabled");
+
+    private void PollHeadlessControl()
+    {
+        var now = Environment.TickCount64;
+        if (now - _lastControlPollMs < 800) return;
+        _lastControlPollMs = now;
+        var disabled = File.Exists(ControlFile);
+        if (disabled == _headlessDisabled) return;
+        _headlessDisabled = disabled;
+        if (disabled)
+        {
+            _listener.Stop();
+            WakeLog.Write("listening paused (disabled in NitroClip settings)");
+        }
+        else if (_config.Enabled)
+        {
+            StartListening();
+            WakeLog.Write("listening resumed (enabled in NitroClip settings)");
+        }
+        UpdateMenu();
     }
 
     private static Icon LoadIcon()
@@ -181,7 +213,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void UpdateMenu()
     {
-        _listenItem.Checked = _listener.Running;
+        _listenItem.Checked = _listener.Running && !_headlessDisabled;
         _autostartItem.Checked = AutoStart.IsEnabled();
         _notifyItem.Checked = _config.Notifications;
         _statusItem.Text = _listener.Running
@@ -234,6 +266,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
 
     private void ShowBalloon(string text, ToolTipIcon icon, bool force = false)
     {
+        if (_headless) return;
         if (!_config.Notifications && !force) return;
         try
         {

@@ -142,7 +142,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings"]),
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
-        "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve"]),
+        "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "jarvis", "blumbkin", "nitro wake", "wake phrase"]),
         "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "le sserafim", "sserafim", "kpop", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
         "Nitro share" => f.shows(&["nitro", "share to nitro", "nitroclip", "clips.nitrocmd.app", "upload token", "server url", "public link", "bearer"]),
@@ -1067,6 +1067,25 @@ impl App {
         ui_kit::list(ui, "voice", |l| {
             if f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice"]) {
                 l.row(Row::new("Save by voice").tip("Save by voice", "While clipping, say “HasteClip that” to save a clip; while recording, to mark the moment. Listening happens on this computer, for this phrase only.").note(note), |ui| ui_kit::switch(ui, &mut self.settings.voice_clip));
+            }
+            #[cfg(windows)]
+            {
+                if f.shows(&["jarvis", "blumbkin", "nitro wake", "nitrowake", "wake phrase"]) {
+                    let mut on = !crate::nitrowake::wake_disabled();
+                    let (r, _) = l.row(
+                        Row::new("Nitro wake phrase")
+                            .tip("Nitro wake phrase", "NitroWake listens offline for “jarvis give me a blumbkin” and asks NitroClip to save a clip. It runs hidden with no second tray icon; turn this off to make it ignore the phrase.")
+                            .note(if on { "Say “jarvis give me a blumbkin” (runs hidden)" } else { "Off: the wake phrase is ignored" }),
+                        |ui| ui_kit::switch(ui, &mut on),
+                    );
+                    if r.changed() {
+                        if let Err(e) = crate::nitrowake::set_wake_disabled(!on) {
+                            self.toast_error(format!("Couldn't change the wake phrase: {e}"));
+                        } else if on {
+                            crate::nitrowake::ensure_running();
+                        }
+                    }
+                }
             }
             if f.shows(&["voice samples", "keep", "review", "improve"]) {
                 l.row(Row::new("Keep voice samples").tip("Keep voice samples", "Keeps about 6 seconds of your microphone each time the command saves a clip or nearly does. You can listen to them and mark which should have saved a clip, to help improve the detector. They stay on this computer."), |ui| ui_kit::switch(ui, &mut self.settings.voice_samples));

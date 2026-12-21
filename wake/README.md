@@ -27,8 +27,10 @@ The process runs at BelowNormal priority to stay out of a game's way.
 ## Install
 
 NitroClip's Windows installer and portable zip now bundle `NitroWake.exe` and
-install/start it automatically on first launch (and remove its startup entry
-on uninstall), so there is no separate setup step. To install it standalone:
+install/start it hidden (`--no-tray`) automatically on first launch (and remove
+its startup entry on uninstall), so there is no separate setup step and no
+second tray icon; toggle it in NitroClip **Settings → Clipping → Voice → Nitro
+wake phrase**. To install it standalone with its own tray icon:
 
 1. Download `NitroWake-win-x64.zip` from the NitroClip GitHub release (the same
    release as the NitroClip installer) and extract it to a folder.

@@ -1,9 +1,11 @@
-//! Windows: the bundled NitroWake wake-phrase tray app. The installer ships
+//! Windows: the bundled NitroWake wake-phrase helper. The installer ships
 //! `NitroWake.exe` beside NitroClip; on the first installed launch we copy it
-//! to `%LOCALAPPDATA%\NitroWake\NitroWake.exe`, add the per-user Run entry and
-//! start it, so “jarvis give me a blumbkin” works with no extra setup. Its
-//! tray icon can still turn listening off, toggle notifications or quit.
-//! Uninstalling NitroClip removes the Run entry and stops the listener.
+//! to `%LOCALAPPDATA%\NitroWake\NitroWake.exe`, add the per-user Run entry
+//! (`--no-tray`, so it runs hidden with no second tray icon) and start it, so
+//! “jarvis give me a blumbkin” works with no extra setup. Its on/off switch
+//! lives in NitroClip's Settings → Clipping → Voice, backed by a `disabled`
+//! file that the hidden listener polls. Uninstalling NitroClip removes the Run
+//! entry and stops the listener.
 //!
 //! On other platforms this does nothing (NitroWake is a Windows SAPI app; the
 //! platform status table in docs/nitro-clip.md says so).
@@ -11,7 +13,8 @@
 #[cfg(windows)]
 mod imp {
     use std::os::windows::process::CommandExt;
-    use std::path::Path;
+    use std::path::{Path, PathBuf};
+    use std::time::Duration;
 
     use windows::Win32::System::Registry::{HKEY_CURRENT_USER, REG_SZ, RRF_RT_REG_SZ, RegDeleteKeyValueW, RegGetValueW, RegSetKeyValueW};
     use windows::core::HSTRING;
@@ -20,9 +23,13 @@ mod imp {
     const RUN_NAME: &str = "NitroWake";
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
+    fn command_line(path: &Path) -> String {
+        format!("\"{}\" --no-tray", path.display())
+    }
+
     fn run_key_points(path: &Path) -> bool {
         let (key, name) = (HSTRING::from(RUN_KEY), HSTRING::from(RUN_NAME));
-        let wanted = format!("\"{}\"", path.display());
+        let wanted = command_line(path);
         let mut buf = vec![0u16; 1024];
         let mut size = (buf.len() * 2) as u32;
         // SAFETY: plain UTF-16 strings and a buffer we own; RegGetValueW writes
@@ -38,11 +45,73 @@ mod imp {
 
     fn set_run_key(path: &Path) -> Result<(), String> {
         let (key, name) = (HSTRING::from(RUN_KEY), HSTRING::from(RUN_NAME));
-        let command = format!("\"{}\"", path.display());
+        let command = command_line(path);
         let wide: Vec<u16> = command.encode_utf16().chain(std::iter::once(0)).collect();
         // SAFETY: NUL-terminated UTF-16 string with its byte length.
         let r = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, &key, &name, REG_SZ.0, Some(wide.as_ptr().cast()), (wide.len() * 2) as u32) };
         if r.is_ok() { Ok(()) } else { Err(format!("registering NitroWake with Windows failed ({r:?})")) }
+    }
+
+    fn kill_running() {
+        let _ = std::process::Command::new("taskkill")
+            .args(["/IM", "NitroWake.exe", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+    }
+
+    fn spawn_hidden(path: &Path) -> Result<(), String> {
+        std::process::Command::new(path)
+            .arg("--no-tray")
+            .creation_flags(CREATE_NO_WINDOW)
+            .spawn()
+            .map(|_| ())
+            .map_err(|e| e.to_string())
+    }
+
+    fn wake_dir() -> Option<PathBuf> {
+        dirs::data_local_dir().map(|d| d.join("NitroWake"))
+    }
+
+    fn disabled_file() -> Option<PathBuf> {
+        wake_dir().map(|d| d.join("disabled"))
+    }
+
+    /// Whether NitroClip's Settings has turned the wake phrase off.
+    pub fn wake_disabled() -> bool {
+        disabled_file().is_some_and(|p| p.exists())
+    }
+
+    /// Turn the wake phrase off (a `disabled` file the hidden listener polls)
+    /// or back on (remove it).
+    pub fn set_wake_disabled(disabled: bool) -> Result<(), String> {
+        let Some(path) = disabled_file() else { return Err("no local app data folder".into()) };
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        }
+        if disabled {
+            std::fs::write(&path, b"disabled\n").map_err(|e| e.to_string())
+        } else {
+            match std::fs::remove_file(&path) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                Err(e) => Err(e.to_string()),
+            }
+        }
+    }
+
+    /// Make sure the hidden listener is running (safe to call when it already
+    /// is: the second copy exits at its single-instance mutex).
+    pub fn ensure_running() {
+        if let Some(dir) = wake_dir() {
+            let target = dir.join("NitroWake.exe");
+            if target.is_file()
+                && let Err(e) = spawn_hidden(&target)
+            {
+                log::warn!("nitrowake: couldn't start wake phrase listener: {e}");
+            }
+        }
     }
 
     pub fn ensure_installed() {
@@ -53,36 +122,51 @@ mod imp {
             // A development build or an older install without the bundled app.
             return;
         }
-        let Some(base) = dirs::data_local_dir().map(|d| d.join("NitroWake")) else { return };
+        let Some(base) = wake_dir() else { return };
         let target = base.join("NitroWake.exe");
         let first_install = !target.is_file();
         let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&target)) {
             (Ok(a), Ok(b)) => a.len() != b.len(),
             _ => true,
         };
+        let key_ok = run_key_points(&target);
+        let mut copied = false;
         if needs_copy {
             if let Err(e) = std::fs::create_dir_all(&base) {
                 log::warn!("nitrowake: couldn't create {}: {e}", base.display());
                 return;
             }
-            match std::fs::copy(&src, &target) {
-                Ok(_) => log::info!("nitrowake: installed wake phrase listener to {}", target.display()),
-                Err(e) => {
-                    log::warn!("nitrowake: couldn't install wake phrase listener: {e}");
+            // Stop an older tray-visible copy so its exe can be replaced (and
+            // upgrades from the two-icon version become single-icon hidden).
+            kill_running();
+            let mut last_err = None;
+            for _ in 0..8 {
+                std::thread::sleep(Duration::from_millis(150));
+                match std::fs::copy(&src, &target) {
+                    Ok(_) => {
+                        copied = true;
+                        log::info!("nitrowake: installed hidden wake phrase listener to {}", target.display());
+                        break;
+                    }
+                    Err(e) => last_err = Some(e),
+                }
+            }
+            if !copied {
+                log::warn!("nitrowake: couldn't install wake phrase listener: {}", last_err.map_or_else(|| "unknown error".to_owned(), |e| e.to_string()));
+                if !target.is_file() {
                     return;
                 }
             }
         }
-        if !run_key_points(&target)
-            && let Err(e) = set_run_key(&target)
-        {
+        let migrated = !key_ok;
+        if migrated && let Err(e) = set_run_key(&target) {
             log::warn!("nitrowake: {e}");
         }
-        if first_install {
-            // Start it now; later launches wait in the Run key, and the tray
-            // icon owns turning it off or quitting it.
-            match std::process::Command::new(&target).creation_flags(CREATE_NO_WINDOW).spawn() {
-                Ok(_) => log::info!("nitrowake: started wake phrase listener"),
+        if first_install || copied || migrated {
+            kill_running();
+            std::thread::sleep(Duration::from_millis(200));
+            match spawn_hidden(&target) {
+                Ok(()) => log::info!("nitrowake: started hidden wake phrase listener"),
                 Err(e) => log::warn!("nitrowake: couldn't start wake phrase listener: {e}"),
             }
         }
@@ -94,19 +178,24 @@ mod imp {
         unsafe {
             let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name);
         }
-        let _ = std::process::Command::new("taskkill")
-            .args(["/IM", "NitroWake.exe", "/F"])
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .status();
+        kill_running();
     }
 }
 
 #[cfg(not(windows))]
 mod imp {
+    #[allow(dead_code)]
+    pub fn wake_disabled() -> bool {
+        false
+    }
+    #[allow(dead_code)]
+    pub fn set_wake_disabled(_disabled: bool) -> Result<(), String> {
+        Ok(())
+    }
+    #[allow(dead_code)]
+    pub fn ensure_running() {}
     pub fn ensure_installed() {}
     pub fn uninstall() {}
 }
 
-pub use imp::{ensure_installed, uninstall};
+pub use imp::{ensure_installed, ensure_running, set_wake_disabled, uninstall, wake_disabled};
