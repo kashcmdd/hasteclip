@@ -54,17 +54,36 @@ def png_bytes(width: int, height: int, pixels: list[tuple[int, int, int, int]]) 
     )
 
 
+def dib_icon(width: int, height: int, pixels: list[tuple[int, int, int, int]]) -> bytes:
+    """Uncompressed 32-bit ICO bitmap (DIB), the format Windows shell/taskbar
+    consumes most reliably for small icon sizes."""
+    header = struct.pack("<IiiHHIIiiII", 40, width, height * 2, 1, 32, 0, width * height * 4, 0, 0, 0, 0)
+    xor = bytearray()
+    for y in range(height - 1, -1, -1):
+        for r, g, b, a in pixels[y * width : (y + 1) * width]:
+            xor.extend((b, g, r, a))
+    stride = ((width + 31) // 32) * 4
+    and_mask = bytearray()
+    for y in range(height - 1, -1, -1):
+        row = bytearray(stride)
+        for x in range(width):
+            if pixels[y * width + x][3] < 128:
+                row[x // 8] |= 0x80 >> (x % 8)
+        and_mask.extend(row)
+    return header + bytes(xor) + bytes(and_mask)
+
+
 def write_ico(path: Path, images: list[tuple[int, bytes]]) -> None:
     count = len(images)
     header = struct.pack("<HHH", 0, 1, count)
     entries = bytearray()
     data = bytearray()
     offset = 6 + 16 * count
-    for size, png in images:
+    for size, payload in images:
         w = 0 if size >= 256 else size
-        entries.extend(struct.pack("<BBBBHHII", w, w, 0, 0, 1, 32, len(png), offset))
-        data.extend(png)
-        offset += len(png)
+        entries.extend(struct.pack("<BBBBHHII", w, w, 0, 0, 1, 32, len(payload), offset))
+        data.extend(payload)
+        offset += len(payload)
     path.write_bytes(header + entries + data)
 
 
@@ -182,7 +201,10 @@ def main() -> None:
     ico_images = []
     for s in (16, 24, 32, 48, 64, 128, 256):
         pix = render_plate(s, ss=2)
-        ico_images.append((s, png_bytes(s, s, pix)))
+        # Windows shell expects uncompressed bitmaps for small sizes; PNG is
+        # only standard for the 256 px entry.
+        payload = png_bytes(s, s, pix) if s >= 256 else dib_icon(s, s, pix)
+        ico_images.append((s, payload))
     write_ico(ASSETS / "icon.ico", ico_images)
 
     # Linux icon theme / window icons (glyph-icon/N.png): the plate icon.

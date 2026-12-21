@@ -509,10 +509,11 @@ pub(crate) fn app_icon() -> egui::IconData {
     // Linux: the icon the desktop has for the app (scripts/icons.sh).
     #[cfg(not(any(windows, target_os = "macos")))]
     let png = include_bytes!("../assets/glyph-icon/256.png");
-    // Windows: as the .exe's icon has it at the sizes a window's icon is
-    // shown (the taskbar's, 24-48 px): the glyph with its keyline.
+    // Windows: the full Nitro app plate (the same mark as the .exe icon), so
+    // the taskbar button and Alt+Tab show a solid, readable app icon instead
+    // of a bare transparent glyph.
     #[cfg(windows)]
-    let png = include_bytes!("../assets/tray/glyph-64.png");
+    let png = include_bytes!("../assets/glyph-icon/256.png");
     #[cfg(target_os = "macos")]
     let png = include_bytes!("../assets/icon-1024.png");
     let img = image::load_from_memory_with_format(png, image::ImageFormat::Png)
