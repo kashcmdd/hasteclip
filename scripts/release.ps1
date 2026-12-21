@@ -35,10 +35,11 @@ $cargo = Get-Content Cargo.toml -Raw
 $lock = Get-Content Cargo.lock -Raw
 ($cargo -replace '(?m)^version = "[^"]*"', "version = `"$Version`"") | Set-Content Cargo.toml -NoNewline
 try {
-    # Build only the app crate with parallel codegen and no thin-LTO link:
-    # dependencies are reused from the CI cache built with the default profile,
-    # so a release compiles just this crate instead of the whole tree.
-    cargo rustc --release -p hasteclip -- -C codegen-units=16 -C lto=off
+    # Build only the app crate with parallel codegen; dependencies are reused
+    # from the CI cache built with the default profile, so a release compiles
+    # just this crate instead of the whole tree. Keep the profile's thin-LTO
+    # setting so the cached dependency artifacts stay link-compatible.
+    cargo rustc --release -p hasteclip -- -C codegen-units=16
 } finally {
     Set-Content Cargo.toml $cargo -NoNewline
     Set-Content Cargo.lock $lock -NoNewline
