@@ -34,6 +34,8 @@ pub struct Job<'a> {
     /// Throwaway/share copy: allow the hardware encoder for a size target and
     /// prefer fast x264 presets.
     pub fast: bool,
+    /// Share/copy export: stop early when cancelled.
+    pub cancel: Option<&'a std::sync::atomic::AtomicBool>,
 }
 
 /// Make `job`'s picture (no sound) at `dest`, an MP4. `Ok(false)` where it
@@ -180,7 +182,7 @@ mod tests {
     use super::*;
 
     fn job(parts: &[(f64, f64)], fps: f64, out_fps: u32, blend: Option<(u32, BlendShape)>) -> Job<'_> {
-        Job { source: Path::new(""), fps, parts, crop: None, size: (2, 2), out_fps, blend, codec: crate::VideoCodec::H264, kbps: 1, fit: false, fast: false }
+        Job { source: Path::new(""), fps, parts, crop: None, size: (2, 2), out_fps, blend, codec: crate::VideoCodec::H264, kbps: 1, fit: false, fast: false, cancel: None }
     }
 
     /// At fewer frames a second, the frames ffmpeg's exports show: read from

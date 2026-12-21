@@ -1425,6 +1425,21 @@ pub fn render_with_progress(
     id: Option<&str>,
     progress: impl Fn(f32),
 ) -> Result<()> {
+    render_with_progress_cancel(source, info, edit, dest, id, progress, None)
+}
+
+/// Like [`render_with_progress`], with an optional cancellation flag (share
+/// copies). A cancelled render stops ffmpeg / the GPU export and returns an
+/// error containing "cancelled".
+pub fn render_with_progress_cancel(
+    source: &Path,
+    info: &ClipInfo,
+    edit: &Edit,
+    dest: &Path,
+    id: Option<&str>,
+    progress: impl Fn(f32),
+    cancel: Option<&std::sync::atomic::AtomicBool>,
+) -> Result<()> {
     let ext = dest.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or("mp4".into());
     // AV1 asked for, or kept from an AV1 clip, where it can't be made: H.264.
     let output = edit.output.made_here(info, ext.eq_ignore_ascii_case("mov"));
@@ -1448,7 +1463,7 @@ pub fn render_with_progress(
         let video = work.join(format!("video.{ext}"));
         let pieces = plan(source, info, edit);
         let weights = Weights::new(&pieces, edit.duration());
-        render_video(source, info, edit, &pieces, &work, &video, &|f| progress(f * weights.video))?;
+        render_video(source, info, edit, &pieces, &work, &video, &|f| progress(f * weights.video), cancel)?;
         // In a hidden folder so the library never shows a half-written clip,
         // under its real name so ffmpeg picks the container from its extension.
         let partial = writing_path(dest)?;
@@ -1589,7 +1604,7 @@ fn blend_graph(looks: u32, rate: f64, shape: BlendShape) -> String {
 
 /// Video only, its `pieces` (see [`plan`]) cut frame-exactly and joined,
 /// into `out`. `progress` gets 0..=1.
-fn render_video(source: &Path, info: &ClipInfo, edit: &Edit, pieces: &[Piece], work: &Path, out: &Path, progress: &dyn Fn(f32)) -> Result<()> {
+fn render_video(source: &Path, info: &ClipInfo, edit: &Edit, pieces: &[Piece], work: &Path, out: &Path, progress: &dyn Fn(f32), cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<()> {
     let output = edit.output.effective(info);
     let kbps = if edit.output.changes_video(info) {
         edit.output.video_kbps_for(info, edit).map(u64::from).unwrap_or(8_000)
@@ -1675,6 +1690,9 @@ fn render_video(source: &Path, info: &ClipInfo, edit: &Edit, pieces: &[Piece], w
     // whole number of the new frames don't each round off (the sound would
     // drift from the picture a little at every join).
     let encode = |parts: &[(f64, f64)], dest: &Path, progress: &dyn Fn(f32)| -> Result<()> {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            anyhow::bail!("cancelled");
+        }
         let mut cmd = ffmpeg();
         cmd.args(["-hide_banner", "-loglevel", "error", "-y"]).args(vaapi_device(encoder));
         for (from, to) in parts {
@@ -1720,7 +1738,7 @@ fn render_video(source: &Path, info: &ClipInfo, edit: &Edit, pieces: &[Piece], w
         cmd.args(if encoder.ends_with("_vaapi") { &[][..] } else { &["-pix_fmt", "yuv420p"][..] })
             .args(["-video_track_timescale", &timescale])
             .arg(dest);
-        run_progress(&mut cmd, parts.iter().map(|(a, b)| b - a).sum(), progress)
+        run_progress(&mut cmd, parts.iter().map(|(a, b)| b - a).sum(), progress, cancel)
     };
 
     // All of it encoded again (a piece for each part): in one go, on the
@@ -1751,6 +1769,7 @@ fn render_video(source: &Path, info: &ClipInfo, edit: &Edit, pieces: &[Piece], w
                 kbps: kbps as u32,
                 fit: output.max_mb.is_some(),
                 fast: edit.output.fast,
+                cancel,
             };
             match capture::export::render_video(&job, out, progress) {
                 Ok(true) => return Ok(()),
@@ -1908,7 +1927,7 @@ fn mux_audio(source: &Path, info: &ClipInfo, edit: &Edit, id: Option<&str>, vide
         }
     }
     cmd.args(["-movflags", "+faststart"]).arg(out);
-    let r = run_progress(&mut cmd, edit.duration(), progress);
+    let r = run_progress(&mut cmd, edit.duration(), progress, None);
     if r.is_err() {
         let _ = std::fs::remove_file(out);
     }
@@ -1927,7 +1946,7 @@ fn run(cmd: &mut Command) -> Result<()> {
 
 /// Run ffmpeg reporting progress through `-progress`: `out_time_us` against the
 /// expected output `duration`, as 0..=1.
-fn run_progress(cmd: &mut Command, duration: f64, progress: &dyn Fn(f32)) -> Result<()> {
+fn run_progress(cmd: &mut Command, duration: f64, progress: &dyn Fn(f32), cancel: Option<&std::sync::atomic::AtomicBool>) -> Result<()> {
     use std::io::BufRead;
     let mut child = cmd
         .args(["-progress", "pipe:1", "-nostats"])
@@ -1943,6 +1962,12 @@ fn run_progress(cmd: &mut Command, duration: f64, progress: &dyn Fn(f32)) -> Res
         s
     });
     for line in std::io::BufReader::new(child.stdout.take().expect("piped")).lines().map_while(|l| l.ok()) {
+        if cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed)) {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = err_thread.join();
+            anyhow::bail!("cancelled");
+        }
         if let Some(us) = line.strip_prefix("out_time_us=") {
             if let Ok(us) = us.trim().parse::<f64>() {
                 progress(((us / 1e6) / duration.max(1e-6)).clamp(0.0, 1.0) as f32);

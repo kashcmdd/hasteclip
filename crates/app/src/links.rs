@@ -670,8 +670,8 @@ pub(crate) fn made_to_upload(clip: &Path, work: &Path, output: &media::Output, p
     let copy = work.join("copy.mp4");
     loop {
         progress.made.store(0, Ordering::Relaxed);
-        media::render_with_progress(clip, &info, &edit, &copy, None, |f| progress.made.store(f.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed))
-            .map_err(|e| format!("couldn't make the copy to upload: {e}"))?;
+        media::render_with_progress_cancel(clip, &info, &edit, &copy, None, |f| progress.made.store(f.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed), Some(&progress.cancel))
+            .map_err(|e| if progress.cancel.load(Ordering::Relaxed) { "cancelled".to_owned() } else { format!("couldn't make the copy to upload: {e}")})?;
         progress.cancelled()?;
         let size = std::fs::metadata(&copy).map_err(|e| e.to_string())?.len();
         if fits(size) {

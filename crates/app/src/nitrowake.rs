@@ -142,7 +142,6 @@ mod imp {
             }
             _ => true,
         };
-        let key_ok = run_key_points(&target);
         let mut copied = false;
         if needs_copy {
             if let Err(e) = std::fs::create_dir_all(&base) {
@@ -171,11 +170,7 @@ mod imp {
                 }
             }
         }
-        let migrated = !key_ok;
-        if migrated && let Err(e) = set_run_key(&target) {
-            log::warn!("nitrowake: {e}");
-        }
-        if first_install || copied || migrated {
+        if first_install || copied {
             kill_running();
             std::thread::sleep(Duration::from_millis(200));
             match spawn_hidden(&target) {
@@ -183,8 +178,6 @@ mod imp {
                 Err(e) => log::warn!("nitrowake: couldn't start wake phrase listener: {e}"),
             }
         } else {
-            // Even when nothing changed, make sure the listener is running
-            // (it may have been stopped or killed since last launch).
             ensure_running();
         }
     }
@@ -203,13 +196,11 @@ mod imp {
     static DIAG_CACHE: std::sync::Mutex<Option<(std::time::Instant, WakeDiagnostics)>> = std::sync::Mutex::new(None);
 
     fn proc_running() -> bool {
-        std::process::Command::new("tasklist")
-            .args(["/FI", "IMAGENAME eq NitroWake.exe", "/NH"])
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::null())
-            .creation_flags(CREATE_NO_WINDOW)
-            .output()
-            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("nitrowake.exe"))
+        // Cheap check on the listener's heartbeat file (written every couple
+        // of seconds); avoids spawning tasklist on the UI thread.
+        let Some(p) = wake_dir().map(|d| d.join("heartbeat")) else { return false };
+        let Ok(meta) = std::fs::metadata(p) else { return false };
+        meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 12)
     }
 
     pub fn diagnostics() -> WakeDiagnostics {
@@ -306,6 +297,9 @@ mod imp {
     pub fn stop() { kill_running(); }
 
     pub fn sync(enabled: bool, min_confidence: f64) {
+        // Never register NitroWake with Windows startup: it must only listen
+        // while NitroClip is open and the user opted in.
+        remove_run_key();
         if enabled {
             let _ = set_wake_disabled(false);
             let _ = write_config(min_confidence);
@@ -313,7 +307,6 @@ mod imp {
         } else {
             kill_running();
             let _ = set_wake_disabled(true);
-            remove_run_key();
         }
     }
 
@@ -321,6 +314,7 @@ mod imp {
         if !enabled { return "Off"; }
         let d = diagnostics();
         if d.running && d.status.starts_with("Listening") { "Listening" }
+        else if d.running && d.status.starts_with("Failed") { "Failed" }
         else if d.running { "Starting" }
         else { "Failed" }
     }

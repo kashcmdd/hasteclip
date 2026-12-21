@@ -173,25 +173,49 @@ fn register_uploader(base: &str) -> Result<String, String> {
 }
 
 fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64, expiry_hours: u32, progress: &Arc<crate::links::Progress>) -> Result<Shared, String> {
-    let mut header_args: Vec<String> = vec![
-        "-H".into(), format!("Authorization: Bearer {token}"),
-        "-H".into(), "Content-Type: video/mp4".into(),
-        "-H".into(), format!("X-Clip-Title: {}", b64(named.title.trim())),
-        "-H".into(), format!("X-Clip-Duration-Ms: {duration_ms}"),
+    let size = std::fs::metadata(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?.len();
+    progress.total.store(size, Ordering::Relaxed);
+    progress.sent.store(0, Ordering::Relaxed);
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let id = uuid::Uuid::new_v4();
+    let cfg_path = std::env::temp_dir().join(format!("hasteclip-curl-{id}.cfg"));
+    let resp_path = std::env::temp_dir().join(format!("hasteclip-share-resp-{id}.json"));
+    let esc = |v: String| v.replace('\\', "\\\\").replace('"', "\\\"");
+    let mut headers = vec![
+        format!("Authorization: Bearer {token}"),
+        "Content-Type: video/mp4".into(),
+        "Expect:".into(),
+        "Transfer-Encoding:".into(),
+        format!("Content-Length: {size}"),
+        format!("X-Clip-Title: {}", b64(named.title.trim())),
+        format!("X-Clip-Duration-Ms: {duration_ms}"),
     ];
     if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
-        header_args.push("-H".into());
-        header_args.push(format!("X-Clip-Game: {}", b64(game)));
+        headers.push(format!("X-Clip-Game: {}", b64(game)));
     }
     if expiry_hours > 0 {
-        header_args.push("-H".into());
-        header_args.push(format!("X-Clip-Expires-Hours: {expiry_hours}"));
+        headers.push(format!("X-Clip-Expires-Hours: {expiry_hours}"));
     }
-    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
-    let resp_path = std::env::temp_dir().join(format!("hasteclip-share-resp-{}.json", uuid::Uuid::new_v4()));
+    let cfg_body: String = headers.into_iter().map(|h| format!("header = \"{}\"\n", esc(h))).collect();
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        if let Ok(mut f) = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&cfg_path) {
+            let _ = f.write_all(cfg_body.as_bytes());
+        } else {
+            return Err("couldn't create the upload config file".into());
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        if std::fs::write(&cfg_path, cfg_body).is_err() {
+            return Err("couldn't create the upload config file".into());
+        }
+    }
     let url = format!("{base}/api/v1/clips");
     let mut cmd = std::process::Command::new(curl);
-    cmd.args(["-sS", "-X", "POST"]).args(&header_args).args(["--data-binary", "@-", "--max-time", "600", "-o"]).arg(&resp_path).args(["-w", "%{http_code}", &url]);
+    cmd.args(["-sS", "-X", "POST", "--config"]).arg(&cfg_path).args(["-T", "-", "--max-time", "600", "-o"]).arg(&resp_path).args(["-w", "%{http_code}", &url]);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
@@ -201,20 +225,18 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(_) => {
-            // No curl on this machine: use ureq (no streaming progress).
+            let _ = std::fs::remove_file(&cfg_path);
             let file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
-            progress.sent.store(0, Ordering::Relaxed);
+            if progress.cancel.load(Ordering::Relaxed) { return Err("Share cancelled".into()); }
             let a = agent(600);
             let mut req = a.post(format!("{base}/api/v1/clips")).header("Authorization", format!("Bearer {token}")).header("Content-Type", "video/mp4").header("X-Clip-Title", b64(named.title.trim())).header("X-Clip-Duration-Ms", duration_ms.to_string());
             if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) { req = req.header("X-Clip-Game", b64(game)); }
             if expiry_hours > 0 { req = req.header("X-Clip-Expires-Hours", expiry_hours.to_string()); }
-            if progress.cancel.load(Ordering::Relaxed) { return Err("Share cancelled".into()); }
             let mut res = req.send(file).map_err(|e| if progress.cancel.load(Ordering::Relaxed) { "Share cancelled".into() } else { offline(&e) })?;
             if !res.status().is_success() { return Err(failed(&mut res)); }
             #[derive(Deserialize)]
             struct Created { id: String, url: String }
             let created: Created = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
-            progress.sent.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
             if created.id.is_empty() || created.url.is_empty() { return Err("the share server didn't return a link".into()); }
             return Ok(Shared { id: created.id, url: created.url, new_token: None });
         }
@@ -243,14 +265,16 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
                     let _ = child.wait();
                     let _ = writer.join();
                     let _ = std::fs::remove_file(&resp_path);
+                    let _ = std::fs::remove_file(&cfg_path);
                     return Err("Share cancelled".into());
                 }
                 std::thread::sleep(Duration::from_millis(25));
             }
-            Err(e) => { let _ = std::fs::remove_file(&resp_path); return Err(format!("upload failed: {e}")); }
+            Err(e) => { let _ = std::fs::remove_file(&resp_path); let _ = std::fs::remove_file(&cfg_path); return Err(format!("upload failed: {e}")); }
         }
     };
     let _ = writer.join();
+    let _ = std::fs::remove_file(&cfg_path);
     use std::io::Read;
     let mut stdout = String::new();
     if let Some(mut o) = child.stdout.take() { let _ = o.read_to_string(&mut stdout); }
@@ -358,7 +382,8 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
             }
         }
     }
-    let source = crate::links::made_to_upload(&clip, &work.0, &output, progress.as_ref())?;
+    let source = crate::links::made_to_upload(&clip, &work.0, &output, progress.as_ref())
+        .map_err(|e| if progress.cancel.load(Ordering::Relaxed) { "Share cancelled".into() } else { e })?;
     crate::links::web_copy(&source, &video)?;
     let info = media::probe(&video).map_err(|e| format!("couldn't read the clip copy: {e}"))?;
     let thumb = work.0.join("thumb.jpg");
@@ -377,6 +402,9 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
         return Err("Share cancelled".into());
     }
     let now = crate::nitro_links::now_unix();
+    let clip_meta = std::fs::metadata(&clip).ok();
+    let clip_mtime = clip_meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let clip_size = clip_meta.as_ref().map(|m| m.len()).unwrap_or(0);
     crate::nitro_links::add(crate::nitro_links::SavedLink {
         id: shared.id.clone(),
         url: shared.url.clone(),
@@ -387,6 +415,10 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
         created_at: now,
         expires_at: (expiry_hours > 0).then_some(now + i64::from(expiry_hours) * 3600),
         token: token.clone(),
+        expiry_hours,
+        vertical,
+        clip_mtime,
+        clip_size,
     });
     shared.new_token = new_token;
     if let Some(bytes) = thumb_bytes {
@@ -431,7 +463,9 @@ impl App {
             self.toast_error("Only clips stored on this computer can be shared");
             return;
         }
-        if let Some(link) = crate::nitro_links::find_for_clip(&clip) {
+        let expiry_hours = self.settings.nitro_share_expiry_hours;
+        let vertical = self.settings.nitro_share_vertical;
+        if let Some(link) = crate::nitro_links::find_for_clip(&clip, expiry_hours, vertical) {
             self.ctx().copy_text(link.url.clone());
             self.toast_icon(icon::LINK, "Already shared — link copied");
             self.nitro.dialog = Some(Dialog { clip, view: View::Shared { id: link.id, url: link.url, copied: Some(Instant::now()) } });
@@ -445,8 +479,6 @@ impl App {
         let phase = Arc::new(AtomicU8::new(PHASE_PREPARE));
         let size = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let progress = Arc::new(crate::links::Progress::default());
-        let expiry_hours = self.settings.nitro_share_expiry_hours;
-        let vertical = self.settings.nitro_share_vertical;
         let (tx, done) = std::sync::mpsc::channel();
         let (p, s, pr, ctx) = (phase.clone(), size.clone(), progress.clone(), self.ctx());
         let (clip_path, clip_log) = (clip.clone(), clip.clone());
@@ -473,32 +505,32 @@ impl App {
         if self.nitro.revoke.is_some() {
             return;
         }
-        let base = match clean_base(&self.settings.nitro_share_url) {
-            Ok(b) => b,
-            Err(e) => {
-                self.toast_error(e);
+        let saved = crate::nitro_links::load().into_iter().find(|e| e.id == id);
+        let base = match saved.as_ref().map(|e| e.server.clone()).unwrap_or_else(|| self.settings.nitro_share_url.clone()).trim_end_matches('/').to_owned() {
+            b if b.starts_with("http://") || b.starts_with("https://") => b,
+            _ => {
+                self.toast_error("The share server URL is invalid");
                 return;
             }
         };
-        let token = match token_of(&self.settings.nitro_share_token) {
-            Ok(t) => t,
-            Err(e) => {
-                self.toast_error(e);
-                return;
-            }
-        };
+        let token = saved.as_ref().map(|e| e.token.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.settings.nitro_share_token.trim().to_owned());
+        if token.is_empty() {
+            self.toast_error("The upload token is missing");
+            return;
+        }
         let (tx, done) = std::sync::mpsc::channel();
         let ctx = self.ctx();
+        let thread_id = id.clone();
         log::info!("nitro share: revoking a link");
         std::thread::Builder::new()
             .name("nitro-revoke".into())
             .spawn(move || {
-                let result = revoke_server(&base, &token, &id);
+                let result = revoke_server(&base, &token, &thread_id);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             })
             .expect("spawn nitro revoke thread");
-        self.nitro.revoke = Some(RevokeJob { id: None, done });
+        self.nitro.revoke = Some(RevokeJob { id: Some(id), done });
     }
 
     /// Each frame: collect finished uploads and revokes, and repaint while
@@ -539,16 +571,18 @@ impl App {
         });
         if let Some(result) = revoke_result {
             let id = self.nitro.revoke.take().and_then(|r| r.id);
-            if let Some(id) = &id {
-                crate::nitro_links::remove(id);
-            }
             match result {
                 Ok(()) => {
-                    if id.is_none() { self.nitro.dialog = None; }
+                    if let Some(id) = &id {
+                        crate::nitro_links::remove(id);
+                    } else {
+                        self.nitro.dialog = None;
+                    }
                     self.nitro.links_error = None;
                     self.toast_icon(icon::LINK_BREAK, "Link revoked: it doesn't work anymore");
                 }
                 Err(e) => {
+                    // Keep the saved entry so the user can retry.
                     let msg = format!("Couldn't revoke the Nitro link: {e}");
                     self.nitro.links_error = Some(msg.clone());
                     self.toast_error(msg);

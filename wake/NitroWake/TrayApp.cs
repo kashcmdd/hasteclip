@@ -16,6 +16,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly bool _headless;
     private bool _headlessDisabled;
     private long _lastControlPollMs;
+    private long _lastHeartbeatMs;
     private readonly SpeechListener _listener;
     private readonly NotifyIcon _notify;
     private readonly ContextMenuStrip _menu;
@@ -82,6 +83,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _timer.Tick += (_, _) =>
         {
             DrainUiQueue();
+            WriteHeartbeat();
             if (_headless) PollHeadlessControl();
         };
         _timer.Start();
@@ -97,6 +99,20 @@ internal sealed class TrayApplicationContext : ApplicationContext
     }
 
     private static string ControlFile => Path.Combine(WakeConfig.DefaultDir, "disabled");
+    private static string HeartbeatFile => Path.Combine(WakeConfig.DefaultDir, "heartbeat");
+
+    private void WriteHeartbeat()
+    {
+        var now = Environment.TickCount64;
+        if (now - _lastHeartbeatMs < 2000) return;
+        _lastHeartbeatMs = now;
+        try
+        {
+            Directory.CreateDirectory(WakeConfig.DefaultDir);
+            File.WriteAllText(HeartbeatFile, DateTimeOffset.UtcNow.ToUnixTimeSeconds().ToString());
+        }
+        catch { /* best effort */ }
+    }
 
     private void PollHeadlessControl()
     {
@@ -309,6 +325,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             _timer.Stop();
             _timer.Dispose();
             _listener.Dispose();
+            try { File.Delete(HeartbeatFile); } catch { }
             _notify.Visible = false;
             _notify.Dispose();
             _menu.Dispose();

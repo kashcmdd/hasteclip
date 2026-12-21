@@ -18,6 +18,14 @@ pub struct SavedLink {
     pub created_at: i64,
     pub expires_at: Option<i64>,
     pub token: String,
+    #[serde(default)]
+    pub expiry_hours: u32,
+    #[serde(default)]
+    pub vertical: bool,
+    #[serde(default)]
+    pub clip_mtime: i64,
+    #[serde(default)]
+    pub clip_size: u64,
 }
 
 fn path() -> Option<PathBuf> {
@@ -50,11 +58,23 @@ fn save(list: &[SavedLink]) {
 }
 
 
-/// Newest non-expired saved link for this local clip, if it was shared before.
-pub fn find_for_clip(clip: &std::path::Path) -> Option<SavedLink> {
+/// Newest non-expired saved link for this exact unchanged clip and share
+/// settings (expiry/vertical). A trimmed/replaced clip or changed settings
+/// gets a fresh upload instead of reusing a stale link.
+pub fn find_for_clip(clip: &std::path::Path, expiry_hours: u32, vertical: bool) -> Option<SavedLink> {
     let now = now_unix();
     let key = clip.to_string_lossy();
-    load().into_iter().find(|e| e.clip == key && !e.expires_at.is_some_and(|x| x <= now))
+    let meta = std::fs::metadata(clip).ok();
+    let mtime = meta.as_ref().and_then(|m| m.modified().ok()).and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|d| d.as_secs() as i64).unwrap_or(0);
+    let size = meta.as_ref().map(|m| m.len()).unwrap_or(0);
+    load().into_iter().find(|e| {
+        e.clip == key
+            && !e.expires_at.is_some_and(|x| x <= now)
+            && e.expiry_hours == expiry_hours
+            && e.vertical == vertical
+            && e.clip_mtime == mtime
+            && e.clip_size == size
+    })
 }
 
 pub fn add(entry: SavedLink) {

@@ -677,7 +677,7 @@ impl Viewer {
                 if let Some((glyph, words, tip)) = &nav.link {
                     let b = if narrow { Btn::icon(Kind::Ghost, glyph) } else { Btn::ghost(words.clone()).with_icon(glyph) };
                     if b.tip(*tip).show(ui).clicked() {
-                        out = ViewerOutcome::Share(crate::library::ShareChoice::Link);
+                        out = ViewerOutcome::Share(crate::library::ShareChoice::OpenLink);
                     }
                 }
             }

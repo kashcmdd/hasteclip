@@ -118,8 +118,10 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
             }
         }
     })?;
+    let cancelled = || job.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     let made = (|| -> Result<()> {
         let mut next = || -> Result<(Surface, [ID3D11ShaderResourceView; 2])> {
+            if cancelled() { bail!("cancelled"); }
             let frame = rx.recv().map_err(|_| anyhow!("the decoder stopped"))??;
             let planes = views.planes(&gpu, frame.texture())?;
             Ok((frame, planes))
@@ -129,6 +131,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
         match (&shutter, &mut maker) {
             (None, _) => {
                 for k in 0..timeline.frames {
+                    if cancelled() { bail!("cancelled"); }
                     let i = timeline.shown(job, k);
                     if shown != Some(i) {
                         let (frame, planes) = next()?;
@@ -152,6 +155,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
                 let mut closed = -1i64;
                 let mut m = s.first_look(0);
                 while closed < last {
+                    if cancelled() { bail!("cancelled"); }
                     let (first, weights) = s.split(m);
                     if first > last {
                         break;
