@@ -30,6 +30,8 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly object _triggerGate = new();
     private readonly Icon _icon;
     private long? _lastTriggerMs;
+    private VoiceCommandKind? _lastKind;
+    private int? _lastSecs;
     private string? _lastError;
     private bool _cleaned;
 
@@ -263,8 +265,10 @@ internal sealed class TrayApplicationContext : ApplicationContext
             var now = Environment.TickCount64;
             lock (_triggerGate)
             {
-                if (_lastTriggerMs is long last && now - last < 2500) return;
+                if (_lastTriggerMs is long last && now - last < 1500 && _lastKind == command.Kind && _lastSecs == command.Secs) return;
                 _lastTriggerMs = now;
+                _lastKind = command.Kind;
+                _lastSecs = command.Secs;
             }
         }
         var label = command.Label();

@@ -351,6 +351,14 @@ impl Hub {
                     if mic { sounds.iter().position(|s| s.kind == "microphone") } else { None }
                 });
                 let Some(idx) = idx else {
+                    if mic {
+                        // Control state hasn't reached this connection yet
+                        // (right after start/hello): let the app's next frame
+                        // resolve the microphone source and reply.
+                        drop(sounds);
+                        self.forward(Request::Mute { sound, muted }, false, reply);
+                        return;
+                    }
                     reply.no("No such sound");
                     return;
                 };

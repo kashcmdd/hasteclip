@@ -19,6 +19,8 @@ public sealed class SpeechListener : IDisposable
     private WaveInStream? _input;
     private int _speechDetected;
     private long? _lastTriggerMs;
+    private VoiceCommandKind? _lastKind;
+    private int? _lastSecs;
     private DateTime _lastSignalError = DateTime.MinValue;
 
     public SpeechListener(WakeConfig config, Action<VoiceCommand, string, float> onPhrase, Action<string> onError)
@@ -158,8 +160,12 @@ public sealed class SpeechListener : IDisposable
         var now = Environment.TickCount64;
         lock (this)
         {
-            if (_lastTriggerMs is long last && now - last < 2500) return;
+            // Ignore a duplicate recognition of the same command, but let a
+            // different command follow immediately.
+            if (_lastTriggerMs is long last && now - last < 1500 && _lastKind == command.Kind && _lastSecs == command.Secs) return;
             _lastTriggerMs = now;
+            _lastKind = command.Kind;
+            _lastSecs = command.Secs;
         }
         WakeLog.Write($"command heard ({kind}, confidence {confidence:0.00}): {text}");
         _onPhrase(command, text, confidence);

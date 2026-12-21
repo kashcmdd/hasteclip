@@ -260,12 +260,15 @@ mod imp {
                     if !what.is_empty() {
                         d.last_heard = Some(if meta.is_empty() { format!("“{what}”") } else { format!("“{what}”  ({meta})") });
                     }
-                } else if line.contains("save_clip ok") {
-                    d.last_result = Some("Clip saved".into());
-                } else if let Some(i) = line.find("save_clip failed: ") {
-                    d.last_result = Some(format!("Save failed: {}", line[i + "save_clip failed: ".len()..].trim()));
-                } else if let Some(i) = line.find("microphone signal problem: ") {
-                    d.signal = Some(line[i + "microphone signal problem: ".len()..].trim().to_owned());
+                } else {
+                    let body = line.get(20..).unwrap_or(line).trim();
+                    if body.ends_with(" ok") {
+                        d.last_result = Some(format!("{} ✓", body.trim_end_matches(" ok")));
+                    } else if body.contains(" failed: ") {
+                        d.last_result = Some(body.to_owned());
+                    } else if let Some(i) = body.find("microphone signal problem: ") {
+                        d.signal = Some(body[i + "microphone signal problem: ".len()..].trim().to_owned());
+                    }
                 }
             }
         }
