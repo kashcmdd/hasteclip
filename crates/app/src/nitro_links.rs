@@ -19,13 +19,13 @@ pub struct SavedLink {
     pub expires_at: Option<i64>,
     pub token: String,
     #[serde(default)]
-    pub expiry_hours: u32,
+    pub expiry_hours: Option<u32>,
     #[serde(default)]
-    pub vertical: bool,
+    pub vertical: Option<bool>,
     #[serde(default)]
-    pub clip_mtime: i64,
+    pub clip_mtime: Option<i64>,
     #[serde(default)]
-    pub clip_size: u64,
+    pub clip_size: Option<u64>,
 }
 
 fn path() -> Option<PathBuf> {
@@ -44,15 +44,15 @@ pub fn load() -> Vec<SavedLink> {
         // Entries from nitro.15/.16 lacked clip mtime/size. Backfill only when
         // the clip hasn't been modified since sharing, so a trimmed/replaced
         // clip still gets a fresh upload instead of a stale link.
-        if e.clip_mtime == 0 && e.clip_size == 0 && !e.clip.is_empty()
+        if e.clip_mtime.is_none() && e.clip_size.is_none() && !e.clip.is_empty()
             && let Ok(meta) = std::fs::metadata(&e.clip)
             && let Ok(modified) = meta.modified()
             && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
         {
             let mtime = dur.as_secs() as i64;
             if e.created_at == 0 || mtime <= e.created_at + 2 {
-                e.clip_mtime = mtime;
-                e.clip_size = meta.len();
+                e.clip_mtime = Some(mtime);
+                e.clip_size = Some(meta.len());
             }
         }
     }
@@ -84,10 +84,13 @@ pub fn find_for_clip(clip: &std::path::Path, expiry_hours: u32, vertical: bool) 
     load().into_iter().find(|e| {
         e.clip == key
             && !e.expires_at.is_some_and(|x| x <= now)
-            && e.expiry_hours == expiry_hours
-            && e.vertical == vertical
-            && e.clip_mtime == mtime
-            && e.clip_size == size
+            // New links remember the settings they were uploaded with; a
+            // legacy link (field missing) is reused while the clip is unchanged
+            // and its orientation matches.
+            && e.expiry_hours.is_none_or(|h| h == expiry_hours)
+            && e.vertical.unwrap_or(false) == vertical
+            && e.clip_mtime.is_none_or(|t| t == mtime)
+            && e.clip_size.is_none_or(|z| z == size)
     })
 }
 

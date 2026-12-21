@@ -403,10 +403,10 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
         created_at: now,
         expires_at: (expiry_hours > 0).then_some(now + i64::from(expiry_hours) * 3600),
         token: token.clone(),
-        expiry_hours,
-        vertical,
-        clip_mtime,
-        clip_size,
+        expiry_hours: Some(expiry_hours),
+        vertical: Some(vertical),
+        clip_mtime: Some(clip_mtime),
+        clip_size: Some(clip_size),
     });
     shared.new_token = new_token;
     if let Some(bytes) = thumb_bytes {
