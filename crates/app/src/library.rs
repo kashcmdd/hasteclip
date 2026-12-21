@@ -1060,12 +1060,8 @@ pub(crate) fn clip_row(ui: &mut egui::Ui, clip: &clips::Clip, tex: Option<&egui:
 
 /// A way to get a clip out, picked from [`share_menu`].
 pub(crate) enum ShareChoice {
-    /// The Share with a link dialog: upload it for a link, or its link.
+    /// Share with a link: uploads to NitroClip's link server and copies the URL.
     Link,
-    /// Upload it to the NitroClip share service (clips.nitrocmd.app).
-    Nitro,
-    /// Copy its link (it's shared already).
-    CopyLink,
     Copy,
     /// A screenshot's picture on the clipboard (not its file).
     CopyImage,
@@ -1088,9 +1084,7 @@ impl App {
     /// Do what was picked in [`share_menu`] for `file`.
     pub(crate) fn share(&mut self, frame: &eframe::Frame, file: PathBuf, choice: ShareChoice) {
         match choice {
-            ShareChoice::Link => self.open_link_dialog(file),
-            ShareChoice::Nitro => self.share_to_nitro(file),
-            ShareChoice::CopyLink => self.copy_link(&file),
+            ShareChoice::Link => self.share_to_nitro(file),
             ShareChoice::Copy => match share::copy_file(&file) {
                 Ok(()) => self.toast(format!("Copied — paste it into any app ({})", crate::hotkey_label_cmd("V"))),
                 Err(e) => self.toast_error(format!("Couldn't copy the {}: {e}", if clips::is_image(&file) { "file" } else { "clip" })),

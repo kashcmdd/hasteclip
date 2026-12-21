@@ -4,7 +4,7 @@
 phrase **“jarvis give me a blumbkin”** (pronounced *blum-kin*) and asks
 NitroClip to save a clip through NitroClip's local control API
 (`127.0.0.1:52131`, `{"do":"save_clip"}`). It uses the Windows desktop speech
-recognizer via .NET's `System.Speech` with a small custom grammar: no cloud,
+recognizer via .NET's `System.Speech` with a small custom grammar plus dictation fallback and a forgiving confidence threshold: no cloud,
 no audio leaves the PC, no model training, no Python runtime, no GPU work.
 The process runs at BelowNormal priority to stay out of a game's way.
 

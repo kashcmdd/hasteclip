@@ -7,7 +7,7 @@ public sealed class WakeConfig
 {
     public bool Enabled { get; set; } = true;
     public bool Notifications { get; set; } = true;
-    public double MinConfidence { get; set; } = 0.55;
+    public double MinConfidence { get; set; } = 0.15;
 
     public static string DefaultDir =>
         Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "NitroWake");
@@ -24,7 +24,12 @@ public sealed class WakeConfig
                 var cfg = JsonSerializer.Deserialize<WakeConfig>(File.ReadAllText(path));
                 if (cfg != null)
                 {
-                    cfg.MinConfidence = Math.Clamp(cfg.MinConfidence, 0.1, 0.95);
+                    // 0.55 and 0.10 were earlier defaults; migrate them to the more forgiving default.
+                    if (Math.Abs(cfg.MinConfidence - 0.55) < 0.001 || Math.Abs(cfg.MinConfidence - 0.10) < 0.001)
+                    {
+                        cfg.MinConfidence = 0.15;
+                    }
+                    cfg.MinConfidence = Math.Clamp(cfg.MinConfidence, 0.05, 0.95);
                     return cfg;
                 }
             }

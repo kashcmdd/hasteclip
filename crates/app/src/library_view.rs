@@ -1845,50 +1845,14 @@ pub(crate) fn share_items(ui: &mut egui::Ui, anchor: Pos2, linked: bool, image: 
         }
         return choice;
     }
-    if linked {
-        if Item::new("Copy link").icon(icon::LINK).tip("Its link plays it in any browser and right in Discord").show(ui).clicked() {
-            choice = Some(ShareChoice::CopyLink);
-        }
-        if Item::new("Shared link…").icon(icon::GLOBE).tip("Its link, how many have watched it, and Stop sharing").show(ui).clicked() {
-            choice = Some(ShareChoice::Link);
-        }
-    } else if Item::new("Share with a link…").icon(icon::LINK).tip(if cloud_only { "A link that plays it in any browser and right in Discord, at once: it's in the cloud" } else { "Uploads it to HasteClip for a link that plays it in any browser and right in Discord" }).show(ui).clicked() {
-        choice = Some(ShareChoice::Link);
-    }
-    if !cloud_only && Item::new("Share to Nitro…").icon(icon::CLOUD_ARROW_UP).tip("Uploads this clip to clips.nitrocmd.app and copies the public link. The master clip stays on this PC").show(ui).clicked() {
-        choice = Some(ShareChoice::Nitro);
-    }
-    // Only in the cloud: the file itself is a Download away.
-    if cloud_only {
-        ui_kit::menu_sep(ui);
-        ui_kit::menu_head(ui, "Download it to copy or send the file");
-        return choice;
-    }
-    ui_kit::menu_sep(ui);
-    if Item::new("Copy clip").icon(icon::COPY).keys(Some(crate::shortcuts::command("C"))).tip(format!("Then paste it into Discord, a chat or a folder ({})", crate::hotkey_label_cmd("V"))).show(ui).clicked() {
-        choice = Some(ShareChoice::Copy);
-    }
-    if share::HAS_SHARE_SHEET && Item::new(share::SHARE_SHEET_LABEL).icon(icon::PAPER_PLANE_TILT).show(ui).clicked() {
-        choice = Some(ShareChoice::Sheet(anchor));
-    }
-    ui_kit::menu_sep(ui);
-    if Item::new("Save the sound as MP3…").icon(icon::FILE_AUDIO).show(ui).clicked() {
-        choice = Some(ShareChoice::Mp3);
-    }
-    if Item::new("Export with its edit…")
-        .icon(icon::PACKAGE)
-        .tip("A file with the clip, its original, markers and collections, to import into HasteClip on another computer")
+    let _ = (anchor, linked, cloud_only);
+    if Item::new("Share with a link…")
+        .icon(icon::LINK)
+        .tip("Uploads this clip and copies a public link. The master clip stays on this PC")
         .show(ui)
         .clicked()
     {
-        choice = Some(ShareChoice::Export);
-    }
-    if Item::new(crate::reveal_label()).icon(icon::FOLDER_OPEN).show(ui).clicked() {
-        choice = Some(ShareChoice::Reveal);
-    }
-    if share::can_drag_out() {
-        ui_kit::menu_sep(ui);
-        ui_kit::menu_head(ui, "Or drag the clip into any app");
+        choice = Some(ShareChoice::Link);
     }
     choice
 }

@@ -26,6 +26,8 @@ use crate::{App, Page, thumbs};
 
 /// The rail's width.
 pub const RAIL_W: f32 = 78.0;
+/// Built-in Windows title bar height (logo left, colored buttons right).
+pub const TITLEBAR_H: f32 = 34.0;
 /// The height of a page's heading row (the recorder's row).
 pub const HEAD_H: f32 = 52.0;
 
@@ -1073,6 +1075,90 @@ pub fn drag_window_area(ui: &egui::Ui, rect: Rect, id: &str) {
     if resp.double_clicked() {
         let max = ui.ctx().input(|i| i.viewport().maximized.unwrap_or(false));
         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!max));
+    }
+}
+
+/// Windows: draw the built-in title bar across `ui`'s rect: the Nitro mark and
+/// NitroClip wordmark on the left, draggable empty space, and orange/green/red
+/// window buttons (minimise, maximise/restore, close) on the right. The bar is
+/// translucent over the LE SSERAFIM photo backdrop, solid for other themes.
+#[cfg(target_os = "windows")]
+pub fn window_titlebar(ui: &mut egui::Ui) {
+    let ctx = ui.ctx();
+    let p = theme::pal(ui);
+    let rect = ui.max_rect();
+    let le = theme::active(ctx) == theme::PalId::LeSserafim;
+    let fill = if le { Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 42) } else { p.ground };
+    ui.painter().rect_filled(rect, 0, fill);
+    ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
+
+    // Brand: Nitro mark + NitroClip wordmark.
+    let cy = rect.center().y;
+    let star_font = FontId::new(14.0, theme::fill_family());
+    let star = ui.painter().text(Pos2::new(rect.left() + 14.0, cy), Align2::LEFT_CENTER, egui_phosphor::fill::STAR, star_font, p.primary);
+    let label_color = if le { Color32::from_rgb(0xFF, 0xE6, 0xF8) } else { p.text };
+    ui.painter().text(Pos2::new(star.right() + 6.0, cy), Align2::LEFT_CENTER, "NitroClip", theme::font(13.0, W::Semibold), label_color);
+
+    // Colored circular window buttons, right to left: close, maximise, minimise.
+    let maxed = ctx.input(|i| i.viewport().maximized.unwrap_or(false));
+    let btn_gap = 22.0;
+    let right = rect.right() - 16.0;
+    let close_rect = Rect::from_center_size(Pos2::new(right, cy), vec2(24.0, 24.0));
+    let max_rect_btn = Rect::from_center_size(Pos2::new(right - btn_gap, cy), vec2(24.0, 24.0));
+    let min_rect_btn = Rect::from_center_size(Pos2::new(right - btn_gap * 2.0, cy), vec2(24.0, 24.0));
+
+    // Dragging the empty bar moves the window; double-click maximises/restores.
+    let drag_rect = Rect::from_min_max(rect.min, Pos2::new(min_rect_btn.left() - 4.0, rect.bottom()));
+    let drag = ui.interact(drag_rect, egui::Id::new("titlebar_drag"), Sense::click_and_drag());
+    if drag.drag_started_by(egui::PointerButton::Primary) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::StartDrag);
+    }
+    if drag.double_clicked() {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+    }
+
+    let mut button = |ui: &mut egui::Ui, r: Rect, color: Color32, kind: u8| -> bool {
+        let resp = ui.interact(r, egui::Id::new(("titlebar_button", kind)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
+        let c = r.center();
+        let hov = resp.hovered();
+        let radius = if hov { 8.0 } else { 7.0 };
+        ui.painter().circle_filled(c, radius, if hov { theme::mix(color, Color32::WHITE, 0.16) } else { color });
+        let glyph = Color32::from_rgba_unmultiplied(24, 10, 18, if hov { 230 } else { 185 });
+        let stroke = Stroke::new(1.4, glyph);
+        match kind {
+            0 => {
+                // Minimise: short dash.
+                ui.painter().line_segment([Pos2::new(c.x - 3.0, c.y), Pos2::new(c.x + 3.0, c.y)], stroke);
+            }
+            1 => {
+                // Maximise: a small square; Restore: two offset outlines.
+                if maxed {
+                    ui.painter().line_segment([Pos2::new(c.x - 2.5, c.y - 1.5), Pos2::new(c.x + 1.0, c.y - 1.5)], stroke);
+                    ui.painter().line_segment([Pos2::new(c.x + 1.0, c.y - 1.5), Pos2::new(c.x + 1.0, c.y + 2.5)], stroke);
+                    let restore = Rect::from_min_size(Pos2::new(c.x - 3.5, c.y - 0.5), vec2(4.0, 3.5));
+                    ui.painter().rect_stroke(restore, 1, stroke, egui::StrokeKind::Inside);
+                } else {
+                    let box_r = Rect::from_center_size(c, vec2(6.0, 6.0));
+                    ui.painter().rect_stroke(box_r, 1, stroke, egui::StrokeKind::Inside);
+                }
+            }
+            _ => {
+                // Close: X.
+                let d = 3.0;
+                ui.painter().line_segment([Pos2::new(c.x - d, c.y - d), Pos2::new(c.x + d, c.y + d)], stroke);
+                ui.painter().line_segment([Pos2::new(c.x - d, c.y + d), Pos2::new(c.x + d, c.y - d)], stroke);
+            }
+        }
+        resp.clicked()
+    };
+    if button(ui, min_rect_btn, Color32::from_rgb(0xFF, 0x9F, 0x0A), 0) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+    }
+    if button(ui, max_rect_btn, Color32::from_rgb(0x32, 0xD7, 0x4B), 1) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
+    }
+    if button(ui, close_rect, Color32::from_rgb(0xFF, 0x5F, 0x57), 2) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Close);
     }
 }
 

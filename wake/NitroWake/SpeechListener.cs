@@ -66,7 +66,11 @@ public sealed class SpeechListener : IDisposable
         try
         {
             engine.LoadGrammar(BuildGrammar());
+            // Also let dictation hear the phrase (phonetic spellings, extra
+            // words); our fuzzy matcher only accepts the wake phrase.
+            try { engine.LoadGrammar(new DictationGrammar()); } catch { }
             engine.SpeechRecognized += OnSpeechRecognized;
+            engine.SpeechRecognitionRejected += OnSpeechRejected;
             engine.AudioSignalProblemOccurred += OnSignalProblem;
             engine.SetInputToDefaultAudioDevice();
             engine.RecognizeAsync(RecognizeMode.Multiple);
@@ -88,6 +92,7 @@ public sealed class SpeechListener : IDisposable
         try
         {
             engine.SpeechRecognized -= OnSpeechRecognized;
+            engine.SpeechRecognitionRejected -= OnSpeechRejected;
             engine.AudioSignalProblemOccurred -= OnSignalProblem;
             engine.RecognizeAsyncCancel();
             engine.SetInputToNull();
@@ -103,20 +108,29 @@ public sealed class SpeechListener : IDisposable
         WakeLog.Write("listening stopped");
     }
 
-    private void OnSpeechRecognized(object? sender, SpeechRecognizedEventArgs e)
+    private void OnSpeechRecognized(object? sender, SpeechRecognizedEventArgs e) => Consider(e.Result, "recognized");
+
+    private void OnSpeechRejected(object? sender, SpeechRecognitionRejectedEventArgs e) => Consider(e.Result, "rejected");
+
+    private void Consider(RecognitionResult? result, string kind)
     {
-        if (_engine == null || e.Result == null) return;
-        var text = e.Result.Text ?? "";
-        var confidence = e.Result.Confidence;
-        if (confidence < _config.MinConfidence) return;
+        if (_engine == null || result == null) return;
+        var text = result.Text ?? "";
+        var confidence = result.Confidence;
+        var norm = PhraseMatcher.Normalize(text);
+        if (norm.Contains("jarvis") || norm.Contains("jervis") || norm.Contains("blum") || norm.Contains("blump") || norm.Contains("blunk") || norm.Contains("plum") || norm.Contains("pump"))
+        {
+            WakeLog.Write($"candidate ({kind}, {confidence:0.00}): {text}");
+        }
         if (!PhraseMatcher.IsWakePhrase(text)) return;
+        if (confidence < _config.MinConfidence) return;
         var now = Environment.TickCount64;
         lock (this)
         {
             if (now - _lastTriggerMs < 2500) return;
             _lastTriggerMs = now;
         }
-        WakeLog.Write($"wake phrase heard (confidence {confidence:0.00})");
+        WakeLog.Write($"wake phrase heard ({kind}, confidence {confidence:0.00}): {text}");
         _onPhrase(text, confidence);
     }
 

@@ -77,12 +77,13 @@ enum View {
 }
 
 fn clean_base(raw: &str) -> Result<String, String> {
-    let url = raw.trim().trim_end_matches('/').to_owned();
+    let trimmed = raw.trim();
+    let url = if trimmed.is_empty() { DEFAULT_URL.to_owned() } else { trimmed.trim_end_matches('/').to_owned() };
     if url.is_empty() {
-        return Err("Add the Nitro share server URL in Settings → Nitro share".into());
+        return Err("Share server URL is empty".into());
     }
     if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(|c| c.is_whitespace()) {
-        return Err("The Nitro share server URL must start with https:// (or http:// on your own network)".into());
+        return Err("The share server URL must start with https:// (or http:// on your own network)".into());
     }
     Ok(url)
 }
@@ -90,10 +91,10 @@ fn clean_base(raw: &str) -> Result<String, String> {
 fn token_of(raw: &str) -> Result<String, String> {
     let token = raw.trim().to_owned();
     if token.is_empty() {
-        return Err("Add your Nitro share upload token in Settings → Nitro share".into());
+        return Err("Sharing isn't set up on this PC (upload token missing)".into());
     }
     if token.chars().any(|c| c.is_whitespace() || c == '\r' || c == '\n') {
-        return Err("The Nitro share upload token contains spaces or line breaks".into());
+        return Err("The share upload token contains spaces or line breaks".into());
     }
     Ok(token)
 }
@@ -124,9 +125,9 @@ fn agent(secs: u64) -> ureq::Agent {
 fn offline(e: &ureq::Error) -> String {
     match e {
         ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::Timeout(_) => {
-            "Couldn't reach the Nitro share server. Check the server URL and your connection".into()
+            "Couldn't reach the share server. Check your connection".into()
         }
-        e => format!("The Nitro share request failed: {e}"),
+        e => format!("The share request failed: {e}"),
     }
 }
 
@@ -138,14 +139,14 @@ fn error_of(res: &mut ureq::http::Response<ureq::Body>) -> String {
     }
     match res.body_mut().read_json::<E>() {
         Ok(e) => e.error.trim_end_matches('.').to_owned(),
-        Err(_) => format!("the Nitro share server answered {status}"),
+        Err(_) => format!("the share server answered {status}"),
     }
 }
 
 fn failed(res: &mut ureq::http::Response<ureq::Body>) -> String {
     match res.status().as_u16() {
-        401 | 403 => "The Nitro share upload token was refused. Check it in Settings → Nitro share".into(),
-        413 => "The clip is larger than the Nitro share server accepts".into(),
+        401 | 403 => "The share server refused the upload token".into(),
+        413 => "The clip is larger than the share server accepts".into(),
         _ => error_of(res),
     }
 }
@@ -171,9 +172,9 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
         id: String,
         url: String,
     }
-    let created: Created = res.body_mut().read_json().map_err(|e| format!("the Nitro share server sent an unexpected answer: {e}"))?;
+    let created: Created = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
     if created.id.is_empty() || created.url.is_empty() {
-        return Err("the Nitro share server didn't return a link".into());
+        return Err("the share server didn't return a link".into());
     }
     Ok(Shared { id: created.id, url: created.url })
 }
@@ -261,16 +262,15 @@ fn human_size(bytes: u64) -> String {
 }
 
 impl App {
-    /// Share `clip` to the Nitro share server configured in Settings.
+    /// Share `clip` with a link through the configured share server.
     pub(crate) fn share_to_nitro(&mut self, clip: PathBuf) {
         if self.nitro.job.is_some() {
-            self.toast_error("A Nitro share upload is already running");
+            self.toast_error("A share upload is already running");
             return;
         }
         let base = match clean_base(&self.settings.nitro_share_url) {
             Ok(b) => b,
             Err(e) => {
-                self.open_settings(crate::settings_ui::Pane::Share);
                 self.toast_error(e);
                 return;
             }
@@ -278,13 +278,12 @@ impl App {
         let token = match token_of(&self.settings.nitro_share_token) {
             Ok(t) => t,
             Err(e) => {
-                self.open_settings(crate::settings_ui::Pane::Share);
                 self.toast_error(e);
                 return;
             }
         };
         if !clip.is_file() {
-            self.toast_error("Only clips stored on this computer can be shared to Nitro");
+            self.toast_error("Only clips stored on this computer can be shared");
             return;
         }
         let found = self.clips.iter().find(|c| c.path == clip);
@@ -361,7 +360,7 @@ impl App {
             match result {
                 Ok(shared) => {
                     self.ctx().copy_text(shared.url.clone());
-                    self.toast_icon(icon::LINK, format!("Nitro link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
+                    self.toast_icon(icon::LINK, format!("Link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
                     if let Some(clip) = clip {
                         let still_shown = self.nitro.dialog.as_ref().is_some_and(|d| d.clip == clip);
                         let dialog = Dialog { clip, view: View::Shared { id: shared.id, url: shared.url, copied: Some(Instant::now()) } };
@@ -412,8 +411,8 @@ impl App {
         let modal = ui_kit::dialog(ctx, "nitro_share", 420.0, |ui| {
             let p = theme::pal(ui);
             let title = match dialog.view {
-                View::Shared { .. } => "Shared to Nitro",
-                _ => "Share to Nitro",
+                View::Shared { .. } => "Shared with a link",
+                _ => "Share with a link",
             };
             ui_kit::dialog_title(ui, title);
             if let Some(c) = &found {
@@ -427,7 +426,7 @@ impl App {
                 View::Busy => {
                     let text = match phase {
                         Some((p, size)) if p == PHASE_UPLOAD => {
-                            if size > 0 { format!("Uploading {} to Nitro…", human_size(size)) } else { "Uploading to Nitro…".to_owned() }
+                            if size > 0 { format!("Uploading {}…", human_size(size)) } else { "Uploading clip…".to_owned() }
                         }
                         Some((p, _)) if p == PHASE_THUMB => "Adding the preview picture…".to_owned(),
                         _ => "Making a browser-playable copy of the clip…".to_owned(),
@@ -444,7 +443,7 @@ impl App {
                     ui.add_space(8.0);
                     ui_kit::dialog_text(ui, "Anyone with this link can watch it in a browser, no Tailscale needed. The link was copied to your clipboard.");
                     ui.add_space(2.0);
-                    ui_kit::dialog_text(ui, "Your master clip remains on this PC. Revoking deletes the uploaded copy from Nitro and stops the link.");
+                    ui_kit::dialog_text(ui, "Your master clip remains on this PC. Revoking deletes the uploaded copy and stops the link.");
                 }
                 View::Error(e) => {
                     ui.add(egui::Label::new(theme::text(e, 12.5, W::Regular).color(p.danger)).wrap());
@@ -455,7 +454,7 @@ impl App {
                     if ui.add(ui_kit::button("Done", false)).clicked() {
                         action = Some(Action::Close);
                     }
-                    let revoke = Btn::new(Kind::DangerText, if revoking { "Revoking…" } else { "Revoke link" }).tip("Deletes the uploaded copy from Nitro: the link stops working for everyone").locked(revoking.then(|| "Revoking the link…".to_owned()));
+                    let revoke = Btn::new(Kind::DangerText, if revoking { "Revoking…" } else { "Revoke link" }).tip("Deletes the uploaded copy: the link stops working for everyone").locked(revoking.then(|| "Revoking the link…".to_owned()));
                     if revoke.show(ui).clicked() {
                         action = Some(Action::Revoke(id.clone()));
                     }
@@ -511,7 +510,7 @@ mod tests {
     fn base_and_token_validation() {
         assert_eq!(clean_base(" https://clips.nitrocmd.app/ ").unwrap(), "https://clips.nitrocmd.app");
         assert_eq!(clean_base("http://127.0.0.1:8102").unwrap(), "http://127.0.0.1:8102");
-        assert!(clean_base("").is_err());
+        assert_eq!(clean_base("").unwrap(), DEFAULT_URL);
         assert!(clean_base("clips.nitrocmd.app").is_err());
         assert!(clean_base("https://bad url").is_err());
         assert_eq!(token_of("  abc123  ").unwrap(), "abc123");

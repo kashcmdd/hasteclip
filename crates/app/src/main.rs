@@ -252,6 +252,9 @@ fn main() -> eframe::Result<()> {
         .with_min_inner_size([560.0, 420.0])
         .with_title("NitroClip")
         .with_icon(app_icon());
+    // Windows: our own title bar inside the window, with colored window buttons.
+    #[cfg(target_os = "windows")]
+    let viewport = viewport.with_decorations(false);
     // macOS: no title bar; the rail runs to the top, under the traffic lights.
     #[cfg(target_os = "macos")]
     let viewport = viewport.with_fullsize_content_view(true).with_titlebar_shown(false).with_title_shown(false);
@@ -1646,6 +1649,17 @@ impl eframe::App for App {
             let screen = ui.max_rect();
             let painter = ui.painter().with_clip_rect(screen);
             theme::paint_backdrop(&ctx, &painter, screen);
+        }
+        // Windows: built-in title bar (colored buttons on the right) so the
+        // background/theme runs behind it too. Hidden in fullscreen viewer.
+        #[cfg(target_os = "windows")]
+        if !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+            egui::Panel::top("window_titlebar")
+                .resizable(false)
+                .show_separator_line(false)
+                .exact_size(shell::TITLEBAR_H)
+                .frame(egui::Frame::NONE)
+                .show(ui, |ui| shell::window_titlebar(ui));
         }
         // The rail on every page but the player and editor, which get the
         // whole window (capture keeps running underneath and the shortcuts

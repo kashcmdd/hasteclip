@@ -225,11 +225,9 @@ pub fn active(ctx: &egui::Context) -> PalId {
 }
 
 /// Paint the LE SSERAFIM (CRAZY era) backdrop across `rect`: the bundled
-/// photo cover-fitted without stretching, a pink/cyan/plum tint, sheen and
-/// vignette from a cached overlay texture, then a responsive chrome
-/// "LE SSERAFIM" wordmark and "CRAZY ERA" tag kept inside safe margins.
-/// Textures are generated/cached once; other themes draw nothing. Returns
-/// whether it painted.
+/// photo cover-fitted without stretching, plus a pink/cyan/plum tint, sheen
+/// and vignette from a cached overlay texture. Textures are cached once;
+/// other themes draw nothing. Returns whether it painted.
 pub fn paint_backdrop(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) -> bool {
     if active(ctx) != PalId::LeSserafim {
         return false;
@@ -255,7 +253,6 @@ pub fn paint_backdrop(ctx: &egui::Context, painter: &egui::Painter, rect: egui::
     if let Some(tint) = le_sserafim_tint(ctx) {
         painter.image(tint.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
     }
-    paint_le_sserafim_wordmark(painter, rect);
     true
 }
 
@@ -341,47 +338,6 @@ fn backdrop_tint_image() -> egui::ColorImage {
         }
     }
     egui::ColorImage::from_rgba_unmultiplied([W, H], &px)
-}
-
-/// The responsive chrome "LE SSERAFIM" wordmark and "CRAZY ERA" tag, anchored
-/// to the bottom-right inside safe margins so they never crop or sit behind
-/// the system edge.
-fn paint_le_sserafim_wordmark(painter: &egui::Painter, rect: egui::Rect) {
-    use egui::{Align2, Pos2, vec2};
-    let fs = (rect.width() * 0.060).clamp(22.0, 86.0);
-    let line_h = fs * 0.80;
-    let right = rect.max.x - (rect.width() * 0.055).max(26.0);
-    let bottom = rect.max.y - (rect.height() * 0.06).max(18.0);
-    let word_font = font(fs, W::Bold);
-    let shadow = Color32::from_rgba_unmultiplied(26, 6, 18, 170);
-    let glow = Color32::from_rgba_unmultiplied(255, 79, 184, 190);
-    let main = Color32::from_rgb(0xFF, 0xE6, 0xF8);
-    let draw_line = |text: &str, y: f32| {
-        let pos = Pos2::new(right, y);
-        painter.text(pos + vec2(0.0, fs * 0.055), Align2::RIGHT_BOTTOM, text, word_font.clone(), shadow);
-        painter.text(pos + vec2(1.5, fs * 0.025), Align2::RIGHT_BOTTOM, text, word_font.clone(), glow);
-        painter.text(pos, Align2::RIGHT_BOTTOM, text, word_font.clone(), main);
-    };
-    draw_line("SSERAFIM", bottom);
-    draw_line("LE", bottom - line_h);
-    if rect.width() >= 540.0 {
-        let pill_fs = (fs * 0.27).clamp(11.0, 24.0);
-        let pill_font = font(pill_fs, W::Bold);
-        let label = "CRAZY ERA";
-        let galley = painter.layout_no_wrap(label.to_owned(), pill_font.clone(), Color32::from_rgb(0x1A, 0x06, 0x12));
-        let star_size = pill_fs * 0.95;
-        let star_w = star_size + 6.0;
-        let pad_x = pill_fs * 0.75;
-        let pad_y = pill_fs * 0.36;
-        let w = galley.size().x + star_w + pad_x * 2.0;
-        let h = galley.size().y + pad_y * 2.0;
-        let top = bottom - line_h - line_h - h - fs * 0.16;
-        let pill = egui::Rect::from_min_size(Pos2::new(right - w, top), vec2(w, h));
-        painter.rect_filled(pill, (h * 0.28) as u8, Color32::from_rgb(0xFF, 0x4F, 0xB8));
-        let star_font = FontId::new(star_size, fill_family());
-        painter.text(Pos2::new(pill.min.x + pad_x + star_size * 0.5, pill.center().y), Align2::CENTER_CENTER, egui_phosphor::fill::STAR, star_font, Color32::from_rgb(0xFF, 0xFF, 0xFF));
-        painter.text(Pos2::new(pill.min.x + pad_x + star_w, pill.center().y), Align2::LEFT_CENTER, label, pill_font, Color32::from_rgb(0x1A, 0x06, 0x12));
-    }
 }
 
 /// The colours of the look this `Ui` is drawn in.

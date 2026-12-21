@@ -85,7 +85,7 @@ public static class PhraseMatcher
         // covers blumbkin, blumkin, blumpkin, blunkin, plumpkin and friends.
         if (candidate[0] is not ('b' or 'p')) return false;
         if (candidate.StartsWith("pump", StringComparison.Ordinal)) return false;
-        return Distance(candidate, "blumbkin", 2) <= 2;
+        return Distance(candidate, "blumbkin", 3) <= 3;
     }
 
     /// <summary>Whether <paramref name="text"/> contains a reasonable variant of the wake phrase.</summary>
