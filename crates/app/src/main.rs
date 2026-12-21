@@ -67,6 +67,7 @@ mod linux_desktop;
 mod meter;
 mod moments;
 mod nav;
+mod nitro_share;
 mod picture;
 mod placement_ui;
 mod player;
@@ -241,7 +242,7 @@ fn main() -> eframe::Result<()> {
         .with_active(!(background && cfg!(windows)))
         .with_inner_size(size)
         .with_min_inner_size([560.0, 420.0])
-        .with_title("HasteClip")
+        .with_title("NitroClip")
         .with_icon(app_icon());
     // macOS: no title bar; the rail runs to the top, under the traffic lights.
     #[cfg(target_os = "macos")]
@@ -271,7 +272,7 @@ fn main() -> eframe::Result<()> {
     };
 
     let result = eframe::run_native(
-        "HasteClip",
+        "NitroClip",
         options,
         Box::new(move |cc| {
             // Started with the computer, the window goes straight to the
@@ -308,7 +309,7 @@ fn main() -> eframe::Result<()> {
         let text = format!("{e:?}");
         if let Some(lib) = text.split(|c: char| c.is_whitespace() || c == '(' || c == ':').find(|w| w.starts_with("lib") && w.contains(".so")) {
             log::error!(
-                "HasteClip can't open its window: {lib} is missing. Install your distro's package for it \
+                "NitroClip can't open its window: {lib} is missing. Install your distro's package for it \
                  (libXcursor, libXrandr, libXi, libxkbcommon-x11 and Vulkan or OpenGL drivers are needed on X11)."
             );
         }
@@ -320,7 +321,7 @@ fn main() -> eframe::Result<()> {
     if let Err(e) = &result {
         log::error!("the window ended with an error: {e}");
     }
-    log::info!("HasteClip quit");
+    log::info!("NitroClip quit");
     capture::logging::flush();
     result
 }
@@ -701,6 +702,9 @@ struct App {
     transfer: Option<transfer::Transfer>,
     /// The Import clips dialog, while it's open.
     pub(crate) import: Option<import_ui::ImportDialog>,
+    /// Share to Nitro: the upload running, the dialog showing its link, and
+    /// a revoke in flight (see `nitro_share.rs`).
+    nitro: nitro_share::NitroShare,
     /// The library's shared clips, the uploads and unshares running, the
     /// server being asked about links, and the Share with a link dialog
     /// (see `links.rs`).
@@ -995,6 +999,7 @@ impl App {
             copy_rx,
             transfer: None,
             import: None,
+            nitro: nitro_share::NitroShare::default(),
             links,
             link_jobs: Vec::new(),
             link_checks: Vec::new(),
@@ -1694,6 +1699,7 @@ impl eframe::App for App {
             || self.confirm_delete.is_some()
             || self.free_up.is_some()
             || self.link_dialog.is_some()
+            || self.nitro.dialog.is_some()
             || self.confirm_reset
             || self.close_dialog
             || self.setup_open
@@ -1750,6 +1756,7 @@ impl eframe::App for App {
         self.free_up_dialog(&ctx);
         self.import_dialog(&ctx);
         self.link_dialog(&ctx);
+        self.nitro_dialog(&ctx);
         self.plans_dialog(&ctx);
         self.close_dialog(&ctx);
         self.keys_dialog(&ctx);
@@ -2117,6 +2124,7 @@ impl App {
         self.import_dropped(ctx);
         self.pump_transfer();
         self.pump_links();
+        self.pump_nitro();
         self.pump_account(ctx);
         let t0 = Instant::now();
         self.pump_cloud(ctx);
@@ -2316,7 +2324,7 @@ impl App {
         let (mut keep, mut quit, mut cancel) = (false, false, false);
         let modal = ui_kit::dialog(ctx, "close_dialog", 420.0, |ui| {
             let place = if cfg!(target_os = "macos") { "menu bar" } else { "tray" };
-            ui_kit::dialog_title(ui, "Keep HasteClip running?");
+            ui_kit::dialog_title(ui, "Keep NitroClip running?");
             ui_kit::dialog_text(ui, &format!("In the {place}, clipping and shortcuts keep working, so you can still save clips. You can change this in Settings."));
             ui_kit::dialog_buttons(ui, |ui| {
                 keep = ui.add(ui_kit::button("Keep running", true)).clicked();
@@ -2547,14 +2555,14 @@ impl App {
         ui.add_space(4.0);
         let recording = self.rec_state.recording || self.rec_state.streaming;
         let tip = if self.rec_state.streaming {
-            format!("HasteClip {version} is ready. It installs when you quit, or restart once your stream is over.")
+            format!("NitroClip {version} is ready. It installs when you quit, or restart once your stream is over.")
         } else if recording {
-            format!("HasteClip {version} is ready. It installs when you quit, or restart once your recording is done.")
+            format!("NitroClip {version} is ready. It installs when you quit, or restart once your recording is done.")
         } else if self.rec_state.clipping {
             let after = if self.settings.auto_start_buffer { "starts again, empty" } else { "stops" };
-            format!("HasteClip {version} is ready. Click to restart into it now (clipping {after}), or it installs when you quit.")
+            format!("NitroClip {version} is ready. Click to restart into it now (clipping {after}), or it installs when you quit.")
         } else {
-            format!("HasteClip {version} is ready. Click to restart into it now, or it installs when you quit.")
+            format!("NitroClip {version} is ready. Click to restart into it now, or it installs when you quit.")
         };
         let b = ui_kit::Btn::ghost("Update ready").with_icon(egui_phosphor::regular::ARROW_CIRCLE_UP).tip(tip.clone()).locked(recording.then_some(tip));
         if b.show(ui).clicked() && self.updater.install_on_exit(true) {
@@ -3333,7 +3341,7 @@ impl App {
                 return;
             }
         }
-        log::info!("clipping starts as HasteClip opens (Start clipping when HasteClip opens)");
+        log::info!("clipping starts as NitroClip opens (Start clipping when NitroClip opens)");
         self.start_replay_buffer();
     }
 

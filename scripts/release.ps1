@@ -1,6 +1,6 @@
 # Builds the Windows release into Releases/: the app with a pinned ffmpeg and
 # OBS Studio's game capture hook next to it, packed by Velopack into an
-# installer (HasteClip-win-Setup.exe), a portable zip, and the full + delta
+# installer (NitroClip-win-Setup.exe), a portable zip, and the full + delta
 # packages the installed app updates from.
 #
 # The release workflow runs this with the version semantic-release picked, and
@@ -15,7 +15,7 @@ $PSNativeCommandUseErrorActionPreference = $true
 
 $root = Split-Path $PSScriptRoot
 Set-Location $root
-$repo = 'https://github.com/hasteclip/hasteclip'
+$repo = 'https://github.com/kashcmdd/hasteclip'
 
 # The editor, thumbnails and probing run ffmpeg; shipping it means nothing else
 # to install. Pinned, so an update only carries it when this changes.
@@ -69,12 +69,12 @@ if ($env:GITHUB_TOKEN) {
 }
 
 vpk pack `
-    --packId HasteClip `
+    --packId NitroClip `
     --packVersion $Version `
     --packDir $stage `
     --mainExe hasteclip.exe `
     --runtime win-x64 `
-    --packTitle HasteClip `
-    --packAuthors Kaillr `
+    --packTitle NitroClip `
+    --packAuthors "Nitro homelab (HasteClip by Kaillr)" `
     --icon crates\app\assets\icon.ico `
     --outputDir $out

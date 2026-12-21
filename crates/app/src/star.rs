@@ -37,10 +37,10 @@ const GAP: f32 = 6.0;
 /// under them.
 const MIN_WORDS: f32 = 280.0;
 
-const TITLE: &str = "Like HasteClip? Give it a star";
+const TITLE: &str = "Like NitroClip? Give it a star";
 const WHY: &str = "Stars on GitHub help other people find it, and all it takes is a free account.";
 /// After ×: where starring stays.
-const CLOSED: &str = "You can star HasteClip from Feedback any time";
+const CLOSED: &str = "You can star NitroClip from Feedback any time";
 /// GitHub's mark in the button, this many points wide: the size of an icon
 /// beside its words.
 const MARK_W: f32 = 16.0;
@@ -250,7 +250,7 @@ fn invertocat_pixels(w: u32, dark: bool) -> image::RgbaImage {
 pub(crate) fn card(ui: &mut egui::Ui) -> Option<Answer> {
     let p = theme::pal(ui);
     let (mark, mark_size) = invertocat(ui.ctx(), MARK_W, p.dark);
-    let star = || Btn::normal("Star on GitHub").with_image(mark, mark_size).tip("Opens HasteClip on GitHub, where Star is at the top right");
+    let star = || Btn::normal("Star on GitHub").with_image(mark, mark_size).tip("Opens NitroClip on GitHub, where Star is at the top right");
     let close = || Btn::icon(Kind::Ghost, icon::X).tip("Close");
     let mut answer = None;
     egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {

@@ -78,7 +78,7 @@ impl App {
         // frameless one a pixel down (its drop shadow's room), a light line
         // along its top, and fullscreen takes the frame off by itself.
         // Opened on its display (as near as points go).
-        let mut builder = egui::ViewportBuilder::default().with_title(format!("HasteClip preview: {}", p.name)).with_visible(false).with_inner_size([960.0, 540.0]);
+        let mut builder = egui::ViewportBuilder::default().with_title(format!("NitroClip preview: {}", p.name)).with_visible(false).with_inner_size([960.0, 540.0]);
         if let Some(m) = p.monitor {
             // Made fullscreen on its output as it opens: the only way onto a
             // display where windows aren't placed by position.

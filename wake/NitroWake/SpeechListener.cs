@@ -1,0 +1,134 @@
+using System.Globalization;
+using System.Speech.Recognition;
+
+namespace NitroWake;
+
+/// <summary>
+/// Offline wake-phrase listener using the Windows desktop speech recognizer
+/// (System.Speech, SAPI) with a small custom grammar. No cloud, no audio
+/// leaves the process, no model training, no GPU: SAPI runs a lightweight
+/// grammar pass on the default microphone in shared mode.
+/// </summary>
+public sealed class SpeechListener : IDisposable
+{
+    private readonly WakeConfig _config;
+    private readonly Action<string, float> _onPhrase;
+    private readonly Action<string> _onError;
+    private SpeechRecognitionEngine? _engine;
+    private long _lastTriggerMs = long.MinValue;
+    private DateTime _lastSignalError = DateTime.MinValue;
+
+    public SpeechListener(WakeConfig config, Action<string, float> onPhrase, Action<string> onError)
+    {
+        _config = config;
+        _onPhrase = onPhrase;
+        _onError = onError;
+    }
+
+    public bool Running => _engine != null;
+
+    public static Grammar BuildGrammar()
+    {
+        var culture = CultureInfo.GetCultureInfo("en-US");
+        var wake = new Choices("jarvis", "jervis", "jarvus", "jarves", "javis");
+        var command = new Choices(
+            "give me a", "give me the", "give me my", "give me",
+            "gimme a", "gimme the", "gimme",
+            "give a", "give the",
+            "bring me a", "bring me the", "bring me",
+            "get me a", "get me", "send me a", "send me", "grab me a", "grab me");
+        var obj = new Choices("blumbkin", "blumkin", "blumpkin", "blunkin", "blum kin", "blumb kin", "blump kin");
+        var prefix = new Choices("hey", "ok", "okay", "yo", "um", "uh", "so", "and", "please", "just");
+        var suffix = new Choices("please", "now", "right now", "thanks", "thank you");
+
+        var builder = new GrammarBuilder { Culture = culture };
+        // Optional short prefix/suffix speech; repeats allow "um hey" / "right now".
+        builder.Append(new GrammarBuilder(prefix), 0, 2);
+        builder.Append(wake);
+        builder.Append(command);
+        builder.Append(obj);
+        builder.Append(new GrammarBuilder(suffix), 0, 2);
+        var grammar = new Grammar(builder) { Name = "Nitro Wake phrase", Enabled = true };
+        return grammar;
+    }
+
+    public void Start()
+    {
+        if (_engine != null) return;
+        var recognizers = SpeechRecognitionEngine.InstalledRecognizers();
+        var info = recognizers.FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName.Equals("en", StringComparison.OrdinalIgnoreCase))
+                   ?? recognizers.FirstOrDefault();
+        if (info == null)
+        {
+            throw new InvalidOperationException("No Windows speech recognizer is installed (add English speech in Windows Settings)");
+        }
+        var engine = new SpeechRecognitionEngine(info);
+        try
+        {
+            engine.LoadGrammar(BuildGrammar());
+            engine.SpeechRecognized += OnSpeechRecognized;
+            engine.AudioSignalProblemOccurred += OnSignalProblem;
+            engine.SetInputToDefaultAudioDevice();
+            engine.RecognizeAsync(RecognizeMode.Multiple);
+            _engine = engine;
+            WakeLog.Write($"listening with recognizer {info.Name} ({info.Culture.Name}), min confidence {_config.MinConfidence:0.00}");
+        }
+        catch
+        {
+            engine.Dispose();
+            throw;
+        }
+    }
+
+    public void Stop()
+    {
+        var engine = _engine;
+        _engine = null;
+        if (engine == null) return;
+        try
+        {
+            engine.SpeechRecognized -= OnSpeechRecognized;
+            engine.AudioSignalProblemOccurred -= OnSignalProblem;
+            engine.RecognizeAsyncCancel();
+            engine.SetInputToNull();
+        }
+        catch
+        {
+            // Already stopping or device gone; disposing below still releases it.
+        }
+        finally
+        {
+            engine.Dispose();
+        }
+        WakeLog.Write("listening stopped");
+    }
+
+    private void OnSpeechRecognized(object? sender, SpeechRecognizedEventArgs e)
+    {
+        if (_engine == null || e.Result == null) return;
+        var text = e.Result.Text ?? "";
+        var confidence = e.Result.Confidence;
+        if (confidence < _config.MinConfidence) return;
+        if (!PhraseMatcher.IsWakePhrase(text)) return;
+        var now = Environment.TickCount64;
+        lock (this)
+        {
+            if (now - _lastTriggerMs < 2500) return;
+            _lastTriggerMs = now;
+        }
+        WakeLog.Write($"wake phrase heard (confidence {confidence:0.00})");
+        _onPhrase(text, confidence);
+    }
+
+    private void OnSignalProblem(object? sender, AudioSignalProblemOccurredEventArgs e)
+    {
+        // Not fatal (mic unplugged, noise): log at most once a minute.
+        if ((DateTime.UtcNow - _lastSignalError).TotalSeconds < 60) return;
+        _lastSignalError = DateTime.UtcNow;
+        var message = $"microphone signal problem: {e.AudioSignalProblem}";
+        WakeLog.Write(message);
+        _onError(message);
+    }
+
+    public void Dispose() => Stop();
+}

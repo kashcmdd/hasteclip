@@ -49,7 +49,7 @@ pub(crate) fn item(ui: &mut egui::Ui, r: Rect) -> Option<Choice> {
         if Item::new("Ideas others asked for").icon(icon::THUMBS_UP).tip("The most wanted first: give the ones you'd like a thumbs up").show(ui).clicked() {
             return Some(Choice::Ideas);
         }
-        if Item::new("Star HasteClip").icon(icon::STAR).tip("Stars help other people find HasteClip").show(ui).clicked() {
+        if Item::new("Star NitroClip").icon(icon::STAR).tip("Stars help other people find NitroClip").show(ui).clicked() {
             return Some(Choice::Star);
         }
         None
@@ -196,10 +196,10 @@ mod tests {
     fn links() {
         assert_eq!(
             bug_report_url("0.4.0", "Windows 11 Pro 24H2 (build 26100.4061), NVIDIA GeForce RTX 4060 Ti"),
-            "https://github.com/hasteclip/hasteclip/issues/new?template=bug_report.yml&version=0.4.0&setup=Windows%2011%20Pro%2024H2%20%28build%2026100.4061%29%2C%20NVIDIA%20GeForce%20RTX%204060%20Ti"
+            "https://github.com/kashcmdd/hasteclip/issues/new?template=bug_report.yml&version=0.4.0&setup=Windows%2011%20Pro%2024H2%20%28build%2026100.4061%29%2C%20NVIDIA%20GeForce%20RTX%204060%20Ti"
         );
-        assert_eq!(feature_request_url(), "https://github.com/hasteclip/hasteclip/issues/new?template=feature_request.yml");
-        assert_eq!(ideas_url(), "https://github.com/hasteclip/hasteclip/issues?q=is%3Aissue%20is%3Aopen%20label%3Aenhancement%20sort%3Areactions-%2B1-desc");
+        assert_eq!(feature_request_url(), "https://github.com/kashcmdd/hasteclip/issues/new?template=feature_request.yml");
+        assert_eq!(ideas_url(), "https://github.com/kashcmdd/hasteclip/issues?q=is%3Aissue%20is%3Aopen%20label%3Aenhancement%20sort%3Areactions-%2B1-desc");
         // Letters beyond ASCII as their UTF-8 bytes.
         assert_eq!(query("Kraków & ü"), "Krak%C3%B3w%20%26%20%C3%BC");
     }
@@ -258,13 +258,13 @@ mod tests {
         assert_eq!(got, Some(Choice::Bug), "the first choice in the menu");
     }
 
-    /// The menu's last row, Star HasteClip, shows whole once the menu has
+    /// The menu's last row, Star NitroClip, shows whole once the menu has
     /// settled, and choosing it says so.
     #[test]
     fn star_row() {
         fn row(shape: &egui::Shape, clip: Rect) -> Option<(Rect, Rect)> {
             match shape {
-                egui::Shape::Text(t) if t.galley.text() == "Star HasteClip" => Some((t.galley.rect.translate(t.pos.to_vec2()), clip)),
+                egui::Shape::Text(t) if t.galley.text() == "Star NitroClip" => Some((t.galley.rect.translate(t.pos.to_vec2()), clip)),
                 egui::Shape::Vec(v) => v.iter().find_map(|s| row(s, clip)),
                 _ => None,
             }
@@ -293,7 +293,7 @@ mod tests {
         for i in 2..8 {
             star = frame(vec![], 0.1 * f64::from(i)).1;
         }
-        let (words, shown) = star.expect("the Star HasteClip row");
+        let (words, shown) = star.expect("the Star NitroClip row");
         assert!(shown.contains_rect(words), "it's cut off: {words:?}, of which {shown:?} shows");
         assert_eq!(frame(click(words.center()), 0.9).0, Some(Choice::Star));
     }

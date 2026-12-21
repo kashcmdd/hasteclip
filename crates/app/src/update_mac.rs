@@ -35,7 +35,7 @@ use sha2::{Digest, Sha256};
 
 const ZIP: &str = "HasteClip-mac-arm64.zip";
 /// GitHub's API for the repo's releases, newest first.
-const RELEASES: &str = "https://api.github.com/repos/hasteclip/hasteclip/releases?per_page=10";
+const RELEASES: &str = "https://api.github.com/repos/kashcmdd/hasteclip/releases?per_page=10";
 /// What the new app's signature must say: our identifier, our certificate
 /// (`codesign -dr -` on a release). Anything else isn't put in place.
 const REQUIREMENT: &str = r#"=identifier "io.github.kaillr.HasteClip" and certificate root = H"57f24a68cb31a35998890f8b6f9b94b74918c2ea""#;

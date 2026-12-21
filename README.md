@@ -24,6 +24,18 @@
   <a href="#building-from-source">Build from source</a>
 </p>
 
+> **NitroClip fork.** This repository is an unofficial **NitroClip** fork of
+> HasteClip by Kaillr, branded for the nitro homelab with a Night Chart
+> dark theme (ink navy, meridian, amber) and Nitro icons. It adds **Share →
+> Share to Nitro** (private public links at `https://clips.nitrocmd.app`),
+> the **NitroWake** offline wake-phrase tray app for “jarvis give me a
+> blumbkin” (Windows, `wake/`), and points automatic updates at this fork's
+> releases so upstream builds cannot overwrite it. HasteClip's built-in
+> “HasteClip that” voice saving still works. See
+> [docs/nitro-clip.md](docs/nitro-clip.md) for build, release, security and
+> platform notes. The original project is
+> [hasteclip/hasteclip](https://github.com/hasteclip/hasteclip) (GPL-3.0).
+
 <p align="center">
   <img src="docs/images/library.webp" alt="The HasteClip library: clips grouped by day, with games and collections in the sidebar">
 </p>

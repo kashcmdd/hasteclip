@@ -36,7 +36,7 @@ impl App {
         let modal = ui_kit::dialog(ctx, "setup", 460.0, |ui| {
             let p = theme::pal(ui);
             ui_kit::dialog_title(ui, "Before you start");
-            ui_kit::dialog_text(ui, "HasteClip needs macOS to allow two things. You can change them later in System Settings, under Privacy & Security.");
+            ui_kit::dialog_text(ui, "NitroClip needs macOS to allow two things. You can change them later in System Settings, under Privacy & Security.");
             ui.add_space(10.0);
             ask_screen = permission_row(ui, icon::MONITOR, "Screen Recording", "Needed to clip anything.", screen);
             ui.add_space(10.0);
@@ -53,7 +53,7 @@ impl App {
             }
             if !screen || !keys {
                 ui.add_space(10.0);
-                ui.add(egui::Label::new(theme::text("macOS may ask you to quit and reopen HasteClip after you allow something.", 12.5, W::Regular).color(p.text3)).wrap());
+                ui.add(egui::Label::new(theme::text("macOS may ask you to quit and reopen NitroClip after you allow something.", 12.5, W::Regular).color(p.text3)).wrap());
             }
             ui_kit::dialog_buttons(ui, |ui| {
                 // Without Screen Recording there's nothing to start: the
@@ -235,7 +235,7 @@ fn screen_words() -> (String, String, &'static str) {
     match asked_instead() {
         None => (
             "Allow Screen Recording to start clipping".into(),
-            "macOS needs your OK before HasteClip can capture anything. It may ask you to reopen HasteClip after.".into(),
+            "macOS needs your OK before NitroClip can capture anything. It may ask you to reopen NitroClip after.".into(),
             "Allow",
         ),
         Some(app) => (

@@ -39,10 +39,10 @@ impl Status {
     /// The tray's tooltip.
     pub fn tooltip(self) -> &'static str {
         match self {
-            Self::Idle => "HasteClip: not capturing",
-            Self::Clipping => "HasteClip: clipping (replay buffer on)",
-            Self::Recording => "HasteClip: recording",
-            Self::Streaming => "HasteClip: streaming",
+            Self::Idle => "NitroClip: not capturing",
+            Self::Clipping => "NitroClip: clipping (replay buffer on)",
+            Self::Recording => "NitroClip: recording",
+            Self::Streaming => "NitroClip: streaming",
         }
     }
 }
@@ -123,14 +123,14 @@ mod tests {
     #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn state_images_are_there() {
-        let want = [(Status::Clipping, [0x3D, 0xD6, 0x8C]), (Status::Recording, [0xFF, 0x50, 0x50]), (Status::Streaming, [0xA9, 0x70, 0xFF])];
+        let want = [(Status::Clipping, [0x86, 0xD8, 0xC6]), (Status::Recording, [0xF0, 0x71, 0x67]), (Status::Streaming, [0x9B, 0x8C, 0xFF])];
         for (status, rgb) in want {
             for (png, size) in glyph_pngs(status).iter().zip([16, 20, 24, 28, 32, 40, 48, 64]) {
                 let img = image::load_from_memory(png).unwrap().to_rgba8();
                 assert_eq!(img.dimensions(), (size, size), "{status:?}");
                 let near = |p: &Rgba<u8>| p[3] == 255 && (0..3).all(|i| p[i].abs_diff(rgb[i]) <= 3);
-                assert!(img.pixels().filter(|p| near(p)).count() > (size * size / 12) as usize, "{status:?} at {size}: too little {rgb:?}");
-                assert!(img.pixels().any(|p| p[3] == 255 && p.0[..3] == [255, 255, 255]), "{status:?} at {size}: no white horse");
+                assert!(img.pixels().filter(|p| near(p)).count() > (size * size / 20) as usize, "{status:?} at {size}: too little {rgb:?}");
+                assert!(img.pixels().any(|p| p[3] > 0 && p.0[..3] == [7, 10, 16]), "{status:?} at {size}: no dark keyline");
             }
         }
     }
@@ -148,8 +148,8 @@ mod tests {
             for (status, c) in [(Status::Clipping, pal.live), (Status::Recording, pal.rec), (Status::Streaming, pal.stream)] {
                 let img = mac_coloured(&glyph, &horse, status, dark);
                 let solid = |rgb: [u8; 3]| img.pixels().filter(|p| p[3] == 255 && p.0[..3] == rgb).count();
-                assert!(solid([c.r(), c.g(), c.b()]) > 100, "{status:?} dark {dark}: too little board colour");
-                assert!(solid(fg) > 60, "{status:?} dark {dark}: too little horse");
+                assert!(solid([c.r(), c.g(), c.b()]) > 20, "{status:?} dark {dark}: too little star colour");
+                assert!(solid(fg) > 1, "{status:?} dark {dark}: too little centre dot");
                 assert!(img.pixels().zip(glyph.pixels()).all(|(a, b)| a[3] == b[3]), "{status:?}: shape changed");
             }
         }

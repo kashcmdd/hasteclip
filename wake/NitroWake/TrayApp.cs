@@ -1,0 +1,289 @@
+using System.Collections.Concurrent;
+using System.Diagnostics;
+using System.Drawing;
+using System.Windows.Forms;
+
+namespace NitroWake;
+
+/// <summary>
+/// Tray application for Nitro Wake: listens for "jarvis give me a blumbkin"
+/// and sends save_clip to NitroClip over its local control API. The tray menu
+/// turns listening off/on, toggles notifications and auto-start, and exits.
+/// </summary>
+internal sealed class TrayApplicationContext : ApplicationContext
+{
+    private readonly WakeConfig _config;
+    private readonly SpeechListener _listener;
+    private readonly NotifyIcon _notify;
+    private readonly ContextMenuStrip _menu;
+    private readonly ToolStripMenuItem _statusItem;
+    private readonly ToolStripMenuItem _listenItem;
+    private readonly ToolStripMenuItem _saveItem;
+    private readonly ToolStripMenuItem _autostartItem;
+    private readonly ToolStripMenuItem _notifyItem;
+    private readonly ConcurrentQueue<Action> _uiQueue = new();
+    private readonly System.Windows.Forms.Timer _timer;
+    private readonly object _triggerGate = new();
+    private readonly Icon _icon;
+    private long _lastTriggerMs = long.MinValue;
+    private string? _lastError;
+    private bool _cleaned;
+
+    public TrayApplicationContext()
+    {
+        _config = WakeConfig.Load();
+        _icon = LoadIcon();
+        _menu = new ContextMenuStrip();
+        _statusItem = new ToolStripMenuItem("Starting…") { Enabled = false };
+        _listenItem = new ToolStripMenuItem("Listening", null, (_, _) => ToggleListening()) { CheckOnClick = false };
+        _saveItem = new ToolStripMenuItem("Save clip now", null, (_, _) => _ = TriggerAsync("manual", true));
+        _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => SetAutoStart(!AutoStart.IsEnabled())) { CheckOnClick = false };
+        _notifyItem = new ToolStripMenuItem("Notifications", null, (_, _) => ToggleNotifications()) { CheckOnClick = false };
+        var logItem = new ToolStripMenuItem("Open log folder", null, (_, _) => OpenLogFolder());
+        var exitItem = new ToolStripMenuItem("Quit Nitro Wake", null, (_, _) => ExitThread());
+        _menu.Items.AddRange(new ToolStripItem[]
+        {
+            _statusItem,
+            new ToolStripSeparator(),
+            _listenItem,
+            _saveItem,
+            new ToolStripSeparator(),
+            _autostartItem,
+            _notifyItem,
+            logItem,
+            new ToolStripSeparator(),
+            exitItem,
+        });
+
+        _notify = new NotifyIcon
+        {
+            Icon = _icon,
+            Visible = true,
+            ContextMenuStrip = _menu,
+        };
+        _notify.MouseClick += (_, e) =>
+        {
+            if (e.Button == MouseButtons.Left)
+            {
+                var text = _listener.Running
+                    ? "Listening for \u201cjarvis give me a blumbkin\u201d"
+                    : (_lastError != null ? "Listening off: " + _lastError : "Listening is off. Right-click the tray icon to turn it on.");
+                ShowBalloon(text, ToolTipIcon.Info, force: true);
+            }
+        };
+
+        _listener = new SpeechListener(_config, OnPhrase, OnListenerError);
+        _timer = new System.Windows.Forms.Timer { Interval = 150 };
+        _timer.Tick += (_, _) => DrainUiQueue();
+        _timer.Start();
+
+        if (_config.Enabled)
+        {
+            StartListening();
+        }
+        else
+        {
+            UpdateMenu();
+        }
+    }
+
+    private static Icon LoadIcon()
+    {
+        try
+        {
+            var icon = Icon.ExtractAssociatedIcon(Application.ExecutablePath);
+            if (icon != null) return icon;
+        }
+        catch
+        {
+            // Fall through to the system icon.
+        }
+        return SystemIcons.Application;
+    }
+
+    private void StartListening()
+    {
+        try
+        {
+            _listener.Start();
+            _lastError = null;
+            _config.Enabled = true;
+        }
+        catch (Exception e)
+        {
+            _lastError = e.Message;
+            _config.Enabled = false;
+            WakeLog.Write("listener failed to start: " + e.Message);
+            ShowBalloon("Nitro Wake couldn't listen: " + e.Message, ToolTipIcon.Warning, force: true);
+        }
+        UpdateMenu();
+    }
+
+    private void ToggleListening()
+    {
+        if (_listener.Running)
+        {
+            _listener.Stop();
+            _config.Enabled = false;
+            _lastError = null;
+            WakeLog.Write("listening disabled from tray");
+            ShowBalloon("Listening is off", ToolTipIcon.Info);
+        }
+        else
+        {
+            _config.Enabled = true;
+            StartListening();
+            if (_listener.Running)
+            {
+                WakeLog.Write("listening enabled from tray");
+                ShowBalloon("Listening for \u201cjarvis give me a blumbkin\u201d", ToolTipIcon.Info);
+            }
+            else
+            {
+                _config.Enabled = false;
+            }
+        }
+        _config.Save();
+    }
+
+    private void SetAutoStart(bool on)
+    {
+        if (!AutoStart.SetEnabled(on))
+        {
+            ShowBalloon("Couldn't change the Windows startup entry", ToolTipIcon.Warning, force: true);
+        }
+        else
+        {
+            WakeLog.Write(on ? "start with Windows enabled" : "start with Windows disabled");
+        }
+        UpdateMenu();
+    }
+
+    private void ToggleNotifications()
+    {
+        _config.Notifications = !_config.Notifications;
+        _config.Save();
+        UpdateMenu();
+    }
+
+    private void OpenLogFolder()
+    {
+        try
+        {
+            Directory.CreateDirectory(WakeConfig.DefaultDir);
+            Process.Start(new ProcessStartInfo("explorer.exe", WakeConfig.DefaultDir) { UseShellExecute = true });
+        }
+        catch (Exception e)
+        {
+            WakeLog.Write("couldn't open log folder: " + e.Message);
+        }
+    }
+
+    private void UpdateMenu()
+    {
+        _listenItem.Checked = _listener.Running;
+        _autostartItem.Checked = AutoStart.IsEnabled();
+        _notifyItem.Checked = _config.Notifications;
+        _statusItem.Text = _listener.Running
+            ? "Listening for \u201cjarvis give me a blumbkin\u201d"
+            : (_lastError != null ? "Listening off: " + _lastError : "Listening is off");
+        var tip = _listener.Running ? "Nitro Wake — listening" : "Nitro Wake — listening off";
+        _notify.Text = tip.Length > 63 ? tip[..63] : tip;
+    }
+
+    private void OnPhrase(string text, float confidence)
+    {
+        // Comes from a SAPI worker thread; the control API call runs on a
+        // background task so the recognizer keeps listening.
+        _ = TriggerAsync("voice", false);
+    }
+
+    private void OnListenerError(string message)
+    {
+        _uiQueue.Enqueue(() =>
+        {
+            _lastError = message;
+            UpdateMenu();
+        });
+    }
+
+    private async Task TriggerAsync(string source, bool manual)
+    {
+        if (!manual)
+        {
+            var now = Environment.TickCount64;
+            lock (_triggerGate)
+            {
+                if (now - _lastTriggerMs < 2500) return;
+                _lastTriggerMs = now;
+            }
+        }
+        WakeLog.Write($"trigger ({source}) -> save_clip");
+        var reply = await ControlClient.SaveClipAsync().ConfigureAwait(false);
+        if (reply.Ok)
+        {
+            WakeLog.Write("save_clip ok");
+            _uiQueue.Enqueue(() => ShowBalloon("Saving clip \u2014 \u201cjarvis give me a blumbkin\u201d", ToolTipIcon.Info));
+        }
+        else
+        {
+            WakeLog.Write($"save_clip failed: {reply.Why ?? "no reason"}");
+            _uiQueue.Enqueue(() => ShowBalloon("Couldn't save a clip: " + (reply.Why ?? "NitroClip didn't answer"), ToolTipIcon.Warning));
+        }
+    }
+
+    private void ShowBalloon(string text, ToolTipIcon icon, bool force = false)
+    {
+        if (!_config.Notifications && !force) return;
+        try
+        {
+            if (text.Length > 250) text = text[..250];
+            _notify.ShowBalloonTip(2500, "NitroClip", text, icon);
+        }
+        catch
+        {
+            // Balloons are best-effort feedback only.
+        }
+    }
+
+    private void DrainUiQueue()
+    {
+        while (_uiQueue.TryDequeue(out var action))
+        {
+            try
+            {
+                action();
+            }
+            catch (Exception e)
+            {
+                WakeLog.Write("ui action failed: " + e.Message);
+            }
+        }
+    }
+
+    protected override void ExitThreadCore()
+    {
+        Cleanup();
+        base.ExitThreadCore();
+    }
+
+    private void Cleanup()
+    {
+        if (_cleaned) return;
+        _cleaned = true;
+        try
+        {
+            _timer.Stop();
+            _timer.Dispose();
+            _listener.Dispose();
+            _notify.Visible = false;
+            _notify.Dispose();
+            _menu.Dispose();
+            _icon.Dispose();
+        }
+        catch (Exception e)
+        {
+            WakeLog.Write("cleanup error: " + e.Message);
+        }
+    }
+}

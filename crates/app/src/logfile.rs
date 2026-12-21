@@ -160,7 +160,7 @@ pub fn header(background: bool, clips: &Path) {
         v if v == release => v,
         built => format!("{release} ({built})"),
     };
-    log::info!(target: "hasteclip::system", "HasteClip {version} on {}, started {} (UTC{})", system(), now.format("%Y-%m-%d %H:%M:%S"), now.format("%:z"));
+    log::info!(target: "hasteclip::system", "NitroClip {version} (HasteClip fork) on {}, started {} (UTC{})", system(), now.format("%Y-%m-%d %H:%M:%S"), now.format("%:z"));
     log::info!(target: "hasteclip::system", "{}", if background { "started with the computer, into the tray" } else { "started by hand" });
     // A development build's or test instance's switches: what's set decides
     // what's logged and what runs.

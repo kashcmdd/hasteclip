@@ -26,7 +26,7 @@ const CLIENT_ID: &str = "1556434870572679198";
 /// Its art asset with the HasteClip logo (`assets/discord-logo.png`).
 const LOGO: &str = "logo";
 /// The activity's button: HasteClip's site, which shows what it is first.
-const GET: (&str, &str) = ("Get HasteClip", "https://hasteclip.com");
+const GET: (&str, &str) = ("Get NitroClip", "https://github.com/kashcmdd/hasteclip");
 /// While wanted but not connected (Discord not running yet), try again this often.
 const RETRY_EVERY: Duration = Duration::from_secs(15);
 /// Fetch Discord's games list again after this long (it's ~13 MB).
@@ -128,11 +128,11 @@ fn activity(status: &Status) -> Activity<'_> {
     // As Medal does it: the activity is named after the game ("osu! with
     // HasteClip") instead of the app, so it reads like the game itself.
     let g = &status.game;
-    let (name, details) = (format!("{} with HasteClip", g.name), format!("{doing} {} with HasteClip", g.name));
+    let (name, details) = (format!("{} with NitroClip", g.name), format!("{doing} {} with NitroClip", g.name));
     let assets = match g.icon.as_deref() {
         // The game's picture, with HasteClip as the badge in its corner.
-        Some(icon) => Assets::new().large_image(icon).large_text(g.name.as_str()).small_image(LOGO).small_text("HasteClip"),
-        None => Assets::new().large_image(LOGO).large_text("HasteClip"),
+        Some(icon) => Assets::new().large_image(icon).large_text(g.name.as_str()).small_image(LOGO).small_text("NitroClip"),
+        None => Assets::new().large_image(LOGO).large_text("NitroClip"),
     };
     // In seconds: Discord takes milliseconds as seconds (whatever the crate
     // says), and a start that far ahead shows a timer stuck at 0:00.

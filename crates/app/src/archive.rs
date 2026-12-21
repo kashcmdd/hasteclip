@@ -120,7 +120,7 @@ pub fn export(lib: &Path, clips: &[Clip], collections: &[Vec<String>], out: &Pat
                 collections: in_collections,
             });
         }
-        let manifest = Manifest { format: FORMAT, app: format!("HasteClip {}", env!("CARGO_PKG_VERSION")), clips: entries.clone() };
+        let manifest = Manifest { format: FORMAT, app: format!("NitroClip {}", env!("CARGO_PKG_VERSION")), clips: entries.clone() };
         zip.start_file("manifest.json", SimpleFileOptions::default()).map_err(|e| e.to_string())?;
         zip.write_all(&serde_json::to_vec_pretty(&manifest).map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
         zip.finish().map_err(|e| e.to_string())?.flush().map_err(|e| e.to_string())?;
@@ -167,15 +167,15 @@ impl Imported {
 /// " (2)".
 pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, String> {
     let f = std::fs::File::open(file).map_err(|e| format!("Couldn't open {}: {e}", file.display()))?;
-    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|_| "This isn't a HasteClip clips file.".to_owned())?;
+    let mut zip = zip::ZipArchive::new(std::io::BufReader::new(f)).map_err(|_| "This isn't a NitroClip (HasteClip) clips file.".to_owned())?;
     let manifest: Manifest = {
-        let mut m = zip.by_name("manifest.json").map_err(|_| "This isn't a HasteClip clips file (it has no list of clips).".to_owned())?;
+        let mut m = zip.by_name("manifest.json").map_err(|_| "This isn't a NitroClip (HasteClip) clips file (it has no list of clips).".to_owned())?;
         let mut s = String::new();
         m.read_to_string(&mut s).map_err(|e| e.to_string())?;
         serde_json::from_str(&s).map_err(|e| format!("The list of clips in it can't be read: {e}"))?
     };
     if manifest.format > FORMAT {
-        return Err(format!("These clips were exported by a newer HasteClip ({}). Update HasteClip to import them.", manifest.app));
+        return Err(format!("These clips were exported by a newer NitroClip ({}). Update NitroClip to import them.", manifest.app));
     }
     // Everything but the list itself is copied out (or skipped and counted).
     let total: u64 = (0..zip.len()).filter_map(|i| zip.by_index_raw(i).ok().filter(|f| f.name().is_ok_and(|n| n != "manifest.json")).map(|f| f.size())).sum();
@@ -528,7 +528,7 @@ mod tests {
         zip.write_all(br#"{"format": 99, "app": "HasteClip 9.0", "clips": []}"#).unwrap();
         zip.finish().unwrap();
         let err = import(&out, &a, &progress()).unwrap_err();
-        assert!(err.contains("newer HasteClip"), "{err}");
+        assert!(err.contains("newer NitroClip"), "{err}");
         let _ = std::fs::remove_dir_all(&a);
     }
 }

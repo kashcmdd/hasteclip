@@ -1,0 +1,130 @@
+# NitroClip fork release: run by hand (Actions -> NitroClip Release -> Run workflow).
+# Builds the unsigned Windows installer/portable/update packages via Velopack
+# and the self-contained NitroWake wake-phrase tray app, runs NitroWake's
+# tests, and publishes a GitHub release tagged v<version> with all assets.
+# The installed app's updater points at this fork's releases (update.rs), so
+# upstream HasteClip releases cannot overwrite it.
+name: NitroClip Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Release version (SemVer, e.g. 0.11.0-nitro.1)
+        required: true
+        default: 0.11.0-nitro.1
+
+permissions:
+  contents: write
+
+concurrency: nitro-release
+
+jobs:
+  wake:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Test NitroWake
+        run: dotnet test wake/NitroWake.Tests/NitroWake.Tests.csproj -c Release --verbosity normal
+
+      - name: Publish NitroWake (self-contained single file)
+        run: >-
+          dotnet publish wake/NitroWake/NitroWake.csproj -c Release -r win-x64
+          --self-contained true
+          -p:PublishSingleFile=true
+          -p:IncludeNativeLibrariesForSelfExtract=true
+          -p:DebugType=None -p:DebugSymbols=false
+          -o wake-dist
+
+      - name: Zip NitroWake with install scripts
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          New-Item -ItemType Directory -Force Releases | Out-Null
+          $stage = Join-Path $env:RUNNER_TEMP 'NitroWake'
+          Remove-Item -Recurse -Force $stage -ErrorAction SilentlyContinue
+          New-Item -ItemType Directory -Force $stage | Out-Null
+          Copy-Item wake-dist\NitroWake.exe $stage
+          Copy-Item wake\install-nitro-wake.ps1 $stage
+          Copy-Item wake\uninstall-nitro-wake.ps1 $stage
+          Copy-Item wake\README.md $stage\README.txt
+          Compress-Archive -Path "$stage\*" -DestinationPath Releases\NitroWake-win-x64.zip -Force
+          Get-Item Releases\NitroWake-win-x64.zip | Format-List Name,Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: wake
+          path: Releases/NitroWake-win-x64.zip
+          if-no-files-found: error
+
+  windows-app:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 9.0.x
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Same version as the velopack crate in crates/app/Cargo.toml.
+      - run: dotnet tool install -g vpk --version 1.2.161
+
+      - name: Build NitroClip Windows release (Velopack)
+        run: pwsh -NoProfile -File scripts/release.ps1 -Version ${{ inputs.version }}
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Add NitroWake release notes header
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          @'
+          NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab.
+          - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
+          - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
+          - Wake phrase listener: NitroWake-win-x64.zip (see README.txt inside; install-nitro-wake.ps1 sets auto-start).
+          - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
+          - Share to Nitro uploads to https://clips.nitrocmd.app with the token configured in Settings -> Nitro share.
+          '@ | Set-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
+          Get-ChildItem Releases | Select-Object Name,Length
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows-app
+          path: Releases/*
+          if-no-files-found: error
+
+  publish:
+    needs: [wake, windows-app]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: Releases
+          merge-multiple: true
+
+      - name: Publish GitHub release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          ls -la Releases
+          tag="v${VERSION}"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" Releases/* --clobber
+          else
+            gh release create "$tag" Releases/* --title "NitroClip ${VERSION}" --notes-file Releases/NITRO_RELEASE_NOTES.txt --latest
+          fi
+          gh release view "$tag" --json url,tagName,assets --jq '{url:.url,tag:.tagName,assets:[.assets[].name]}'
