@@ -172,35 +172,114 @@ fn register_uploader(base: &str) -> Result<String, String> {
     Ok(t.token)
 }
 
-fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64, expiry_hours: u32) -> Result<Shared, String> {
-    let file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
-    let a = agent(600);
-    let mut req = a
-        .post(format!("{base}/api/v1/clips"))
-        .header("Authorization", format!("Bearer {token}"))
-        .header("Content-Type", "video/mp4")
-        .header("X-Clip-Title", b64(named.title.trim()))
-        .header("X-Clip-Duration-Ms", duration_ms.to_string());
+fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64, expiry_hours: u32, progress: &Arc<crate::links::Progress>) -> Result<Shared, String> {
+    let mut header_args: Vec<String> = vec![
+        "-H".into(), format!("Authorization: Bearer {token}"),
+        "-H".into(), "Content-Type: video/mp4".into(),
+        "-H".into(), format!("X-Clip-Title: {}", b64(named.title.trim())),
+        "-H".into(), format!("X-Clip-Duration-Ms: {duration_ms}"),
+    ];
     if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
-        req = req.header("X-Clip-Game", b64(game));
+        header_args.push("-H".into());
+        header_args.push(format!("X-Clip-Game: {}", b64(game)));
     }
     if expiry_hours > 0 {
-        req = req.header("X-Clip-Expires-Hours", expiry_hours.to_string());
+        header_args.push("-H".into());
+        header_args.push(format!("X-Clip-Expires-Hours: {expiry_hours}"));
     }
-    let mut res = req.send(file).map_err(|e| offline(&e))?;
-    if !res.status().is_success() {
-        return Err(failed(&mut res));
+    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let resp_path = std::env::temp_dir().join(format!("hasteclip-share-resp-{}.json", uuid::Uuid::new_v4()));
+    let url = format!("{base}/api/v1/clips");
+    let mut cmd = std::process::Command::new(curl);
+    cmd.args(["-sS", "-X", "POST"]).args(&header_args).args(["--data-binary", "@-", "--max-time", "600", "-o"]).arg(&resp_path).args(["-w", "%{http_code}", &url]);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(_) => {
+            // No curl on this machine: use ureq (no streaming progress).
+            let file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
+            progress.sent.store(0, Ordering::Relaxed);
+            let a = agent(600);
+            let mut req = a.post(format!("{base}/api/v1/clips")).header("Authorization", format!("Bearer {token}")).header("Content-Type", "video/mp4").header("X-Clip-Title", b64(named.title.trim())).header("X-Clip-Duration-Ms", duration_ms.to_string());
+            if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) { req = req.header("X-Clip-Game", b64(game)); }
+            if expiry_hours > 0 { req = req.header("X-Clip-Expires-Hours", expiry_hours.to_string()); }
+            if progress.cancel.load(Ordering::Relaxed) { return Err("Share cancelled".into()); }
+            let mut res = req.send(file).map_err(|e| if progress.cancel.load(Ordering::Relaxed) { "Share cancelled".into() } else { offline(&e) })?;
+            if !res.status().is_success() { return Err(failed(&mut res)); }
+            #[derive(Deserialize)]
+            struct Created { id: String, url: String }
+            let created: Created = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
+            progress.sent.store(progress.total.load(Ordering::Relaxed), Ordering::Relaxed);
+            if created.id.is_empty() || created.url.is_empty() { return Err("the share server didn't return a link".into()); }
+            return Ok(Shared { id: created.id, url: created.url, new_token: None });
+        }
+    };
+    let mut stdin = child.stdin.take().ok_or("couldn't open upload pipe")?;
+    let (file_path, pr) = (video.to_path_buf(), progress.clone());
+    let writer = std::thread::spawn(move || -> Result<(), String> {
+        use std::io::{Read, Write};
+        let mut f = std::fs::File::open(&file_path).map_err(|e| e.to_string())?;
+        let mut buf = vec![0u8; 64 * 1024];
+        loop {
+            if pr.cancel.load(Ordering::Relaxed) { return Err("Share cancelled".into()); }
+            let n = f.read(&mut buf).map_err(|e| e.to_string())?;
+            if n == 0 { break; }
+            stdin.write_all(&buf[..n]).map_err(|e| e.to_string())?;
+            pr.sent.fetch_add(n as u64, Ordering::Relaxed);
+        }
+        Ok(())
+    });
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(st)) => break st,
+            Ok(None) => {
+                if progress.cancel.load(Ordering::Relaxed) {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    let _ = writer.join();
+                    let _ = std::fs::remove_file(&resp_path);
+                    return Err("Share cancelled".into());
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(e) => { let _ = std::fs::remove_file(&resp_path); return Err(format!("upload failed: {e}")); }
+        }
+    };
+    let _ = writer.join();
+    use std::io::Read;
+    let mut stdout = String::new();
+    if let Some(mut o) = child.stdout.take() { let _ = o.read_to_string(&mut stdout); }
+    let mut stderr = String::new();
+    if let Some(mut e) = child.stderr.take() { let _ = e.read_to_string(&mut stderr); }
+    let body = std::fs::read(&resp_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&resp_path);
+    let code: u16 = stdout.trim().parse().unwrap_or(0);
+    if !status.success() || !(200..300).contains(&code) {
+        #[derive(Deserialize)]
+        struct E { error: String }
+        if let Ok(e) = serde_json::from_slice::<E>(&body) {
+            if code == 413 { return Err("The clip is larger than the share server accepts".into()); }
+            return Err(e.error.trim_end_matches('.').to_owned());
+        }
+        if code == 413 { return Err("The clip is larger than the share server accepts".into()); }
+        if pretty_offline(&stderr) { return Err("Couldn't reach the share server. Check your connection".into()); }
+        return Err(if code != 0 { format!("the share server answered {code}") } else { format!("upload failed: {}", stderr.trim()) });
     }
     #[derive(Deserialize)]
-    struct Created {
-        id: String,
-        url: String,
-    }
-    let created: Created = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
-    if created.id.is_empty() || created.url.is_empty() {
-        return Err("the share server didn't return a link".into());
-    }
+    struct Created { id: String, url: String }
+    let created: Created = serde_json::from_slice(&body).map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
+    if created.id.is_empty() || created.url.is_empty() { return Err("the share server didn't return a link".into()); }
     Ok(Shared { id: created.id, url: created.url, new_token: None })
+}
+
+fn pretty_offline(stderr: &str) -> bool {
+    let s = stderr.to_ascii_lowercase();
+    s.contains("could not resolve") || s.contains("failed to connect") || s.contains("timed out") || s.contains("connection refused")
 }
 
 fn upload_thumb(base: &str, token: &str, id: &str, bytes: &[u8]) -> Result<(), String> {
@@ -289,8 +368,10 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
         return Err(format!("This clip is still larger than {MAX_UPLOAD_MB} MB after making a smaller copy; trim it or save a smaller copy first"));
     }
     size.store(out_size, Ordering::Relaxed);
+    progress.total.store(out_size, Ordering::Relaxed);
+    progress.sent.store(0, Ordering::Relaxed);
     phase.store(PHASE_UPLOAD, Ordering::Relaxed);
-    let mut shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64, expiry_hours)?;
+    let mut shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64, expiry_hours, &progress)?;
     if progress.cancel.load(Ordering::Relaxed) {
         let _ = revoke_server(&base, &token, &shared.id);
         return Err("Share cancelled".into());
@@ -489,7 +570,7 @@ impl App {
         let clip = dialog.clip.clone();
         let found = self.clips.iter().find(|c| c.path == clip).cloned();
         let tex = found.as_ref().and_then(|c| self.thumbs.get(ctx, c).and_then(|t| t.texture.clone()));
-        let phase = self.nitro.job.as_ref().filter(|j| j.clip == clip).map(|j| (j.phase.load(Ordering::Relaxed), j.size.load(Ordering::Relaxed), j.progress.copy_percent()));
+        let phase = self.nitro.job.as_ref().filter(|j| j.clip == clip).map(|j| (j.phase.load(Ordering::Relaxed), j.size.load(Ordering::Relaxed), j.progress.copy_percent(), j.progress.sent.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed)));
         let revoking = self.nitro.revoke.is_some();
         let mut action = None;
         let modal = ui_kit::dialog(ctx, "nitro_share", 420.0, |ui| {
@@ -509,11 +590,13 @@ impl App {
             match &dialog.view {
                 View::Busy => {
                     let text = match phase {
-                        Some((p, size, _)) if p == PHASE_UPLOAD => {
-                            if size > 0 { format!("Uploading {}…", human_size(size)) } else { "Uploading clip…".to_owned() }
+                        Some((p, _, _, sent, total)) if p == PHASE_UPLOAD => {
+                            if total > 0 && sent >= total { format!("Finishing upload… ({})", human_size(total)) }
+                            else if total > 0 { format!("Uploading {} of {}…", human_size(sent), human_size(total)) }
+                            else { "Uploading clip…".to_owned() }
                         }
-                        Some((p, _, _)) if p == PHASE_THUMB => "Adding the preview picture…".to_owned(),
-                        Some((_, _, Some(pct))) => format!("Preparing {pct}%"),
+                        Some((p, _, _, _, _)) if p == PHASE_THUMB => "Adding the preview picture…".to_owned(),
+                        Some((_, _, Some(pct), _, _)) => format!("Preparing {pct}%"),
                         _ => "Preparing clip…".to_owned(),
                     };
                     let cancelling = self.nitro.job.as_ref().is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
@@ -762,7 +845,7 @@ mod tests {
         let video = dir.join("video.mp4");
         std::fs::write(&video, b"fake-mp4").unwrap();
         let named = Named { title: "Nice clip".into(), game: Some("Minecraft".into()) };
-        let shared = upload_video(&format!("http://{addr}"), "secret-token", &video, &named, 1234, 0).unwrap();
+        let shared = upload_video(&format!("http://{addr}"), "secret-token", &video, &named, 1234, 0, &Arc::new(crate::links::Progress::default())).unwrap();
         assert_eq!(shared.id, "abcdefghijklmnopqrstuvwx");
         assert_eq!(shared.url, "https://clips.test/abcdefghijklmnopqrstuvwx");
         let (auth, title, body) = rx.recv().unwrap();
