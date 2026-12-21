@@ -249,6 +249,54 @@ pub fn cloak(window: &impl raw_window_handle::HasWindowHandle, on: bool) {
     }
 }
 
+/// Windows: keep the taskbar/Alt+Tab icon set explicitly from the .exe's
+/// embedded icon resource. Eframe/winit also set icons at startup, and their
+/// timing can leave the taskbar with a blank placeholder; loading the same
+/// resource icon at the real system sizes and applying WM_SETICON here is
+/// deterministic (and leaves the icon alone once it already matches).
+#[cfg(target_os = "windows")]
+pub fn ensure_taskbar_icon(frame: &eframe::Frame) {
+    use raw_window_handle::{HasWindowHandle as _, RawWindowHandle};
+    use windows::Win32::Foundation::{HINSTANCE, HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetSystemMetrics, ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON,
+        SM_CXSMICON, SendMessageW, WM_GETICON, WM_SETICON,
+    };
+    use windows::core::PCWSTR;
+
+    static ICONS: std::sync::OnceLock<Option<(isize, isize)>> = std::sync::OnceLock::new();
+    let icons = *ICONS.get_or_init(|| {
+        // SAFETY: loading the executable's own GROUP_ICON resource (ID 1) at
+        // the system's requested sizes; the handles live for the process.
+        unsafe {
+            let module = GetModuleHandleW(None).ok()?;
+            let instance = Some(HINSTANCE(module.0));
+            let name = PCWSTR(1 as *const u16);
+            let sz = GetSystemMetrics(SM_CXSMICON);
+            let bz = GetSystemMetrics(SM_CXICON);
+            let hsmall = LoadImageW(instance, name, IMAGE_ICON, sz, sz, LR_DEFAULTCOLOR).ok()?;
+            let hbig = LoadImageW(instance, name, IMAGE_ICON, bz, bz, LR_DEFAULTCOLOR).ok()?;
+            Some((hsmall.0 as isize, hbig.0 as isize))
+        }
+    });
+    let Some((small, big)) = icons else { return };
+    let Some(window) = frame.winit_window() else { return };
+    let Ok(handle) = window.window_handle() else { return };
+    let RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let hwnd = HWND(h.hwnd.get() as *mut _);
+    for (which, icon) in [(ICON_SMALL, small), (ICON_BIG, big)] {
+        // SAFETY: `hwnd` is our live window, and `icon` is a valid HICON
+        // loaded from our own resource above.
+        unsafe {
+            let current = SendMessageW(hwnd, WM_GETICON, Some(WPARAM(which as usize)), Some(LPARAM(0))).0 as isize;
+            if current != icon {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon)));
+            }
+        }
+    }
+}
+
 /// Windows: the window to the front, with the focus. Shown from the tray it
 /// isn't: restored from minimized (`App::hide_window`), it's made active
 /// within the app only, while the taskbar, just clicked, keeps the front, and
