@@ -27,7 +27,14 @@ fn path() -> Option<PathBuf> {
 pub fn load() -> Vec<SavedLink> {
     let Some(p) = path() else { return Vec::new() };
     let Ok(raw) = std::fs::read_to_string(p) else { return Vec::new() };
-    serde_json::from_str::<Vec<SavedLink>>(&raw).unwrap_or_default()
+    let mut list: Vec<SavedLink> = serde_json::from_str(&raw).unwrap_or_default();
+    for e in &mut list {
+        // Links saved before the direct .mp4 route: use it so Discord plays inline.
+        if !e.url.ends_with(".mp4") && e.url.ends_with(&format!("/{}", e.id)) {
+            e.url.push_str(".mp4");
+        }
+    }
+    list
 }
 
 fn save(list: &[SavedLink]) {
