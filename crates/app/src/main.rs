@@ -1630,6 +1630,15 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
 
+        // LE SSERAFIM: paint the theme's original Y2K backdrop across the
+        // window before the panels. The rail and page frames go translucent so
+        // it shows through around cards and controls.
+        let backdrop = theme::active(&ctx) == theme::PalId::LeSserafim;
+        if backdrop {
+            let screen = ui.max_rect();
+            let painter = ui.painter().with_clip_rect(screen);
+            theme::paint_backdrop(&ctx, &painter, screen);
+        }
         // The rail on every page but the player and editor, which get the
         // whole window (capture keeps running underneath and the shortcuts
         // still work).
@@ -1680,15 +1689,24 @@ impl eframe::App for App {
         let framed = !full && shell::framed_page();
         let page_rect = ui.available_rect_before_wrap();
         // The frame's colour shows round the page's rounded corner.
-        if framed {
+        if framed && !backdrop {
             ui.painter().rect_filled(page_rect, 0, p.ground);
         }
         let central = if edge_to_edge || full {
-            egui::Frame::NONE.fill(if edge_to_edge { Color32::BLACK } else { p.base })
+            let fill = if edge_to_edge {
+                Color32::BLACK
+            } else if backdrop {
+                // Keep the editor/player readable while letting the glow tint them.
+                Color32::from_rgba_unmultiplied(p.base.r(), p.base.g(), p.base.b(), 236)
+            } else {
+                p.base
+            };
+            egui::Frame::NONE.fill(fill)
         } else {
             // Pages that scroll run to the window's bottom edge.
+            let fill = if backdrop { Color32::TRANSPARENT } else { p.base };
             egui::Frame::new()
-                .fill(p.base)
+                .fill(fill)
                 .corner_radius(egui::CornerRadius { nw: if framed { shell::PAGE_CORNER } else { 0 }, ..Default::default() })
                 .inner_margin(egui::Margin { left: ui_kit::PAGE_MARGIN, right: ui_kit::PAGE_MARGIN, top: if shell::under_titlebar() { 0 } else { 4 }, bottom: 0 })
         };
