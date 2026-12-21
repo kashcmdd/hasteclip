@@ -87,6 +87,10 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
+        with:
+          # Cache the local workspace crates too (capture/media/app); by default
+          # Swatinem skips them and every release recompiles all three.
+          cache-workspace-crates: true
 
       # Keep the pinned ffmpeg and OBS game-hook downloads between releases.
       - uses: actions/cache@v4
@@ -106,6 +110,10 @@ jobs:
           pwsh -NoProfile -File scripts/release.ps1 -Version ${{ inputs.version }} -WakeExe $wakeExe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          # Fork CI release: parallel codegen (16 units) and no thin-LTO link
+          # makes the Windows build much faster; capture keeps its own -O3 profile.
+          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
+          CARGO_PROFILE_RELEASE_LTO: "off"
 
       - name: Add NitroWake release notes header
         shell: pwsh
