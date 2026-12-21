@@ -73,7 +73,7 @@ public static class PhraseMatcher
 
     public static string[] Tokens(string? text)
     {
-        var norm = Normalize(text);
+        var norm = Normalize(text).Replace("nitroclip", "nitro clip").Replace("nitro clip", "nitro clip");
         return norm.Length == 0 ? Array.Empty<string>() : norm.Split(' ', StringSplitOptions.RemoveEmptyEntries);
     }
 
@@ -88,9 +88,9 @@ public static class PhraseMatcher
         if (rest.Length == 0) return null;
         var s = string.Join(" ", rest);
 
-        if (rest[0] is "screenshot" || s.Contains("screenshot") || s.Contains("screen shot") || (s.Contains("take") && s.Contains("picture")))
+        if (rest[0] is "screenshot" || s.Contains("screenshot") || s.Contains("screen shot") || s.Contains("screen capture") || ((s.Contains("take") || s.Contains("grab")) && (s.Contains("picture") || s.Contains("shot") || s.Contains("screen"))))
             return new VoiceCommand(VoiceCommandKind.Screenshot);
-        if (rest[0] == "mark" && (s == "mark" || s.Contains("that") || s.Contains("it") || s.Contains("moment")))
+        if (rest[0] is "mark" or "bookmark" && (s == "mark" || s == "bookmark" || s.Contains("that") || s.Contains("it") || s.Contains("moment")))
             return new VoiceCommand(VoiceCommandKind.Mark);
         if ((s.Contains("start") || s.Contains("begin") || s.Contains("turn on")) && (s.Contains("clipping") || s.Contains("buffer")))
             return new VoiceCommand(VoiceCommandKind.ClippingOn);
@@ -105,13 +105,16 @@ public static class PhraseMatcher
             if (s.Contains("unmute") || s.Contains("un mute") || s.Contains("turn on")) return new VoiceCommand(VoiceCommandKind.UnmuteMic);
             if (s.Contains("mute")) return new VoiceCommand(VoiceCommandKind.MuteMic);
         }
-        if (s is "clip that" or "save that" or "save clip" or "clip it" or "save the clip" or "save it" or "clip" or "save")
-            return new VoiceCommand(VoiceCommandKind.SaveClip);
-        if (s.Contains("save") || s.Contains("clip") || s.Contains("last"))
+        if (s.Contains("save") || s.Contains("clip") || s.Contains("last") || rest[0] is "clip" or "clipped" or "click" or "capture")
         {
             var secs = ParseSeconds(rest);
             if (secs is > 0) return new VoiceCommand(VoiceCommandKind.SaveClip, secs);
         }
+        if (rest[0] is "clip" or "clipped" or "click" or "save" or "capture" or "grab"
+            && rest.Any(w => w is "that" or "it" or "this" or "clip"))
+            return new VoiceCommand(VoiceCommandKind.SaveClip);
+        if (s is "clip that" or "save that" or "save clip" or "clip it" or "save the clip" or "save it" or "clip" or "save")
+            return new VoiceCommand(VoiceCommandKind.SaveClip);
         return null;
     }
 

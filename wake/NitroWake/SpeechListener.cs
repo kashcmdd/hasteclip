@@ -30,15 +30,16 @@ public sealed class SpeechListener : IDisposable
 
     public bool Running => _engine != null;
 
-    public static Grammar BuildGrammar()
+    public static Grammar BuildGrammar(CultureInfo? recognizerCulture = null)
     {
-        var culture = CultureInfo.GetCultureInfo("en-US");
-        var wake = new Choices("nitro");
+        // Use the installed recognizer's culture so non-en-US Windows still loads it.
+        var culture = recognizerCulture ?? CultureInfo.GetCultureInfo("en-US");
+        var wake = new Choices("nitro", "nitro clip", "nitroclip");
         var prefix = new Choices("hey", "ok", "okay", "yo", "um", "uh", "so", "and", "please", "just");
         var suffix = new Choices("please", "now", "right now", "thanks", "thank you");
         var commands = new Choices(
-            "clip that", "save that", "save a clip", "save clip", "clip it", "save the clip",
-            "screenshot that", "screenshot", "take a screenshot", "take a screen shot",
+            "clip that", "save that", "save a clip", "save clip", "clip it", "save the clip", "that", "clip this", "clip it",
+            "screenshot that", "screenshot", "screen shot that", "take a screenshot", "take a screen shot", "screen capture",
             "mark that", "mark it", "mark the moment",
             "start clipping", "stop clipping", "start the buffer", "stop the buffer", "start buffer", "stop buffer",
             "turn clipping on", "turn clipping off",
@@ -71,7 +72,7 @@ public sealed class SpeechListener : IDisposable
         var engine = new SpeechRecognitionEngine(info);
         try
         {
-            engine.LoadGrammar(BuildGrammar());
+            engine.LoadGrammar(BuildGrammar(info.Culture));
             try { engine.UpdateRecognizerSetting("CFGConfidenceRejectionThreshold", 0); } catch { }
             // Also let dictation hear the phrase (phonetic spellings, extra
             // words); our fuzzy matcher only accepts the wake phrase.

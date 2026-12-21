@@ -18,6 +18,9 @@ public class PhraseMatcherTests
     [InlineData("nitro stop clipping", VoiceCommandKind.ClippingOff)]
     [InlineData("nitro mute my mic", VoiceCommandKind.MuteMic)]
     [InlineData("nitro unmute my microphone", VoiceCommandKind.UnmuteMic)]
+    [InlineData("nitroclip that", VoiceCommandKind.SaveClip)]
+    [InlineData("nitro clip that", VoiceCommandKind.SaveClip)]
+    [InlineData("nitro clipped that", VoiceCommandKind.SaveClip)]
     public void ParsesCommands(string text, VoiceCommandKind kind)
     {
         var cmd = PhraseMatcher.TryCommand(text);

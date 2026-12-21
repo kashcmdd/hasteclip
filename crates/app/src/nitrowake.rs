@@ -118,6 +118,17 @@ mod imp {
         }
     }
 
+    fn same_bytes(a: &Path, b: &Path) -> bool {
+        use std::io::Read;
+        let (Ok(mut fa), Ok(mut fb)) = (std::fs::File::open(a), std::fs::File::open(b)) else { return false };
+        let (mut ba, mut bb) = (vec![0u8; 64 * 1024], vec![0u8; 64 * 1024]);
+        loop {
+            let (na, nb) = match (fa.read(&mut ba), fb.read(&mut bb)) { (Ok(x), Ok(y)) => (x, y), _ => return false };
+            if na != nb || ba[..na] != bb[..nb] { return false; }
+            if na == 0 { return true; }
+        }
+    }
+
     pub fn ensure_installed() {
         let Ok(exe) = std::env::current_exe() else { return };
         let Some(dir) = exe.parent() else { return };
@@ -134,11 +145,19 @@ mod imp {
                 // Same byte size happens between builds too (self-contained
                 // single-file output is page-padded); an updated bundled copy
                 // has a newer mtime, so replace it then as well.
-                a.len() != b.len()
-                    || match (a.modified(), b.modified()) {
-                        (Ok(s), Ok(t)) => s > t + Duration::from_secs(2),
-                        _ => true,
-                    }
+                if a.len() != b.len() {
+                    true
+                } else if match (a.modified(), b.modified()) {
+                    (Ok(s), Ok(t)) => s > t + Duration::from_secs(2),
+                    _ => true,
+                } {
+                    true
+                } else {
+                    // Same size and similar timestamp (zip extraction): old
+                    // and new single-file builds are often page-padded to the
+                    // same size, so compare bytes to be certain.
+                    !same_bytes(&src, &target)
+                }
             }
             _ => true,
         };
