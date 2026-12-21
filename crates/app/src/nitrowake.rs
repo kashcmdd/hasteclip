@@ -198,9 +198,14 @@ mod imp {
     fn proc_running() -> bool {
         // Cheap check on the listener's heartbeat file (written every couple
         // of seconds); avoids spawning tasklist on the UI thread.
-        let Some(p) = wake_dir().map(|d| d.join("heartbeat")) else { return false };
-        let Ok(meta) = std::fs::metadata(p) else { return false };
-        meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 12)
+        let Some(dir) = wake_dir() else { return false };
+        if let Ok(meta) = std::fs::metadata(dir.join("heartbeat"))
+            && meta.modified().ok().and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 12)
+        {
+            return true;
+        }
+        // Just started: log written, heartbeat not yet.
+        std::fs::metadata(dir.join("wake.log")).ok().and_then(|m| m.modified().ok()).and_then(|t| t.elapsed().ok()).is_some_and(|age| age.as_secs() < 3)
     }
 
     pub fn diagnostics() -> WakeDiagnostics {

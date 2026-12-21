@@ -151,6 +151,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
         }
     };
 
+    let cancelled = || job.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     let made = (|| -> Result<()> {
         // The next source frame, as the frame to encode (being made).
         let next = || -> Result<Made> {
@@ -166,6 +167,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
                 let mut queue = Queue { encoder: &encoder, pending: VecDeque::new() };
                 let mut picture: Option<Rc<Made>> = None;
                 for k in 0..timeline.frames {
+                    if cancelled() { bail!("cancelled"); }
                     let i = timeline.shown(job, k);
                     if shown != Some(i) {
                         picture = Some(Rc::new(next()?));
@@ -182,12 +184,14 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
                 let mut m = s.first_look(0);
                 let mut queue = Queue { encoder: &encoder, pending: VecDeque::new() };
                 let mut finish = |blender: &mut Blender, k: i64| -> Result<()> {
+                    if cancelled() { bail!("cancelled"); }
                     let made = blender.finish(k).context("a blended frame with nothing in it")?;
                     queue.push(Rc::new(Made { frame: retain(&made.0), gpu: blender.last_work() }), k)?;
                     progress(k as f32 / timeline.frames as f32);
                     Ok(())
                 };
                 while closed < last {
+                    if cancelled() { bail!("cancelled"); }
                     let (first, weights) = s.split(m);
                     if first > last {
                         break;

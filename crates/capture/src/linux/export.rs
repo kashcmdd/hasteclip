@@ -114,6 +114,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
             }
         })?
     };
+    let cancelled = || job.cancel.is_some_and(|c| c.load(std::sync::atomic::Ordering::Relaxed));
     let made = (|| -> Result<()> {
         let next = || -> Result<(Nv12, bool)> {
             let (_, nv12, bt601) = rx.recv().map_err(|_| anyhow!("the decoder stopped"))??;
@@ -128,6 +129,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
         match (&shutter, &mut maker) {
             (None, _) => {
                 for k in 0..timeline.frames {
+                    if cancelled() { bail!("cancelled"); }
                     let i = timeline.shown(job, k);
                     if shown != Some(i) {
                         let (nv12, bt601) = next()?;
@@ -152,6 +154,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
                 let mut closed = -1i64;
                 let mut m = s.first_look(0);
                 while closed < last {
+                    if cancelled() { bail!("cancelled"); }
                     let (first, weights) = s.split(m);
                     if first > last {
                         break;
@@ -171,6 +174,7 @@ pub(crate) fn render_video(job: &Job, dest: &Path, progress: &dyn Fn(f32)) -> Re
                     // The frames no later look counts toward are done.
                     let (after, _) = s.split(m + 1);
                     while closed < (after - 1).min(last) {
+                        if cancelled() { bail!("cancelled"); }
                         closed += 1;
                         ensure_drawn(pic.finish(closed))?;
                         version += 1;

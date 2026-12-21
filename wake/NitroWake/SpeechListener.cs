@@ -151,11 +151,6 @@ public sealed class SpeechListener : IDisposable
         if (_engine == null || result == null) return;
         var text = result.Text ?? "";
         var confidence = result.Confidence;
-        var norm = PhraseMatcher.Normalize(text);
-        if (norm.Contains("jarvis") || norm.Contains("jervis") || norm.Contains("blum") || norm.Contains("blump") || norm.Contains("blunk") || norm.Contains("plum") || norm.Contains("pump"))
-        {
-            WakeLog.Write($"candidate ({kind}, {confidence:0.00}): {text}");
-        }
         if (!PhraseMatcher.IsWakePhrase(text)) return;
         if (confidence < _config.MinConfidence) return;
         var now = Environment.TickCount64;

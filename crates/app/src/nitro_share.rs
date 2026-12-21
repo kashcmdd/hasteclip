@@ -224,21 +224,9 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
     cmd.stdin(std::process::Stdio::piped()).stdout(std::process::Stdio::piped()).stderr(std::process::Stdio::piped());
     let mut child = match cmd.spawn() {
         Ok(c) => c,
-        Err(_) => {
+        Err(e) => {
             let _ = std::fs::remove_file(&cfg_path);
-            let file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
-            if progress.cancel.load(Ordering::Relaxed) { return Err("Share cancelled".into()); }
-            let a = agent(600);
-            let mut req = a.post(format!("{base}/api/v1/clips")).header("Authorization", format!("Bearer {token}")).header("Content-Type", "video/mp4").header("X-Clip-Title", b64(named.title.trim())).header("X-Clip-Duration-Ms", duration_ms.to_string());
-            if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) { req = req.header("X-Clip-Game", b64(game)); }
-            if expiry_hours > 0 { req = req.header("X-Clip-Expires-Hours", expiry_hours.to_string()); }
-            let mut res = req.send(file).map_err(|e| if progress.cancel.load(Ordering::Relaxed) { "Share cancelled".into() } else { offline(&e) })?;
-            if !res.status().is_success() { return Err(failed(&mut res)); }
-            #[derive(Deserialize)]
-            struct Created { id: String, url: String }
-            let created: Created = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
-            if created.id.is_empty() || created.url.is_empty() { return Err("the share server didn't return a link".into()); }
-            return Ok(Shared { id: created.id, url: created.url, new_token: None });
+            return Err(format!("couldn't start curl for the upload: {e}"));
         }
     };
     let mut stdin = child.stdin.take().ok_or("couldn't open upload pipe")?;
@@ -575,6 +563,10 @@ impl App {
                 Ok(()) => {
                     if let Some(id) = &id {
                         crate::nitro_links::remove(id);
+                        let dead = matches!(&self.nitro.dialog, Some(d) if matches!(&d.view, View::Shared { id: did, .. } if did == id));
+                        if dead {
+                            self.nitro.dialog = None;
+                        }
                     } else {
                         self.nitro.dialog = None;
                     }

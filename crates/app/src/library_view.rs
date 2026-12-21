@@ -1128,7 +1128,9 @@ impl App {
                 let r = pill(&painter, thumb_rect.left_bottom() + vec2(7.0, -7.0), Align2::LEFT_BOTTOM, &text);
                 left = r.right() + 5.0;
                 if ui.interact(r, resp.id.with("link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                    action = Some(if existing_link { Action::OpenLink(clip.path.clone()) } else { Action::Share(clip.path.clone(), crate::library::ShareChoice::Link) });
+                    if existing_link {
+                        action = Some(Action::OpenLink(clip.path.clone()));
+                    }
                 }
             }
             // With cloud storage, only what isn't as usual: going up or coming

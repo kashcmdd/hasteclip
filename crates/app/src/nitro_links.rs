@@ -41,6 +41,20 @@ pub fn load() -> Vec<SavedLink> {
         if !e.url.ends_with(".mp4") && e.url.ends_with(&format!("/{}", e.id)) {
             e.url.push_str(".mp4");
         }
+        // Entries from nitro.15/.16 lacked clip mtime/size. Backfill only when
+        // the clip hasn't been modified since sharing, so a trimmed/replaced
+        // clip still gets a fresh upload instead of a stale link.
+        if e.clip_mtime == 0 && e.clip_size == 0 && !e.clip.is_empty()
+            && let Ok(meta) = std::fs::metadata(&e.clip)
+            && let Ok(modified) = meta.modified()
+            && let Ok(dur) = modified.duration_since(std::time::UNIX_EPOCH)
+        {
+            let mtime = dur.as_secs() as i64;
+            if e.created_at == 0 || mtime <= e.created_at + 2 {
+                e.clip_mtime = mtime;
+                e.clip_size = meta.len();
+            }
+        }
     }
     list
 }

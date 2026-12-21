@@ -86,6 +86,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             WriteHeartbeat();
             if (_headless) PollHeadlessControl();
         };
+        WriteHeartbeat();
         _timer.Start();
 
         if (_config.Enabled && !_headlessDisabled)
