@@ -224,126 +224,168 @@ pub fn active(ctx: &egui::Context) -> PalId {
     ctx.data(|d| d.get_temp::<PalId>(active_id())).unwrap_or(PalId::System)
 }
 
-/// Paint the LE SSERAFIM theme's original Y2K backdrop across `rect`: a
-/// midnight-plum gradient with hot-pink and electric-cyan light leaks, a
-/// faint chrome ring, diagonal sheen and a handful of four-point sparkles.
-/// Generated once at 480x300 and cached as a texture; other themes draw
-/// nothing. Returns whether it painted.
+/// Paint the LE SSERAFIM (CRAZY era) backdrop across `rect`: the bundled
+/// photo cover-fitted without stretching, a pink/cyan/plum tint, sheen and
+/// vignette from a cached overlay texture, then a responsive chrome
+/// "LE SSERAFIM" wordmark and "CRAZY ERA" tag kept inside safe margins.
+/// Textures are generated/cached once; other themes draw nothing. Returns
+/// whether it painted.
 pub fn paint_backdrop(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) -> bool {
     if active(ctx) != PalId::LeSserafim {
         return false;
     }
-    let id = Id::new("le_sserafim_backdrop_tex");
-    let cached = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id));
-    let tex = match cached {
-        Some(t) => t,
-        None => {
-            let tex = ctx.load_texture("le_sserafim_backdrop", backdrop_image(), egui::TextureOptions::LINEAR);
-            ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
-            tex
-        }
-    };
-    painter.image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    painter.rect_filled(rect, 0, LE_SSERAFIM.base);
+    if let Some(photo) = le_sserafim_photo(ctx) {
+        // Cover-fit 16:9 into `rect` without stretching: crop only the axis
+        // that has spare room, centred horizontally and slightly above
+        // centre vertically so the group stays in frame.
+        let src_aspect = 16.0 / 9.0;
+        let target = (rect.width() / rect.height().max(1.0)).max(0.01);
+        let uv = if target > src_aspect {
+            let vis = src_aspect / target;
+            let top = (1.0 - vis) * 0.36;
+            egui::Rect::from_min_max(egui::pos2(0.0, top), egui::pos2(1.0, top + vis))
+        } else {
+            let vis = target / src_aspect;
+            let left = (1.0 - vis) * 0.5;
+            egui::Rect::from_min_max(egui::pos2(left, 0.0), egui::pos2(left + vis, 1.0))
+        };
+        painter.image(photo.id(), rect, uv, Color32::WHITE);
+    }
+    if let Some(tint) = le_sserafim_tint(ctx) {
+        painter.image(tint.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    }
+    paint_le_sserafim_wordmark(painter, rect);
     true
 }
 
-/// The LE SSERAFIM backdrop pixels: original abstract Y2K art, no logos or
-/// photos. Opaque RGBA8.
-fn backdrop_image() -> egui::ColorImage {
+/// The bundled CRAZY era photo texture, decoded and uploaded once.
+fn le_sserafim_photo(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = Id::new("le_sserafim_crazy_photo_tex");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let bytes = include_bytes!("../assets/le-sserafim-crazy.png");
+    let img = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).ok()?.to_rgba8();
+    let ci = egui::ColorImage::from_rgba_unmultiplied([img.width() as usize, img.height() as usize], img.as_raw());
+    let tex = ctx.load_texture("le_sserafim_crazy_photo", ci, egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// The transparent pink/cyan/plum tint, sheen and vignette painted over the
+/// photo. Generated once at 480x270.
+fn le_sserafim_tint(ctx: &egui::Context) -> Option<egui::TextureHandle> {
+    let id = Id::new("le_sserafim_crazy_tint_tex");
+    if let Some(t) = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id)) {
+        return Some(t);
+    }
+    let tex = ctx.load_texture("le_sserafim_crazy_tint", backdrop_tint_image(), egui::TextureOptions::LINEAR);
+    ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+    Some(tex)
+}
+
+/// Tint/vignette overlay pixels for the LE SSERAFIM photo: straight-alpha RGBA
+/// matching the theme preview (dark plum gradient, hot-pink top-right glow,
+/// cyan bottom-left glow, diagonal sheen, soft vignette).
+fn backdrop_tint_image() -> egui::ColorImage {
     const W: usize = 480;
     const H: usize = 300;
     let mut px = vec![0u8; W * H * 4];
-    // Deterministic sparkle positions (x, y, size, tint): pink, cyan or white.
-    let stars: [(f32, f32, f32, [f32; 3]); 18] = [
-        (0.08, 0.16, 0.022, [1.0, 0.55, 0.85]),
-        (0.19, 0.08, 0.014, [1.0, 1.0, 1.0]),
-        (0.29, 0.24, 0.011, [0.55, 0.95, 1.0]),
-        (0.41, 0.09, 0.012, [0.85, 0.72, 1.0]),
-        (0.55, 0.19, 0.015, [1.0, 1.0, 1.0]),
-        (0.67, 0.07, 0.019, [1.0, 0.55, 0.85]),
-        (0.78, 0.22, 0.012, [0.55, 0.95, 1.0]),
-        (0.91, 0.11, 0.017, [1.0, 1.0, 1.0]),
-        (0.95, 0.30, 0.010, [1.0, 0.6, 0.88]),
-        (0.05, 0.52, 0.013, [0.6, 0.95, 1.0]),
-        (0.14, 0.74, 0.020, [1.0, 0.55, 0.85]),
-        (0.27, 0.90, 0.012, [1.0, 1.0, 1.0]),
-        (0.42, 0.82, 0.010, [0.85, 0.72, 1.0]),
-        (0.58, 0.93, 0.016, [0.55, 0.95, 1.0]),
-        (0.71, 0.78, 0.012, [1.0, 0.55, 0.85]),
-        (0.84, 0.88, 0.018, [1.0, 1.0, 1.0]),
-        (0.93, 0.66, 0.011, [1.0, 0.7, 0.9]),
-        (0.36, 0.56, 0.009, [1.0, 1.0, 1.0]),
-    ];
-    let gauss = |x: f32, c: f32, s: f32| -> f32 { let t = (x - c) / s; (-t * t * 0.5).exp() };
+    let over = |dst: &mut [f32; 4], rgb: [f32; 3], a: f32| {
+        let a = a.clamp(0.0, 1.0);
+        let out_a = a + dst[3] * (1.0 - a);
+        if out_a > 1e-6 {
+            for i in 0..3 {
+                dst[i] = (rgb[i] * a + dst[i] * dst[3] * (1.0 - a)) / out_a;
+            }
+        }
+        dst[3] = out_a;
+    };
     for y in 0..H {
         let v = y as f32 / (H - 1) as f32;
         for x in 0..W {
             let u = x as f32 / (W - 1) as f32;
-            // Ink-plum diagonal base, darker toward the bottom-right.
-            let mix = (0.62 * u + 0.38 * v).clamp(0.0, 1.0);
-            let mut r = 24.0 + (10.0 - 24.0) * mix;
-            let mut g = 10.0 + (4.0 - 10.0) * mix;
-            let mut b = 31.0 + (15.0 - 31.0) * mix;
-            // Hot-pink glow upper right, electric-cyan glow lower left.
-            let dp = ((u - 0.83) / 0.55).powi(2) + ((v - 0.12) / 0.62).powi(2);
-            let p = (-dp * 2.6).exp() * 0.72;
-            r += 255.0 * p * 0.85;
-            g += 79.0 * p * 0.85;
-            b += 184.0 * p * 0.85;
-            let dc = ((u - 0.08) / 0.52).powi(2) + ((v - 0.94) / 0.58).powi(2);
-            let c = (-dc * 2.8).exp() * 0.52;
-            r += 92.0 * c * 0.72;
-            g += 225.0 * c * 0.72;
-            b += 230.0 * c * 0.72;
-            // Lavender sheen through the middle.
-            let dl = ((u - 0.48) / 0.7).powi(2) + ((v - 0.42) / 0.45).powi(2);
-            let l = (-dl * 3.2).exp() * 0.16;
-            r += 192.0 * l;
-            g += 132.0 * l;
-            b += 252.0 * l;
-            // Diagonal chrome band, low contrast.
-            let band = gauss(u * 0.82 + v * 0.57, 0.80, 0.045) * 0.10;
-            r += 255.0 * band;
-            g += 160.0 * band;
-            b += 225.0 * band;
-            // Faint concentric chrome ring at upper right.
-            let dx = (u - 0.86) * 1.6;
-            let dy = v - 0.20;
-            let rad = (dx * dx + dy * dy).sqrt();
-            let ring = gauss(rad, 0.235, 0.0055) + 0.55 * gauss(rad, 0.29, 0.004);
-            r += 235.0 * ring * 0.30;
-            g += 190.0 * ring * 0.30;
-            b += 255.0 * ring * 0.30;
-            // Sparkles: thin cross flares plus soft core.
-            for &(sx, sy, size, tint) in &stars {
-                let dx = (u - sx) * 1.6;
-                let dy = v - sy;
-                let ax = dx.abs();
-                let ay = dy.abs();
-                let core_r = size * 0.35;
-                let flare = (1.0 - (ax / size).min(1.0)) * (-(ay / (size * 0.16)).powi(2)).exp()
-                    + (1.0 - (ay / size).min(1.0)) * (-(ax / (size * 0.16)).powi(2)).exp()
-                    + (-((dx * dx + dy * dy) / (core_r * core_r)).min(8.0)).exp();
-                let a = (flare * 0.55).clamp(0.0, 1.0);
-                r += tint[0] * 255.0 * a;
-                g += tint[1] * 255.0 * a;
-                b += tint[2] * 255.0 * a;
-            }
-            // Soft vignette so edges stay calm behind the rail and title bar.
-            let vig_x = (u - 0.5).abs() * 2.0;
-            let vig_y = (v - 0.5).abs() * 2.0;
-            let vig = 1.0 - 0.16 * vig_x.powi(2) - 0.10 * vig_y.powi(2);
+            let mut acc = [0.0f32; 4];
+            // Dark plum linear tint (112deg), stronger at left and right.
+            let t = (u + (v - 0.5) * 0.35).clamp(0.0, 1.0);
+            let (dr, dg, db, da) = if t < 0.42 {
+                let k = t / 0.42;
+                (13.0, 7.0, 16.0, 0.58 + (0.10 - 0.58) * k)
+            } else if t < 0.64 {
+                let k = (t - 0.42) / 0.22;
+                (13.0 + 7.0 * k, 7.0 + 1.0 * k, 16.0 + 8.0 * k, 0.10 + (0.18 - 0.10) * k)
+            } else {
+                let k = ((t - 0.64) / 0.36).min(1.0);
+                (20.0 + (13.0 - 20.0) * k, 8.0 + (7.0 - 8.0) * k, 24.0 + (16.0 - 24.0) * k, 0.18 + (0.44 - 0.18) * k)
+            };
+            over(&mut acc, [dr, dg, db], da);
+            // Hot-pink glow upper right.
+            let dp = (((u - 0.91) / 0.62).powi(2) + ((v - 0.04) / 0.80).powi(2)).sqrt();
+            over(&mut acc, [255.0, 79.0, 184.0], 0.44 * (1.0 - dp / 0.62).clamp(0.0, 1.0));
+            // Electric-cyan glow lower left.
+            let dc = (((u - 0.0) / 0.46).powi(2) + ((v - 1.0) / 0.58).powi(2)).sqrt();
+            over(&mut acc, [92.0, 225.0, 230.0], 0.24 * (1.0 - dc / 0.64).clamp(0.0, 1.0));
+            // Diagonal sheen band.
+            let ts = 0.5 + (u - 0.5) * 0.78 + (v - 0.5) * 0.60;
+            let sheen = (1.0 - ((ts - 0.5) / 0.08).abs()).clamp(0.0, 1.0) * 0.12;
+            over(&mut acc, [255.0, 200.0, 244.0], sheen);
+            // Soft vignette toward corners.
+            let dv = (((u - 0.5) / 0.5).powi(2) + ((v - 0.5) / 0.5).powi(2)).sqrt() / 1.414;
+            over(&mut acc, [7.0, 3.0, 10.0], 0.50 * ((dv - 0.48) / 0.52).clamp(0.0, 1.0));
             let i = (y * W + x) * 4;
-            px[i] = (r * vig).clamp(0.0, 255.0) as u8;
-            px[i + 1] = (g * vig).clamp(0.0, 255.0) as u8;
-            px[i + 2] = (b * vig).clamp(0.0, 255.0) as u8;
-            px[i + 3] = 255;
+            px[i] = acc[0].clamp(0.0, 255.0) as u8;
+            px[i + 1] = acc[1].clamp(0.0, 255.0) as u8;
+            px[i + 2] = acc[2].clamp(0.0, 255.0) as u8;
+            px[i + 3] = (acc[3] * 255.0).clamp(0.0, 255.0) as u8;
         }
     }
     egui::ColorImage::from_rgba_unmultiplied([W, H], &px)
 }
 
+/// The responsive chrome "LE SSERAFIM" wordmark and "CRAZY ERA" tag, anchored
+/// to the bottom-right inside safe margins so they never crop or sit behind
+/// the system edge.
+fn paint_le_sserafim_wordmark(painter: &egui::Painter, rect: egui::Rect) {
+    use egui::{Align2, Pos2, vec2};
+    let fs = (rect.width() * 0.074).clamp(26.0, 104.0);
+    let line_h = fs * 0.80;
+    let right = rect.max.x - (rect.width() * 0.025).max(16.0);
+    let bottom = rect.max.y - (rect.height() * 0.035).max(12.0);
+    let font = font(fs, W::Bold);
+    let shadow = Color32::from_rgba_unmultiplied(26, 6, 18, 170);
+    let glow = Color32::from_rgba_unmultiplied(255, 79, 184, 190);
+    let main = Color32::from_rgb(0xFF, 0xE6, 0xF8);
+    let draw_line = |text: &str, y: f32| {
+        let pos = Pos2::new(right, y);
+        painter.text(pos + vec2(0.0, fs * 0.055), Align2::RIGHT_BOTTOM, text, font.clone(), shadow);
+        painter.text(pos + vec2(1.5, fs * 0.025), Align2::RIGHT_BOTTOM, text, font.clone(), glow);
+        painter.text(pos, Align2::RIGHT_BOTTOM, text, font.clone(), main);
+    };
+    draw_line("SSERAFIM", bottom);
+    draw_line("LE", bottom - line_h);
+    if rect.width() >= 540.0 {
+        let pill_fs = (fs * 0.27).clamp(11.0, 24.0);
+        let pill_font = font(pill_fs, W::Bold);
+        let label = "CRAZY ERA";
+        let galley = painter.layout_no_wrap(label.to_owned(), pill_font.clone(), Color32::from_rgb(0x1A, 0x06, 0x12));
+        let star_size = pill_fs * 0.95;
+        let star_w = star_size + 6.0;
+        let pad_x = pill_fs * 0.75;
+        let pad_y = pill_fs * 0.36;
+        let w = galley.size().x + star_w + pad_x * 2.0;
+        let h = galley.size().y + pad_y * 2.0;
+        let top = bottom - line_h - line_h - h - fs * 0.16;
+        let pill = egui::Rect::from_min_size(Pos2::new(right - w, top), vec2(w, h));
+        painter.rect_filled(pill, (h * 0.28) as u8, Color32::from_rgb(0xFF, 0x4F, 0xB8));
+        let star_font = FontId::new(star_size, fill_family());
+        painter.text(Pos2::new(pill.min.x + pad_x + star_size * 0.5, pill.center().y), Align2::CENTER_CENTER, egui_phosphor::fill::STAR, star_font, Color32::from_rgb(0xFF, 0xFF, 0xFF));
+        painter.text(Pos2::new(pill.min.x + pad_x + star_w, pill.center().y), Align2::LEFT_CENTER, label, pill_font, Color32::from_rgb(0x1A, 0x06, 0x12));
+    }
+}
+
 /// The colours of the look this `Ui` is drawn in.
+pub fn pal(ui: &egui::Ui) -> &'static Pal {/// The colours of the look this `Ui` is drawn in.
 pub fn pal(ui: &egui::Ui) -> &'static Pal {
     active(ui.ctx()).pal(ui.visuals().dark_mode)
 }

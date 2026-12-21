@@ -23,9 +23,10 @@ fork's branding (see upstream `TRADEMARKS.md`).
   amber highlight (`#d9a45c`), cool chalk text. **Settings → App →
   Appearance** also includes **LE SSERAFIM**, a midnight-plum Y2K dark theme
   with hot pink (`#ff4fb8`), electric cyan (`#5ce1e6`) and lavender chrome,
-  plus an original procedural Y2K backdrop (plum gradient, pink/cyan light
-  leaks, chrome ring, sparkles) painted behind the app chrome; no official
-  logos or photos are bundled. Icons are generated from the
+  plus a LE SSERAFIM CRAZY-era backdrop (the user-supplied photo cover-fitted
+  with a hot-pink/electric-cyan tint, sheen and vignette, and a responsive
+  chrome "LE SSERAFIM" wordmark + "CRAZY ERA" tag inside safe margins) painted
+  behind the app chrome. Icons are generated from the
   Nitro constellation mark by `scripts/nitro_icons.py` (pure Python, no image
   libraries): app `.ico`/PNG, Linux glyph sizes, tray idle/clipping/recording/
   streaming states and macOS tray masks. HasteClip's own voice trigger
