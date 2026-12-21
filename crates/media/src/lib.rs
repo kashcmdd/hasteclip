@@ -670,6 +670,10 @@ pub struct Output {
     /// an ultrawide screen); the resolution is then this part's.
     #[serde(default)]
     pub crop: Option<Crop>,
+    /// Fast export path for throwaway/share copies: prefer the GPU encoder and
+    /// a faster x264 preset instead of the quality-first medium preset.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub fast: bool,
 }
 
 /// A part of the picture, in the recording's pixels: `w`×`h` with its top
@@ -831,6 +835,7 @@ impl Output {
             blend_fps: None,
             blend_shape: BlendShape::Even,
             crop: self.crop.and_then(|c| c.within(info.width, info.height)),
+            fast: self.fast,
         };
         e.fit_picture(info, keep_height);
         let out = e.fps.map_or(info.fps, f64::from).round() as u32;
@@ -1686,6 +1691,9 @@ fn render_video(source: &Path, info: &ClipInfo, edit: &Edit, pieces: &[Piece], w
             cmd.args(["-filter_complex", &graph]);
         }
         cmd.args(["-an", "-c:v", encoder, "-b:v", &format!("{kbps}k")]);
+        if encoder == "libx264" && edit.output.fast {
+            cmd.args(["-preset", "veryfast"]);
+        }
         // Not SVT-AV1's: a peak with the mean is CBR with a peak to its ffmpeg
         // wrapper, which SVT-AV1 refuses ("Max Bitrate only supported with
         // CRF mode"). Its VBR keeps under the mean by itself (a 10 s 1080p60
@@ -1742,6 +1750,7 @@ fn render_video(source: &Path, info: &ClipInfo, edit: &Edit, pieces: &[Piece], w
                 codec: if out_codec == VideoCodec::Av1 { capture::VideoCodec::Av1 } else { capture::VideoCodec::H264 },
                 kbps: kbps as u32,
                 fit: output.max_mb.is_some(),
+                fast: edit.output.fast,
             };
             match capture::export::render_video(&job, out, progress) {
                 Ok(true) => return Ok(()),

@@ -264,6 +264,7 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
         fps: Some(60),
         max_mb: Some(MAX_UPLOAD_MB as u32),
         mix_only: true,
+        fast: true,
         ..Default::default()
     };
     if vertical {

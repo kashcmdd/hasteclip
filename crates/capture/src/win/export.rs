@@ -835,7 +835,7 @@ impl Encoder {
         // `HASTECLIP_ENCODER=x264` (or anything but `mf`) leaves the card's
         // encoder out.
         let card = std::env::var("HASTECLIP_ENCODER").ok().is_none_or(|o| o == "mf");
-        if !job.fit && card {
+        if (!job.fit || job.fast) && card {
             let spec = Spec { width: w, height: h, fps: job.out_fps, audio_titles: Vec::new(), audio_bitrate: 0, comment: String::new(), mov: false, reorder: 0 };
             let writer = Writer::record(partial.to_path_buf(), Layout { spec }, job.out_fps);
             let setup = Setup { codec: job.codec, mode: crate::EncoderMode::HardwareOnly, fps: job.out_fps, kbps: job.kbps.max(100), export: true, stream: None };
@@ -861,7 +861,7 @@ impl Encoder {
         let mut cmd = ffmpeg();
         cmd.args(["-y", "-f", "rawvideo", "-pix_fmt", "nv12", "-video_size", &format!("{w}x{h}"), "-framerate", &job.out_fps.to_string()])
             .args(["-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709", "-color_trc", "bt709", "-i", "pipe:0"])
-            .args(["-c:v", "libx264", "-preset", "medium", "-b:v", &rate, "-profile:v", "high", "-pix_fmt", "yuv420p"]);
+            .args(["-c:v", "libx264", "-preset", if job.fast { "veryfast" } else { "medium" }, "-b:v", &rate, "-profile:v", "high", "-pix_fmt", "yuv420p"]);
         if job.fit {
             cmd.args(["-maxrate", &rate, "-bufsize", &format!("{}k", job.kbps * 2)]);
         }
