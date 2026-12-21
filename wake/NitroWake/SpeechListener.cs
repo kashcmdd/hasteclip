@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Speech.AudioFormat;
 using System.Speech.Recognition;
 
 namespace NitroWake;
@@ -15,6 +16,8 @@ public sealed class SpeechListener : IDisposable
     private readonly Action<string, float> _onPhrase;
     private readonly Action<string> _onError;
     private SpeechRecognitionEngine? _engine;
+    private WaveInStream? _input;
+    private int _speechDetected;
     private long _lastTriggerMs = long.MinValue;
     private DateTime _lastSignalError = DateTime.MinValue;
 
@@ -71,14 +74,30 @@ public sealed class SpeechListener : IDisposable
             try { engine.LoadGrammar(new DictationGrammar()); } catch { }
             engine.SpeechRecognized += OnSpeechRecognized;
             engine.SpeechRecognitionRejected += OnSpeechRejected;
+            engine.SpeechDetected += OnSpeechDetected;
             engine.AudioSignalProblemOccurred += OnSignalProblem;
-            engine.SetInputToDefaultAudioDevice();
+            try
+            {
+                _input = new WaveInStream();
+                engine.SetInputToAudioStream(_input, new SpeechAudioFormatInfo(WaveInStream.SampleRate, AudioBitsPerSample.Sixteen, AudioChannel.Mono));
+                WakeLog.Write($"microphone capture: {_input.DeviceName}");
+            }
+            catch (Exception micError)
+            {
+                WakeLog.Write($"custom microphone capture failed ({micError.Message}); using Windows default");
+                try { _input?.Dispose(); } catch { }
+                _input = null;
+                engine.SetInputToDefaultAudioDevice();
+            }
             engine.RecognizeAsync(RecognizeMode.Multiple);
             _engine = engine;
+            _speechDetected = 0;
             WakeLog.Write($"listening with recognizer {info.Name} ({info.Culture.Name}), min confidence {_config.MinConfidence:0.00}");
         }
         catch
         {
+            try { _input?.Dispose(); } catch { }
+            _input = null;
             engine.Dispose();
             throw;
         }
@@ -93,6 +112,7 @@ public sealed class SpeechListener : IDisposable
         {
             engine.SpeechRecognized -= OnSpeechRecognized;
             engine.SpeechRecognitionRejected -= OnSpeechRejected;
+            engine.SpeechDetected -= OnSpeechDetected;
             engine.AudioSignalProblemOccurred -= OnSignalProblem;
             engine.RecognizeAsyncCancel();
             engine.SetInputToNull();
@@ -104,8 +124,18 @@ public sealed class SpeechListener : IDisposable
         finally
         {
             engine.Dispose();
+            try { _input?.Dispose(); } catch { }
+            _input = null;
         }
         WakeLog.Write("listening stopped");
+    }
+
+    private void OnSpeechDetected(object? sender, SpeechDetectedEventArgs e)
+    {
+        if (Interlocked.Exchange(ref _speechDetected, 1) == 0)
+        {
+            WakeLog.Write("speech detected on microphone");
+        }
     }
 
     private void OnSpeechRecognized(object? sender, SpeechRecognizedEventArgs e) => Consider(e.Result, "recognized");
