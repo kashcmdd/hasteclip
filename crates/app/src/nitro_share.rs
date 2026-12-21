@@ -51,6 +51,7 @@ struct Job {
     clip: PathBuf,
     phase: Arc<AtomicU8>,
     size: Arc<std::sync::atomic::AtomicU64>,
+    progress: Arc<crate::links::Progress>,
     done: Receiver<Result<Shared, String>>,
 }
 
@@ -168,7 +169,7 @@ fn register_uploader(base: &str) -> Result<String, String> {
     Ok(t.token)
 }
 
-fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64) -> Result<Shared, String> {
+fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64, expiry_hours: u32) -> Result<Shared, String> {
     let file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
     let a = agent(600);
     let mut req = a
@@ -179,6 +180,9 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
         .header("X-Clip-Duration-Ms", duration_ms.to_string());
     if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
         req = req.header("X-Clip-Game", b64(game));
+    }
+    if expiry_hours > 0 {
+        req = req.header("X-Clip-Expires-Hours", expiry_hours.to_string());
     }
     let mut res = req.send(file).map_err(|e| offline(&e))?;
     if !res.status().is_success() {
@@ -241,7 +245,7 @@ impl Drop for Scratch {
     }
 }
 
-fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Named, phase: Arc<AtomicU8>, size: Arc<std::sync::atomic::AtomicU64>) -> Result<Shared, String> {
+fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Named, phase: Arc<AtomicU8>, size: Arc<std::sync::atomic::AtomicU64>, progress: Arc<crate::links::Progress>, expiry_hours: u32, vertical: bool) -> Result<Shared, String> {
     phase.store(PHASE_PREPARE, Ordering::Relaxed);
     let mut new_token = None;
     let token = if configured_token.trim().is_empty() {
@@ -253,7 +257,7 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     };
     let work = Scratch::new()?;
     let video = work.0.join("video.mp4");
-    let output = media::Output {
+    let mut output = media::Output {
         codec: Some(media::OutputCodec::H264),
         // 60 fps is plenty for browser playback and keeps a 240 fps 1440p
         // clip's share copy from spending a minute re-encoding every frame.
@@ -262,8 +266,16 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
         mix_only: true,
         ..Default::default()
     };
-    let progress = crate::links::Progress::default();
-    let source = crate::links::made_to_upload(&clip, &work.0, &output, &progress)?;
+    if vertical {
+        let info = media::probe(&clip).map_err(|e| format!("couldn't read the clip: {e}"))?;
+        if info.width > 0 && info.height > 0 {
+            let centre = (info.width as f64 / 2.0, info.height as f64 / 2.0);
+            if let Some(crop) = media::Crop::largest(info.width, info.height, 9, 16, centre).within(info.width, info.height) {
+                output.crop = Some(crop);
+            }
+        }
+    }
+    let source = crate::links::made_to_upload(&clip, &work.0, &output, progress.as_ref())?;
     crate::links::web_copy(&source, &video)?;
     let info = media::probe(&video).map_err(|e| format!("couldn't read the clip copy: {e}"))?;
     let thumb = work.0.join("thumb.jpg");
@@ -274,7 +286,7 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     }
     size.store(out_size, Ordering::Relaxed);
     phase.store(PHASE_UPLOAD, Ordering::Relaxed);
-    let mut shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64)?;
+    let mut shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64, expiry_hours)?;
     shared.new_token = new_token;
     if let Some(bytes) = thumb_bytes {
         phase.store(PHASE_THUMB, Ordering::Relaxed);
@@ -325,15 +337,18 @@ impl App {
         };
         let phase = Arc::new(AtomicU8::new(PHASE_PREPARE));
         let size = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let progress = Arc::new(crate::links::Progress::default());
+        let expiry_hours = self.settings.nitro_share_expiry_hours;
+        let vertical = self.settings.nitro_share_vertical;
         let (tx, done) = std::sync::mpsc::channel();
-        let (p, s, ctx) = (phase.clone(), size.clone(), self.ctx());
+        let (p, s, pr, ctx) = (phase.clone(), size.clone(), progress.clone(), self.ctx());
         let (clip_path, clip_log) = (clip.clone(), clip.clone());
         log::info!("nitro share: uploading {}", clip_log.display());
         std::thread::Builder::new()
             .name("nitro-share".into())
             .spawn(move || {
                 let started = Instant::now();
-                let result = run_upload(base, token, clip_path, named, p, s);
+                let result = run_upload(base, token, clip_path, named, p, s, pr, expiry_hours, vertical);
                 match &result {
                     Ok(_) => log::info!("nitro share: uploaded {} in {:.1}s", clip_log.display(), started.elapsed().as_secs_f64()),
                     Err(e) => log::warn!("nitro share: {} didn't upload: {e}", clip_log.display()),
@@ -342,7 +357,7 @@ impl App {
                 ctx.request_repaint();
             })
             .expect("spawn nitro share thread");
-        self.nitro.job = Some(Job { clip: clip.clone(), phase, size, done });
+        self.nitro.job = Some(Job { clip: clip.clone(), phase, size, progress, done });
         self.nitro.dialog = Some(Dialog { clip, view: View::Busy });
     }
 
@@ -440,7 +455,7 @@ impl App {
         let clip = dialog.clip.clone();
         let found = self.clips.iter().find(|c| c.path == clip).cloned();
         let tex = found.as_ref().and_then(|c| self.thumbs.get(ctx, c).and_then(|t| t.texture.clone()));
-        let phase = self.nitro.job.as_ref().filter(|j| j.clip == clip).map(|j| (j.phase.load(Ordering::Relaxed), j.size.load(Ordering::Relaxed)));
+        let phase = self.nitro.job.as_ref().filter(|j| j.clip == clip).map(|j| (j.phase.load(Ordering::Relaxed), j.size.load(Ordering::Relaxed), j.progress.copy_percent()));
         let revoking = self.nitro.revoke.is_some();
         let mut action = None;
         let modal = ui_kit::dialog(ctx, "nitro_share", 420.0, |ui| {
@@ -460,10 +475,11 @@ impl App {
             match &dialog.view {
                 View::Busy => {
                     let text = match phase {
-                        Some((p, size)) if p == PHASE_UPLOAD => {
+                        Some((p, size, _)) if p == PHASE_UPLOAD => {
                             if size > 0 { format!("Uploading {}…", human_size(size)) } else { "Uploading clip…".to_owned() }
                         }
-                        Some((p, _)) if p == PHASE_THUMB => "Adding the preview picture…".to_owned(),
+                        Some((p, _, _)) if p == PHASE_THUMB => "Adding the preview picture…".to_owned(),
+                        Some((_, _, Some(pct))) => format!("Making a browser-playable copy… {pct}%"),
                         _ => "Making a browser-playable copy of the clip…".to_owned(),
                     };
                     ui.label(theme::text(text, 13.5, W::Medium).color(p.text));
@@ -630,7 +646,7 @@ mod tests {
         let video = dir.join("video.mp4");
         std::fs::write(&video, b"fake-mp4").unwrap();
         let named = Named { title: "Nice clip".into(), game: Some("Minecraft".into()) };
-        let shared = upload_video(&format!("http://{addr}"), "secret-token", &video, &named, 1234).unwrap();
+        let shared = upload_video(&format!("http://{addr}"), "secret-token", &video, &named, 1234, 0).unwrap();
         assert_eq!(shared.id, "abcdefghijklmnopqrstuvwx");
         assert_eq!(shared.url, "https://clips.test/abcdefghijklmnopqrstuvwx");
         let (auth, title, body) = rx.recv().unwrap();

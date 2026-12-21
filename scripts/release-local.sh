@@ -1,0 +1,107 @@
+#!/usr/bin/env bash
+# Local Windows release builder on nitro: builds NitroWake + the app with a
+# persistent cargo-xwin cache, stages ffmpeg/OBS, packs with Velopack, and
+# publishes the GitHub release (including a source zip).
+# Usage: scripts/release-local.sh 0.11.0-nitro.11
+set -euo pipefail
+VERSION="${1:?usage: scripts/release-local.sh <version>}"
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+REPO="kashcmdd/hasteclip"
+export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
+export PATH="$HOME/.local/bin:$DOTNET_ROOT:$PATH"
+export CARGO_TARGET_DIR="$ROOT/target-win"
+export CARGO_PROFILE_RELEASE_LTO=off
+export CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+
+WORK="$ROOT/target-win/release-local"
+OUT="$WORK/out"
+STAGE="$WORK/stage"
+CACHE="$ROOT/target-win/release-assets"
+rm -rf "$STAGE" "$OUT"
+mkdir -p "$STAGE/game-hook" "$OUT" "$CACHE"
+
+echo "== NitroWake =="
+dotnet publish wake/NitroWake/NitroWake.csproj -c Release -r win-x64 \
+  --self-contained true -p:PublishSingleFile=true \
+  -p:IncludeNativeLibrariesForSelfExtract=true -p:DebugType=None -p:DebugSymbols=false \
+  -p:EnableWindowsTargeting=true -o "$WORK/wake-dist" >/dev/null
+cp "$WORK/wake-dist/NitroWake.exe" "$STAGE/NitroWake.exe"
+
+echo "== hasteclip app =="
+cp Cargo.toml "$WORK/Cargo.toml.bak"
+cp Cargo.lock "$WORK/Cargo.lock.bak"
+restore_cargo() { cp "$WORK/Cargo.toml.bak" Cargo.toml; cp "$WORK/Cargo.lock.bak" Cargo.lock; }
+trap restore_cargo EXIT
+python3 - "$VERSION" <<'PY'
+import re, sys
+from pathlib import Path
+p=Path("Cargo.toml"); s=p.read_text()
+p.write_text(re.sub(r'(?m)^version = "[^"]*"', f'version = "{sys.argv[1]}"', s, count=1))
+PY
+cargo xwin build --release -p hasteclip --target x86_64-pc-windows-msvc
+restore_cargo
+trap - EXIT
+cp "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/hasteclip.exe" "$STAGE/hasteclip.exe"
+
+echo "== stage ffmpeg / OBS hook =="
+FFMPEG_ZIP="$CACHE/ffmpeg-9.0.2.zip"
+OBS_ZIP="$CACHE/OBS-Studio-32.2.2-Windows-x64.zip"
+[ -f "$FFMPEG_ZIP" ] || curl -fL --retry 3 -sS -o "$FFMPEG_ZIP" 'https://github.com/GyanD/codexffmpeg/releases/download/9.0.2/ffmpeg-9.0.2-essentials_build.zip'
+[ -f "$OBS_ZIP" ] || curl -fL --retry 3 -sS -o "$OBS_ZIP" 'https://github.com/obsproject/obs-studio/releases/download/32.2.2/OBS-Studio-32.2.2-Windows-x64.zip'
+python3 - "$FFMPEG_ZIP" "$OBS_ZIP" "$STAGE" <<'PY'
+import sys, zipfile
+from pathlib import Path
+ff, obs, stage = sys.argv[1], sys.argv[2], Path(sys.argv[3])
+with zipfile.ZipFile(ff) as z:
+    for n in z.namelist():
+        if n.endswith('/bin/ffmpeg.exe') or n.endswith('/bin/ffprobe.exe') or n.endswith('/LICENSE'):
+            (stage / ('ffmpeg-LICENSE.txt' if n.endswith('LICENSE') else Path(n).name)).write_bytes(z.read(n))
+wanted = {
+ 'data/obs-plugins/win-capture/graphics-hook32.dll':'graphics-hook32.dll',
+ 'data/obs-plugins/win-capture/graphics-hook64.dll':'graphics-hook64.dll',
+ 'data/obs-plugins/win-capture/inject-helper32.exe':'inject-helper32.exe',
+ 'data/obs-plugins/win-capture/inject-helper64.exe':'inject-helper64.exe',
+ 'data/obs-plugins/win-capture/get-graphics-offsets32.exe':'get-graphics-offsets32.exe',
+ 'data/obs-plugins/win-capture/get-graphics-offsets64.exe':'get-graphics-offsets64.exe',
+ 'data/obs-studio/license/gplv2.txt':'OBS-LICENSE.txt',
+}
+with zipfile.ZipFile(obs) as z:
+    for src, dst in wanted.items():
+        (stage / 'game-hook' / dst).write_bytes(z.read(src))
+(stage / 'game-hook' / 'README.txt').write_text(
+ "OBS Studio's game capture hook, version 32.2.2, unchanged, from https://github.com/obsproject/obs-studio/releases/tag/32.2.2\n"
+ "Licensed under the GNU GPL v2 (OBS-LICENSE.txt).\n")
+PY
+
+echo "== download previous release for delta =="
+PREV=$(gh release list --repo "$REPO" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
+if [ -n "$PREV" ] && [ "$PREV" != "v$VERSION" ]; then
+  gh release download "$PREV" --repo "$REPO" --pattern "NitroClip-*-full.nupkg" -D "$OUT" 2>/dev/null || true
+fi
+
+echo "== vpk pack =="
+PACK_ARGS=(--packId NitroClip --packVersion "$VERSION" --packDir "$STAGE" --mainExe hasteclip.exe --runtime win-x64 --packTitle NitroClip --packAuthors "Nitro homelab (HasteClip by Kaillr)" --icon crates/app/assets/icon.ico --outputDir "$OUT")
+if [ -n "${VPK_SIGN_PARAMS:-}" ]; then
+  PACK_ARGS+=(--signParams "$VPK_SIGN_PARAMS")
+fi
+vpk '[win]' pack "${PACK_ARGS[@]}"
+
+cat > "$OUT/NITRO_RELEASE_NOTES.txt" <<NOTES
+NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab.
+- Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
+- Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
+- Wake phrase listener: bundled and auto-installed/started on first launch by NitroClip; Settings -> Clipping -> Voice shows live diagnostics and a Restart button.
+- Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
+- Share with a link uploads a browser copy to https://clips.nitrocmd.app with zero setup; share dialog shows encoding progress, optional expiry, optional vertical 9:16 copy.
+NOTES
+git archive --format=zip --prefix="hasteclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
+
+echo "== publish =="
+TAG="v$VERSION"
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  gh release upload "$TAG" --repo "$REPO" "$OUT"/* --clobber
+else
+  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" "$OUT"/*
+fi
+gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}'

@@ -189,6 +189,104 @@ mod imp {
         }
     }
 
+
+    #[derive(Debug, Clone, Default)]
+    pub struct WakeDiagnostics {
+        pub running: bool,
+        pub status: String,
+        pub mic: Option<String>,
+        pub last_heard: Option<String>,
+        pub last_result: Option<String>,
+        pub signal: Option<String>,
+    }
+
+    static DIAG_CACHE: std::sync::Mutex<Option<(std::time::Instant, WakeDiagnostics)>> = std::sync::Mutex::new(None);
+
+    fn proc_running() -> bool {
+        std::process::Command::new("tasklist")
+            .args(["/FI", "IMAGENAME eq NitroWake.exe", "/NH"])
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::null())
+            .creation_flags(CREATE_NO_WINDOW)
+            .output()
+            .is_ok_and(|o| String::from_utf8_lossy(&o.stdout).to_ascii_lowercase().contains("nitrowake.exe"))
+    }
+
+    pub fn diagnostics() -> WakeDiagnostics {
+        if let Ok(c) = DIAG_CACHE.lock()
+            && let Some((at, d)) = c.as_ref()
+            && at.elapsed() < Duration::from_secs(1)
+        {
+            return d.clone();
+        }
+        let mut d = WakeDiagnostics { running: proc_running(), ..Default::default() };
+        if let Some(path) = wake_dir().map(|dir| dir.join("wake.log"))
+            && let Ok(text) = std::fs::read_to_string(path)
+        {
+            for line in text.lines() {
+                if let Some(i) = line.find("microphone capture: ") {
+                    d.mic = Some(line[i + "microphone capture: ".len()..].trim().to_owned());
+                } else if line.contains("custom microphone capture failed") {
+                    d.mic = Some("Windows default input (configured mic failed)".into());
+                } else if line.contains("listening with recognizer") {
+                    d.status = "Listening".into();
+                } else if line.contains("listening paused") {
+                    d.status = "Paused (turn it on in Settings)".into();
+                } else if line.contains("listening stopped") || line.contains("listening disabled") {
+                    d.status = "Stopped".into();
+                } else if line.contains("listening resumed") {
+                    d.status = "Listening".into();
+                } else if let Some(i) = line.find("listener failed to start: ") {
+                    d.status = "Failed to start".into();
+                    d.last_result = Some(line[i + "listener failed to start: ".len()..].trim().to_owned());
+                } else if (line.contains("candidate (") || line.contains("wake phrase heard (")) && line.contains("): ") {
+                    let what = line.split_once("): ").map(|(_, t)| t.trim()).unwrap_or("");
+                    let meta = line.find('(').and_then(|a| line[a + 1..].find(')').map(|b| line[a + 1..a + 1 + b].trim())).unwrap_or("");
+                    if !what.is_empty() {
+                        d.last_heard = Some(if meta.is_empty() { format!("“{what}”") } else { format!("“{what}”  ({meta})") });
+                    }
+                } else if line.contains("save_clip ok") {
+                    d.last_result = Some("Clip saved".into());
+                } else if let Some(i) = line.find("save_clip failed: ") {
+                    d.last_result = Some(format!("Save failed: {}", line[i + "save_clip failed: ".len()..].trim()));
+                } else if let Some(i) = line.find("microphone signal problem: ") {
+                    d.signal = Some(line[i + "microphone signal problem: ".len()..].trim().to_owned());
+                }
+            }
+        }
+        if !d.running {
+            d.status = "Not running".into();
+        } else if d.status.is_empty() {
+            d.status = "Running".into();
+        }
+        if let Ok(mut c) = DIAG_CACHE.lock() {
+            *c = Some((std::time::Instant::now(), d.clone()));
+        }
+        d
+    }
+
+    pub fn restart() -> Result<(), String> {
+        kill_running();
+        std::thread::sleep(Duration::from_millis(250));
+        let Some(dir) = wake_dir() else { return Err("no local app data folder".into()) };
+        let target = dir.join("NitroWake.exe");
+        if !target.is_file() {
+            return Err("NitroWake isn't installed yet".into());
+        }
+        spawn_hidden(&target)?;
+        if let Ok(mut c) = DIAG_CACHE.lock() {
+            *c = None;
+        }
+        Ok(())
+    }
+
+    pub fn open_log_dir() {
+        if let Some(dir) = wake_dir() {
+            let _ = std::fs::create_dir_all(&dir);
+            let _ = std::process::Command::new("explorer").arg(&dir).spawn();
+        }
+    }
+
     pub fn uninstall() {
         let (key, name) = (HSTRING::from(RUN_KEY), HSTRING::from(RUN_NAME));
         // SAFETY: plain strings; deleting a missing value is fine.
@@ -213,6 +311,19 @@ mod imp {
     pub fn ensure_running() {}
     pub fn ensure_installed() {}
     pub fn uninstall() {}
+
+    #[derive(Debug, Clone, Default)]
+    pub struct WakeDiagnostics {
+        pub running: bool,
+        pub status: String,
+        pub mic: Option<String>,
+        pub last_heard: Option<String>,
+        pub last_result: Option<String>,
+        pub signal: Option<String>,
+    }
+    pub fn diagnostics() -> WakeDiagnostics { WakeDiagnostics::default() }
+    pub fn restart() -> Result<(), String> { Err("NitroWake is Windows only".into()) }
+    pub fn open_log_dir() {}
 }
 
-pub use imp::{ensure_installed, ensure_running, set_wake_disabled, uninstall, wake_disabled};
+pub use imp::{ensure_installed, ensure_running, set_wake_disabled, uninstall, wake_disabled, diagnostics, restart, open_log_dir};

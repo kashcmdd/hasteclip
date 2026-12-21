@@ -4,3 +4,8 @@
 /Releases
 .next-version
 .cloudflare/
+target-win/
+wake/NitroWake/bin/
+wake/NitroWake/obj/
+wake/NitroWake.Tests/bin/
+wake/NitroWake.Tests/obj/

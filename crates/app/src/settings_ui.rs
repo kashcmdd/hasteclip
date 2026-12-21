@@ -1045,6 +1045,7 @@ impl App {
     }
 
     fn voice_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
+        let wake_ctx = ui.ctx().clone();
         let problem = self.voice.problem.lock().unwrap().clone();
         let note = if self.settings.voice_clip {
             match (problem, self.voice_mic().is_none()) {
@@ -1079,6 +1080,36 @@ impl App {
                         }
                     }
                 }
+            }
+            #[cfg(windows)]
+            if f.shows(&["wake status", "nitrowake", "jarvis", "blumbkin", "wake diagnostics", "last heard", "restart listener"]) {
+                let d = crate::nitrowake::diagnostics();
+                l.well("wake_diag_well", true, |l| {
+                    l.row(Row::new("Wake listener").tip("Wake listener", "Status of the hidden NitroWake listener that watches for your wake phrase.").note(d.status.clone()).kid(), |ui| {
+                        if Btn::normal("Restart").small().tip("Restart the wake listener").show(ui).clicked() {
+                            match crate::nitrowake::restart() {
+                                Ok(()) => self.toast("Restarting wake listener"),
+                                Err(e) => self.toast_error(format!("Couldn't restart wake listener: {e}")),
+                            }
+                        }
+                        if Btn::ghost("Open log").small().tip("Open the wake listener log folder").show(ui).clicked() {
+                            crate::nitrowake::open_log_dir();
+                        }
+                    });
+                    if let Some(mic) = &d.mic {
+                        l.row(Row::new("Microphone").note(mic.clone()).kid(), |_| {});
+                    }
+                    if let Some(heard) = &d.last_heard {
+                        l.row(Row::new("Last heard").note(heard.clone()).kid(), |_| {});
+                    }
+                    if let Some(result) = &d.last_result {
+                        l.row(Row::new("Last result").note(result.clone()).kid(), |_| {});
+                    }
+                    if let Some(sig) = &d.signal {
+                        l.row(Row::new("Mic signal").note(sig.clone()).kid(), |_| {});
+                    }
+                });
+                wake_ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
             if f.shows(&["voice samples", "keep", "review", "improve"]) {
                 l.row(Row::new("Keep voice samples").tip("Keep voice samples", "Keeps about 6 seconds of your microphone each time the command saves a clip or nearly does. You can listen to them and mark which should have saved a clip, to help improve the detector. They stay on this computer."), |ui| ui_kit::switch(ui, &mut self.settings.voice_samples));
@@ -1152,6 +1183,18 @@ impl App {
                 };
                 let tip = "While NitroClip clips a game, your Discord profile shows “Clipping osu! with NitroClip”, with a button for others to get NitroClip. Needs Discord running.";
                 l.row(Row::new("Discord activity").tip("Discord activity", tip).note(note), |ui| ui_kit::switch(ui, &mut self.settings.discord_presence));
+            }
+            if f.shows(&["share link", "sharing", "expiry", "expire", "vertical", "9:16", "tiktok", "shorts", "nitro share"]) {
+                let hours = [0u32, 24, 168, 720];
+                let labels = ["Never", "24 hours", "7 days", "30 days"];
+                let chosen = hours.iter().position(|h| *h == self.settings.nitro_share_expiry_hours).unwrap_or(0);
+                let opts: Vec<Seg> = labels.iter().map(|l| Seg::from(*l)).collect();
+                l.row(Row::new("Share link expiry").tip("Share link expiry", "Nitro share links stop working after this many hours."), |ui| {
+                    if let Some(i) = ui_kit::segmented_opts(ui, "nitro_share_expiry", &opts, chosen, None, true) {
+                        self.settings.nitro_share_expiry_hours = hours[i];
+                    }
+                });
+                l.row(Row::new("Vertical 9:16 share copy").tip("Vertical 9:16 share copy", "Centre-crop the browser share copy to vertical 9:16 for TikTok/Shorts. The master clip stays untouched; your Discord/cloud links keep their normal shape."), |ui| ui_kit::switch(ui, &mut self.settings.nitro_share_vertical));
             }
         });
     }

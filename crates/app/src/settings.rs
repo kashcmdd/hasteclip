@@ -1704,6 +1704,10 @@ pub struct RecordSettings {
     /// it. The token stays local in settings; it is never put in a link.
     pub nitro_share_url: String,
     pub nitro_share_token: String,
+    /// Hours before a Nitro share link expires; 0 = never.
+    pub nitro_share_expiry_hours: u32,
+    /// Make the Nitro share copy 9:16 vertical (centre crop) for TikTok/Shorts.
+    pub nitro_share_vertical: bool,
     /// With a plan: clips go up to cloud storage by themselves, and an edited
     /// one again as its new version.
     pub cloud_backup: bool,
@@ -1816,6 +1820,8 @@ impl Default for RecordSettings {
             delete_permanently: false,
             nitro_share_url: crate::nitro_share::DEFAULT_URL.to_owned(),
             nitro_share_token: String::new(),
+            nitro_share_expiry_hours: 0,
+            nitro_share_vertical: false,
             cloud_backup: true,
             keep_local_days: None,
             library_sort: LibrarySort::Newest,

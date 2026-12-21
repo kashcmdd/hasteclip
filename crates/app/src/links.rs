@@ -359,6 +359,11 @@ impl Progress {
         (self.making.load(Ordering::Relaxed) && !self.readying.load(Ordering::Relaxed) && self.total.load(Ordering::Relaxed) == 0).then(|| f32::from_bits(self.made.load(Ordering::Relaxed)))
     }
 
+    /// 0..=100 while a copy is being made, for progress displays.
+    pub(crate) fn copy_percent(&self) -> Option<u8> {
+        self.making().map(|f| (f.clamp(0.0, 1.0) * 100.0).round() as u8)
+    }
+
     /// How long is left at the speed it's going, once it's going.
     pub(crate) fn left(&self) -> Option<Duration> {
         self.left_of(self.total.load(Ordering::Relaxed))
