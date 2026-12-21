@@ -8,6 +8,21 @@ internal static class Program
     [STAThread]
     private static int Main(string[] args)
     {
+        try
+        {
+            // Run from our own folder, never NitroClip's install folder: a
+            // long-lived process whose working directory is inside the
+            // Velopack `current` folder locks that folder against the updater.
+            var baseDir = AppContext.BaseDirectory;
+            if (!string.IsNullOrEmpty(baseDir) && Directory.Exists(baseDir))
+            {
+                Environment.CurrentDirectory = baseDir;
+            }
+        }
+        catch
+        {
+            // Best effort; listeners and paths are all absolute anyway.
+        }
         if (HasArg(args, "--self-test"))
         {
             var reportPath = ArgValue(args, "--report") ?? Path.Combine(WakeConfig.DefaultDir, "selftest.txt");

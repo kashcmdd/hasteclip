@@ -62,12 +62,16 @@ mod imp {
     }
 
     fn spawn_hidden(path: &Path) -> Result<(), String> {
-        std::process::Command::new(path)
-            .arg("--no-tray")
-            .creation_flags(CREATE_NO_WINDOW)
-            .spawn()
-            .map(|_| ())
-            .map_err(|e| e.to_string())
+        let mut cmd = std::process::Command::new(path);
+        cmd.arg("--no-tray").creation_flags(CREATE_NO_WINDOW);
+        // Never inherit NitroClip's working directory: it lives under the
+        // Velopack `current` folder, and a running NitroWake holding that
+        // folder open blocks the updater from swapping it on the next update.
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+            cmd.current_dir(dir);
+        }
+        cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
     }
 
     fn wake_dir() -> Option<PathBuf> {
