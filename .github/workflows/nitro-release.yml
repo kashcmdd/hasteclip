@@ -98,7 +98,9 @@ jobs:
           path: |
             target/release-package/ffmpeg-*.zip
             target/obs-download/OBS-Studio-*.zip
-          key: nitro-release-downloads-${{ runner.os }}-${{ hashFiles('scripts/release.ps1', 'scripts/fetch-game-hook.ps1') }}
+          key: nitro-release-downloads-${{ runner.os }}-v1
+          restore-keys: |
+            nitro-release-downloads-${{ runner.os }}-
 
       # Same version as the velopack crate in crates/app/Cargo.toml.
       - run: dotnet tool install -g vpk --version 1.2.161
@@ -110,10 +112,6 @@ jobs:
           pwsh -NoProfile -File scripts/release.ps1 -Version ${{ inputs.version }} -WakeExe $wakeExe
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          # Fork CI release: parallel codegen (16 units) and no thin-LTO link
-          # makes the Windows build much faster; capture keeps its own -O3 profile.
-          CARGO_PROFILE_RELEASE_CODEGEN_UNITS: "16"
-          CARGO_PROFILE_RELEASE_LTO: "off"
 
       - name: Add NitroWake release notes header
         shell: pwsh
