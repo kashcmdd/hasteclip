@@ -47,6 +47,19 @@ public class GrammarAndConfigTests
     }
 
     [Fact]
+    public void WindowsRecognizerEmulatesTheGrammar()
+    {
+        var recognizers = System.Speech.Recognition.SpeechRecognitionEngine.InstalledRecognizers();
+        var info = recognizers.FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName.Equals("en", StringComparison.OrdinalIgnoreCase)) ?? recognizers.FirstOrDefault();
+        Assert.NotNull(info);
+        using var engine = new System.Speech.Recognition.SpeechRecognitionEngine(info);
+        engine.LoadGrammar(SpeechListener.BuildGrammar());
+        var result = engine.EmulateRecognize("jarvis give me a blumbkin");
+        Assert.NotNull(result);
+        Assert.True(PhraseMatcher.IsWakePhrase(result.Text), result.Text);
+    }
+
+    [Fact]
     public void ConfigRoundTrips()
     {
         var dir = Path.Combine(Path.GetTempPath(), "nitrowake-tests-" + Guid.NewGuid().ToString("N"));

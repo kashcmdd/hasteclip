@@ -50,6 +50,29 @@ public static class SelfTest
             Check("grammar builds", false, e.Message);
         }
 
+        // Ask the Windows speech recognizer to emulate the phrase against the
+        // real NitroWake grammar (no microphone or audio is used).
+        try
+        {
+            var recognizers = System.Speech.Recognition.SpeechRecognitionEngine.InstalledRecognizers();
+            var info = recognizers.FirstOrDefault(r => r.Culture.TwoLetterISOLanguageName.Equals("en", StringComparison.OrdinalIgnoreCase)) ?? recognizers.FirstOrDefault();
+            if (info == null)
+            {
+                Check("Windows recognizer emulates phrase", false, "no speech recognizer installed");
+            }
+            else
+            {
+                using var engine = new System.Speech.Recognition.SpeechRecognitionEngine(info);
+                engine.LoadGrammar(SpeechListener.BuildGrammar());
+                var result = engine.EmulateRecognize("jarvis give me a blumbkin");
+                Check("Windows recognizer emulates phrase", result != null && PhraseMatcher.IsWakePhrase(result.Text), result?.Text ?? "no result");
+            }
+        }
+        catch (Exception e)
+        {
+            Check("Windows recognizer emulates phrase", false, e.Message);
+        }
+
         var configPath = Path.Combine(Path.GetTempPath(), $"nitrowake-selftest-{Guid.NewGuid():N}", "config.json");
         try
         {
