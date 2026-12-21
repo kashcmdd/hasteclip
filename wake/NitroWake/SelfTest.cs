@@ -26,12 +26,13 @@ public static class SelfTest
             "ok jarvis give me a blumb kin now",
             "jarvis give me a blunkin",
             "um jarvis send me a blumbkin thanks",
+            "jarvis gave me a pumpkin",
+            "hey jarvis get me a bumpkin",
         };
         foreach (var p in positives) Check($"positive phrase [{p}]", PhraseMatcher.IsWakePhrase(p));
 
         var negatives = new[]
         {
-            "jarvis give me a pumpkin",
             "hey jarvis what time is it",
             "blumbkin",
             "alexa give me a blumbkin",

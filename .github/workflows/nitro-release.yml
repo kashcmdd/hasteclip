@@ -123,7 +123,7 @@ jobs:
           - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
           - Wake phrase listener: bundled and auto-installed/started on first launch by NitroClip; NitroWake-win-x64.zip is also attached for standalone installs.
           - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
-          - Share to Nitro uploads to https://clips.nitrocmd.app with the token configured in Settings -> Nitro share.
+          - Share with a link uploads a browser copy to https://clips.nitrocmd.app with zero setup (auto-registers an uploader token).
           '@ | Set-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
           Get-ChildItem Releases | Select-Object Name,Length
 

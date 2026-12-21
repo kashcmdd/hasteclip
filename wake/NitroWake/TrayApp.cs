@@ -28,7 +28,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
     private readonly System.Windows.Forms.Timer _timer;
     private readonly object _triggerGate = new();
     private readonly Icon _icon;
-    private long _lastTriggerMs = long.MinValue;
+    private long? _lastTriggerMs;
     private string? _lastError;
     private bool _cleaned;
 
@@ -246,7 +246,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             var now = Environment.TickCount64;
             lock (_triggerGate)
             {
-                if (now - _lastTriggerMs < 2500) return;
+                if (_lastTriggerMs is long last && now - last < 2500) return;
                 _lastTriggerMs = now;
             }
         }

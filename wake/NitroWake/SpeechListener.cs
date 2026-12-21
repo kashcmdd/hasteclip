@@ -18,7 +18,7 @@ public sealed class SpeechListener : IDisposable
     private SpeechRecognitionEngine? _engine;
     private WaveInStream? _input;
     private int _speechDetected;
-    private long _lastTriggerMs = long.MinValue;
+    private long? _lastTriggerMs;
     private DateTime _lastSignalError = DateTime.MinValue;
 
     public SpeechListener(WakeConfig config, Action<string, float> onPhrase, Action<string> onError)
@@ -39,8 +39,11 @@ public sealed class SpeechListener : IDisposable
             "gimme a", "gimme the", "gimme",
             "give a", "give the",
             "bring me a", "bring me the", "bring me",
-            "get me a", "get me", "send me a", "send me", "grab me a", "grab me");
-        var obj = new Choices("blumbkin", "blumkin", "blumpkin", "blunkin", "blum kin", "blumb kin", "blump kin");
+            "get me a", "get me the", "get me",
+            "gave me a", "gave me the", "gave me",
+            "send me a", "send me", "grab me a", "grab me");
+        var obj = new Choices("blumbkin", "blumkin", "blumpkin", "blunkin", "blum kin", "blumb kin", "blump kin",
+            "pumpkin", "bumpkin", "pump kin", "bump kin", "plumpkin", "plumkin");
         var prefix = new Choices("hey", "ok", "okay", "yo", "um", "uh", "so", "and", "please", "just");
         var suffix = new Choices("please", "now", "right now", "thanks", "thank you");
 
@@ -69,6 +72,7 @@ public sealed class SpeechListener : IDisposable
         try
         {
             engine.LoadGrammar(BuildGrammar());
+            try { engine.UpdateRecognizerSetting("CFGConfidenceRejectionThreshold", 0); } catch { }
             // Also let dictation hear the phrase (phonetic spellings, extra
             // words); our fuzzy matcher only accepts the wake phrase.
             try { engine.LoadGrammar(new DictationGrammar()); } catch { }
@@ -157,7 +161,7 @@ public sealed class SpeechListener : IDisposable
         var now = Environment.TickCount64;
         lock (this)
         {
-            if (now - _lastTriggerMs < 2500) return;
+            if (_lastTriggerMs is long last && now - last < 2500) return;
             _lastTriggerMs = now;
         }
         WakeLog.Write($"wake phrase heard ({kind}, confidence {confidence:0.00}): {text}");

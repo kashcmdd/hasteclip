@@ -255,6 +255,9 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     let video = work.0.join("video.mp4");
     let output = media::Output {
         codec: Some(media::OutputCodec::H264),
+        // 60 fps is plenty for browser playback and keeps a 240 fps 1440p
+        // clip's share copy from spending a minute re-encoding every frame.
+        fps: Some(60),
         max_mb: Some(MAX_UPLOAD_MB as u32),
         mix_only: true,
         ..Default::default()

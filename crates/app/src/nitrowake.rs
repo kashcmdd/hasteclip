@@ -130,7 +130,16 @@ mod imp {
         let target = base.join("NitroWake.exe");
         let first_install = !target.is_file();
         let needs_copy = match (std::fs::metadata(&src), std::fs::metadata(&target)) {
-            (Ok(a), Ok(b)) => a.len() != b.len(),
+            (Ok(a), Ok(b)) => {
+                // Same byte size happens between builds too (self-contained
+                // single-file output is page-padded); an updated bundled copy
+                // has a newer mtime, so replace it then as well.
+                a.len() != b.len()
+                    || match (a.modified(), b.modified()) {
+                        (Ok(s), Ok(t)) => s > t + Duration::from_secs(2),
+                        _ => true,
+                    }
+            }
             _ => true,
         };
         let key_ok = run_key_points(&target);
@@ -173,6 +182,10 @@ mod imp {
                 Ok(()) => log::info!("nitrowake: started hidden wake phrase listener"),
                 Err(e) => log::warn!("nitrowake: couldn't start wake phrase listener: {e}"),
             }
+        } else {
+            // Even when nothing changed, make sure the listener is running
+            // (it may have been stopped or killed since last launch).
+            ensure_running();
         }
     }
 

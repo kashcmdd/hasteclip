@@ -17,13 +17,14 @@ public class PhraseMatcherTests
     [InlineData("jarvis give me a blunkin")]
     [InlineData("um jarvis send me a blumbkin thanks")]
     [InlineData("jarvis bring me a plumpkin")]
+    [InlineData("jarvis gave me a pumpkin")]
+    [InlineData("hey jarvis get me a bumpkin")]
     public void AcceptsPhraseVariantsAndExtraSpeech(string text)
     {
         Assert.True(PhraseMatcher.IsWakePhrase(text));
     }
 
     [Theory]
-    [InlineData("jarvis give me a pumpkin")]
     [InlineData("hey jarvis what time is it")]
     [InlineData("blumbkin")]
     [InlineData("alexa give me a blumbkin")]

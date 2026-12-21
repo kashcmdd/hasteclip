@@ -11,7 +11,7 @@ namespace NitroWake;
 /// </summary>
 public static class PhraseMatcher
 {
-    private static readonly string[] CommandWords = { "give", "gimme", "get", "bring", "send", "grab" };
+    private static readonly string[] CommandWords = { "give", "gimme", "get", "gave", "bring", "send", "grab" };
 
     public static string Normalize(string? text)
     {
@@ -81,10 +81,10 @@ public static class PhraseMatcher
     private static bool IsBlumbkin(string candidate)
     {
         if (candidate.Length < 5) return false;
-        // b/l-ish start keeps false positives like "pumpkin" out; edit distance
-        // covers blumbkin, blumkin, blumpkin, blunkin, plumpkin and friends.
         if (candidate[0] is not ('b' or 'p')) return false;
-        if (candidate.StartsWith("pump", StringComparison.Ordinal)) return false;
+        // Windows Speech often hears the nonsense word as "pumpkin"/"bumpkin"
+        // or "plumpkin"; only reachable here after "jarvis ... me a".
+        if (candidate is "pumpkin" or "bumpkin" or "plumpkin" or "plumkin") return true;
         return Distance(candidate, "blumbkin", 3) <= 3;
     }
 

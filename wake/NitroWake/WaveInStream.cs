@@ -142,6 +142,7 @@ public sealed class WaveInStream : Stream
             CloseNative();
             throw new InvalidOperationException("couldn't start microphone capture");
         }
+        WakeLog.Write($"wavein started: {DeviceName}");
     }
 
     private static string? SelectedDeviceName()
@@ -216,6 +217,9 @@ public sealed class WaveInStream : Stream
         return (WAVE_MAPPER, "Windows default input");
     }
 
+    private int _callbackSeen;
+    private int _addErrSeen;
+    private int _readSeen;
     private void OnWaveIn(IntPtr hwi, uint msg, IntPtr instance, IntPtr param1, IntPtr param2)
     {
         if (msg != WIM_DATA || param1 == IntPtr.Zero) return;
@@ -226,6 +230,20 @@ public sealed class WaveInStream : Stream
             {
                 var bytes = new byte[hdr.dwBytesRecorded];
                 Marshal.Copy(hdr.lpData, bytes, 0, bytes.Length);
+                // Raw waveIn capture bypasses Windows' AGC; apply a gentle 3x
+                // soft-limited gain so quiet speech isn't reported TooSoft.
+                var peak = 0;
+                for (var i = 0; i + 1 < bytes.Length; i += 2)
+                {
+                    short sample = (short)(bytes[i] | (bytes[i + 1] << 8));
+                    if (Math.Abs((int)sample) > peak) peak = Math.Abs((int)sample);
+                    var y = Math.Tanh(sample / 32768.0 * 3.0);
+                    var outSample = (short)Math.Round(y * 32767.0);
+                    bytes[i] = (byte)(outSample & 0xff);
+                    bytes[i + 1] = (byte)((outSample >> 8) & 0xff);
+                }
+                if (Interlocked.Increment(ref _callbackSeen) <= 3)
+                    WakeLog.Write($"wavein buffer {_callbackSeen}: {hdr.dwBytesRecorded} bytes, peak {peak}");
                 lock (_gate)
                 {
                     if (!_disposed)
@@ -237,7 +255,9 @@ public sealed class WaveInStream : Stream
             }
             if (!_disposed)
             {
-                waveInAddBuffer(hwi, param1, (uint)Marshal.SizeOf<WAVEHDR>());
+                var rc = waveInAddBuffer(hwi, param1, (uint)Marshal.SizeOf<WAVEHDR>());
+                if (rc != 0 && Interlocked.Increment(ref _addErrSeen) <= 3)
+                    WakeLog.Write($"wavein add buffer failed: {rc}");
             }
         }
         catch
@@ -248,30 +268,37 @@ public sealed class WaveInStream : Stream
 
     public override int Read(byte[] buffer, int offset, int count)
     {
-        if (count == 3520)
-        {
-            // System.Speech asks for whole buffers; this is fine either way.
-        }
         if (count <= 0) return 0;
+        if (Interlocked.Increment(ref _readSeen) <= 5)
+            WakeLog.Write($"wavein read {_readSeen}: asked {count} bytes");
+        var total = 0;
         lock (_gate)
         {
-            while (!_disposed && (_current == null || _currentOffset >= _current.Length))
+            while (total < count && !_disposed)
             {
-                if (_queue.Count > 0)
+                while (_current == null || _currentOffset >= _current.Length)
                 {
-                    _current = _queue.Dequeue();
-                    _currentOffset = 0;
-                    break;
+                    if (_queue.Count > 0)
+                    {
+                        _current = _queue.Dequeue();
+                        _currentOffset = 0;
+                        break;
+                    }
+                    Monitor.Wait(_gate, 500);
+                    if (_disposed) break;
                 }
-                Monitor.Wait(_gate, 500);
+                if (_disposed) break;
+                if (_current == null || _currentOffset >= _current.Length) continue;
+                var n = Math.Min(count - total, _current.Length - _currentOffset);
+                Buffer.BlockCopy(_current, _currentOffset, buffer, offset + total, n);
+                if (Interlocked.Read(ref _position) == 0)
+                    WakeLog.Write($"wavein first read returned {n} bytes");
+                _currentOffset += n;
+                _position += n;
+                total += n;
             }
-            if (_disposed && (_current == null || _currentOffset >= _current.Length)) return 0;
-            var n = Math.Min(count, _current!.Length - _currentOffset);
-            Buffer.BlockCopy(_current, _currentOffset, buffer, offset, n);
-            _currentOffset += n;
-            _position += n;
-            return n;
         }
+        return total;
     }
 
     public override bool CanRead => true;
