@@ -5,6 +5,22 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+
+/// How sensitive NitroWake is to the wake phrase.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WakeSensitivity {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+impl WakeSensitivity {
+    pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
+    pub fn label(self) -> &'static str { match self { Self::Low => "Low", Self::Medium => "Medium", Self::High => "High" } }
+    pub fn min_confidence(self) -> f64 { match self { Self::Low => 0.35, Self::Medium => 0.15, Self::High => 0.08 } }
+}
+
 /// Which encoder to drive. `Auto` picks the best hardware encoder for the platform
 /// (VideoToolbox on macOS, NVENC/AMF/QSV on Windows, VAAPI/NVENC on Linux).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -1708,6 +1724,10 @@ pub struct RecordSettings {
     pub nitro_share_expiry_hours: u32,
     /// Make the Nitro share copy 9:16 vertical (centre crop) for TikTok/Shorts.
     pub nitro_share_vertical: bool,
+    /// NitroWake opt-in and sensitivity.
+    pub nitro_wake_enabled: bool,
+    pub nitro_wake_setup_asked: bool,
+    pub nitro_wake_sensitivity: WakeSensitivity,
     /// With a plan: clips go up to cloud storage by themselves, and an edited
     /// one again as its new version.
     pub cloud_backup: bool,
@@ -1822,6 +1842,9 @@ impl Default for RecordSettings {
             nitro_share_token: String::new(),
             nitro_share_expiry_hours: 0,
             nitro_share_vertical: false,
+            nitro_wake_enabled: false,
+            nitro_wake_setup_asked: false,
+            nitro_wake_sensitivity: WakeSensitivity::Medium,
             cloud_backup: true,
             keep_local_days: None,
             library_sort: LibrarySort::Newest,

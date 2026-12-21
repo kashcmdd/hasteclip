@@ -55,6 +55,7 @@ struct Inner {
     buffering: std::cell::Cell<Option<bool>>,
     /// What the icon shows now.
     status: std::cell::Cell<Status>,
+    wake: std::cell::Cell<&'static str>,
     /// macOS: opens the window when the app's opened again while it's
     /// running (see `mac::Reopen`); kept here, as macOS doesn't keep it.
     #[cfg(target_os = "macos")]
@@ -115,7 +116,7 @@ impl Tray {
             // macOS: a template image, tinted by macOS to suit the menu bar
             // (white on a dark one, black on a light one), as its own icons.
             let built = TrayIconBuilder::new()
-                .with_tooltip(Status::Idle.tooltip())
+                .with_tooltip("NitroClip: not capturing\nWake: Off")
                 .with_icon(image)
                 .with_icon_as_template(cfg!(target_os = "macos"))
                 .with_menu(Box::new(menu))
@@ -153,6 +154,7 @@ impl Tray {
                     buffer,
                     buffering: Default::default(),
                     status: std::cell::Cell::new(Status::Idle),
+                    wake: std::cell::Cell::new("Off"),
                     #[cfg(target_os = "macos")]
                     _reopen,
                 },
@@ -176,7 +178,7 @@ impl Tray {
     }
 
     /// Keep the menu and the icon (and its tooltip) in step with capture.
-    pub fn update(&self, buffering: bool, status: Status) {
+    pub fn update(&self, buffering: bool, status: Status, wake: &'static str) {
         #[cfg(any(windows, target_os = "macos"))]
         {
             let i = &self.inner;
@@ -185,16 +187,21 @@ impl Tray {
                 i.save.set_enabled(buffering);
                 i.buffer.set_text(if buffering { "Stop clipping" } else { "Start clipping" });
             }
-            if i.status.replace(status) != status {
+            let old_status = i.status.replace(status);
+            let old_wake = i.wake.replace(wake);
+            if old_status != status {
                 #[cfg(windows)]
                 if let Some(icon) = tray_image(status) {
                     let _ = i._icon.set_icon(Some(icon));
                 }
                 #[cfg(target_os = "macos")]
                 mac_icon::show(&i._icon, status);
-                let _ = i._icon.set_tooltip(Some(status.tooltip()));
+            }
+            if old_status != status || old_wake != wake {
+                let _ = i._icon.set_tooltip(Some(format!("{}\nWake: {wake}", status.tooltip())));
             }
         }
+        let _ = (wake,);
         // Only when it changed: each update tells the desktop to redraw.
         #[cfg(target_os = "linux")]
         if self.shown.replace((buffering, status)) != (buffering, status) {

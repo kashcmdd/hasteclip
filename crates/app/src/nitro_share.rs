@@ -350,6 +350,12 @@ impl App {
             self.toast_error("Only clips stored on this computer can be shared");
             return;
         }
+        if let Some(link) = crate::nitro_links::find_for_clip(&clip) {
+            self.ctx().copy_text(link.url.clone());
+            self.toast_icon(icon::LINK, "Already shared — link copied");
+            self.nitro.dialog = Some(Dialog { clip, view: View::Shared { id: link.id, url: link.url, copied: Some(Instant::now()) } });
+            return;
+        }
         let found = self.clips.iter().find(|c| c.path == clip);
         let named = Named {
             title: found.map(crate::links::page_title).unwrap_or_else(|| clip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into())),
@@ -507,9 +513,11 @@ impl App {
                             if size > 0 { format!("Uploading {}…", human_size(size)) } else { "Uploading clip…".to_owned() }
                         }
                         Some((p, _, _)) if p == PHASE_THUMB => "Adding the preview picture…".to_owned(),
-                        Some((_, _, Some(pct))) => format!("Making a browser-playable copy… {pct}%"),
-                        _ => "Making a browser-playable copy of the clip…".to_owned(),
+                        Some((_, _, Some(pct))) => format!("Preparing {pct}%"),
+                        _ => "Preparing clip…".to_owned(),
                     };
+                    let cancelling = self.nitro.job.as_ref().is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
+                    let text = if cancelling { "Cancelling…".to_owned() } else { text };
                     ui.label(theme::text(text, 13.5, W::Medium).color(p.text));
                     ui.add_space(6.0);
                     ui_kit::dialog_text(ui, "The master clip stays on this PC. You can close this dialog: the upload continues, and the link is copied to your clipboard when it's ready.");
@@ -539,6 +547,10 @@ impl App {
                     }
                 }
                 View::Busy => {
+                    let cancelling = self.nitro.job.as_ref().is_some_and(|j| j.progress.cancel.load(Ordering::Relaxed));
+                    if Btn::new(Kind::DangerText, "Cancel").small().enabled(!cancelling).show(ui).clicked() {
+                        action = Some(Action::Cancel);
+                    }
                     if ui.add(ui_kit::button("Close", false)).clicked() {
                         action = Some(Action::Close);
                     }
@@ -563,6 +575,11 @@ impl App {
                 }
             }
             Some(Action::Revoke(id)) => self.revoke_nitro(id),
+            Some(Action::Cancel) => {
+                if let Some(job) = &self.nitro.job {
+                    job.progress.cancel.store(true, Ordering::Relaxed);
+                }
+            }
             Some(Action::Retry) => {
                 self.nitro.dialog = None;
                 self.share_to_nitro(clip);
@@ -648,6 +665,7 @@ enum Action {
     Copy(String),
     Revoke(String),
     Retry,
+    Cancel,
     Close,
 }
 

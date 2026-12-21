@@ -217,14 +217,14 @@ fn main() -> eframe::Result<()> {
     }
     // Windows: the bundled NitroWake tray app installs itself and starts on
     // the first launch, so the wake phrase works with no extra step.
-    #[cfg(windows)]
-    if !test_instance && tray::build_folder().is_none() {
-        nitrowake::ensure_installed();
-    }
     // Started with the computer: straight to the tray, unless it's set to
     // open its window then (Settings' Start in the tray), so the settings
     // are read before the window opens.
     let settings = RecordSettings::load();
+    #[cfg(windows)]
+    if !test_instance {
+        nitrowake::sync(settings.nitro_wake_enabled, settings.nitro_wake_sensitivity.min_confidence());
+    }
     let background = std::env::args().any(|a| a == autostart::BACKGROUND) && settings.start_in_tray && tray::available();
     logfile::header(background, &settings.output_dir);
     // Before anything talks to the desktop portal (screen capture, shortcuts),
@@ -587,6 +587,8 @@ struct App {
     stream_seen: Vec<capture::stream::DestinationStatus>,
     /// The "Go live?" dialog is open.
     pub(crate) go_live_open: bool,
+    /// The one-time Nitro wake phrase prompt is open.
+    wake_prompt: bool,
     /// How the capture keeps up (frames skipped and pictures missed in its
     /// last whole second, frame blending), for the status by the recorder,
     /// and when that was last looked up.
@@ -922,6 +924,7 @@ impl App {
         if background && !to_tray {
             shell::show_in_dock(true);
         }
+        let wake_prompt = cfg!(windows) && !settings.nitro_wake_setup_asked;
         let mut app = Self {
             page: Page::Clips,
             rec_state: RecState::default(),
@@ -1066,6 +1069,7 @@ impl App {
             settle_until: None,
             quitting: false,
             close_dialog: false,
+            wake_prompt,
             setup_open,
             edit_return: None,
             nav: nav::History::default(),
@@ -1744,6 +1748,7 @@ impl eframe::App for App {
             || self.nitro.links_open
             || self.confirm_reset
             || self.close_dialog
+            || self.wake_prompt
             || self.setup_open
             || self.show_keys.is_some()
             || ctx.memory(|m| m.top_modal_layer().is_some())
@@ -1802,6 +1807,7 @@ impl eframe::App for App {
         self.nitro_links_dialog(&ctx);
         self.plans_dialog(&ctx);
         self.close_dialog(&ctx);
+        self.wake_prompt_dialog(&ctx);
         self.keys_dialog(&ctx);
         self.go_live_dialog(&ctx);
         // Presets and scenes (the Sources page's, and the recorder's menu's).
@@ -1966,6 +1972,8 @@ impl eframe::App for App {
 
     fn on_exit(&mut self) {
         log::info!("quitting");
+        #[cfg(windows)]
+        crate::nitrowake::stop();
         self.cloud.index.save_used();
         // A downloaded update goes in once we're gone: the next launch is the new version.
         self.updater.install_on_exit(false);
@@ -2238,7 +2246,8 @@ impl App {
     fn pump_tray(&mut self, ctx: &egui::Context) {
         let Some(tray) = &self.tray else { return };
         let status = tray::Status::of(self.rec_state.clipping, self.rec_state.recording, self.rec_state.streaming);
-        tray.update(self.rec_state.clipping, status);
+        let wake = crate::nitrowake::status_word(self.settings.nitro_wake_enabled);
+        tray.update(self.rec_state.clipping, status, wake);
         for cmd in tray.take() {
             match cmd {
                 tray::Cmd::Open => self.show_window(ctx),
@@ -2357,6 +2366,32 @@ impl App {
         self.quitting = true;
         ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+    }
+
+    /// One-time Nitro wake phrase opt-in prompt.
+    fn wake_prompt_dialog(&mut self, ctx: &egui::Context) {
+        #[cfg(not(windows))]
+        { let _ = ctx; self.wake_prompt = false; }
+        #[cfg(windows)]
+        {
+            if !self.wake_prompt { return; }
+            let mut choice: Option<bool> = None;
+            ui_kit::dialog(ctx, "wake_prompt", 440.0, |ui| {
+                ui_kit::dialog_title(ui, "Nitro wake phrase");
+                ui_kit::dialog_text(ui, "Say “jarvis give me a blumbkin” to save a clip hands-free. NitroWake runs hidden on this PC and keeps the microphone listening while NitroClip is open; audio is processed offline and never leaves the computer.");
+                ui_kit::dialog_buttons(ui, |ui| {
+                    if ui.add(ui_kit::button("Turn on", true)).clicked() { choice = Some(true); }
+                    if ui.add(ui_kit::button("Not now", false).ghost()).clicked() { choice = Some(false); }
+                });
+            });
+            if let Some(on) = choice {
+                self.settings.nitro_wake_setup_asked = true;
+                self.settings.nitro_wake_enabled = on;
+                crate::nitrowake::sync(on, self.settings.nitro_wake_sensitivity.min_confidence());
+                self.wake_prompt = false;
+                if on { self.toast("Nitro wake phrase is on"); }
+            }
+        }
     }
 
     /// The first close, with a tray: keep running there, or quit?

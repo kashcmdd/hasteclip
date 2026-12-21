@@ -1065,48 +1065,57 @@ impl App {
             #[cfg(windows)]
             {
                 if f.shows(&["jarvis", "blumbkin", "nitro wake", "nitrowake", "wake phrase"]) {
-                    let mut on = !crate::nitrowake::wake_disabled();
+                    let on = self.settings.nitro_wake_enabled;
+                    let mut enabled = on;
+                    let status = crate::nitrowake::status_word(on);
                     let (r, _) = l.row(
                         Row::new("Nitro wake phrase")
-                            .tip("Nitro wake phrase", "NitroWake listens offline for “jarvis give me a blumbkin” and asks NitroClip to save a clip. It runs hidden with no second tray icon; turn this off to make it ignore the phrase.")
-                            .note(if on { "Say “jarvis give me a blumbkin” (runs hidden)" } else { "Off: the wake phrase is ignored" }),
-                        |ui| ui_kit::switch(ui, &mut on),
+                            .tip("Nitro wake phrase", "NitroWake listens offline for “jarvis give me a blumbkin” and asks NitroClip to save a clip. The microphone stays listening while NitroClip runs; audio is processed offline.")
+                            .note(format!("{status} — say “jarvis give me a blumbkin”")),
+                        |ui| ui_kit::switch(ui, &mut enabled),
                     );
                     if r.changed() {
-                        if let Err(e) = crate::nitrowake::set_wake_disabled(!on) {
-                            self.toast_error(format!("Couldn't change the wake phrase: {e}"));
-                        } else if on {
-                            crate::nitrowake::ensure_running();
-                        }
+                        self.settings.nitro_wake_enabled = enabled;
+                        self.settings.nitro_wake_setup_asked = true;
+                        crate::nitrowake::sync(enabled, self.settings.nitro_wake_sensitivity.min_confidence());
+                    }
+                    if self.settings.nitro_wake_enabled {
+                        let chosen = settings::WakeSensitivity::ALL.iter().position(|x| *x == self.settings.nitro_wake_sensitivity).unwrap_or(1);
+                        let opts: Vec<Seg> = settings::WakeSensitivity::ALL.iter().map(|x| Seg::from(x.label())).collect();
+                        l.row(Row::new("Wake sensitivity").tip("Wake sensitivity", "High hears quieter or less exact speech; Low needs a clearer phrase."), |ui| {
+                            if let Some(i) = ui_kit::segmented_opts(ui, "wake_sensitivity", &opts, chosen, None, true) {
+                                self.settings.nitro_wake_sensitivity = settings::WakeSensitivity::ALL[i];
+                                crate::nitrowake::sync(true, self.settings.nitro_wake_sensitivity.min_confidence());
+                                let _ = crate::nitrowake::restart();
+                            }
+                        });
                     }
                 }
             }
             #[cfg(windows)]
             if f.shows(&["wake status", "nitrowake", "jarvis", "blumbkin", "wake diagnostics", "last heard", "restart listener"]) {
+                let on = self.settings.nitro_wake_enabled;
                 let d = crate::nitrowake::diagnostics();
+                let word = crate::nitrowake::status_word(on);
                 l.well("wake_diag_well", true, |l| {
-                    l.row(Row::new("Wake listener").tip("Wake listener", "Status of the hidden NitroWake listener that watches for your wake phrase.").note(d.status.clone()).kid(), |ui| {
-                        if Btn::normal("Restart").small().tip("Restart the wake listener").show(ui).clicked() {
-                            match crate::nitrowake::restart() {
-                                Ok(()) => self.toast("Restarting wake listener"),
-                                Err(e) => self.toast_error(format!("Couldn't restart wake listener: {e}")),
+                    l.row(Row::new("Wake listener").tip("Wake listener", "Status of the hidden NitroWake listener.").note(word.to_string()).kid(), |ui| {
+                        if on {
+                            if Btn::normal("Restart").small().tip("Restart the wake listener").show(ui).clicked() {
+                                match crate::nitrowake::restart() {
+                                    Ok(()) => self.toast("Restarting wake listener"),
+                                    Err(e) => self.toast_error(format!("Couldn't restart wake listener: {e}")),
+                                }
+                            }
+                            if Btn::ghost("Open log").small().tip("Open the wake listener log folder").show(ui).clicked() {
+                                crate::nitrowake::open_log_dir();
                             }
                         }
-                        if Btn::ghost("Open log").small().tip("Open the wake listener log folder").show(ui).clicked() {
-                            crate::nitrowake::open_log_dir();
-                        }
                     });
-                    if let Some(mic) = &d.mic {
-                        l.row(Row::new("Microphone").note(mic.clone()).kid(), |_| {});
-                    }
-                    if let Some(heard) = &d.last_heard {
-                        l.row(Row::new("Last heard").note(heard.clone()).kid(), |_| {});
-                    }
-                    if let Some(result) = &d.last_result {
-                        l.row(Row::new("Last result").note(result.clone()).kid(), |_| {});
-                    }
-                    if let Some(sig) = &d.signal {
-                        l.row(Row::new("Mic signal").note(sig.clone()).kid(), |_| {});
+                    if on {
+                        if let Some(mic) = &d.mic { l.row(Row::new("Microphone").note(mic.clone()).kid(), |_| {}); }
+                        if let Some(heard) = &d.last_heard { l.row(Row::new("Last heard").note(heard.clone()).kid(), |_| {}); }
+                        if let Some(result) = &d.last_result { l.row(Row::new("Last result").note(result.clone()).kid(), |_| {}); }
+                        if let Some(sig) = &d.signal { l.row(Row::new("Mic signal").note(sig.clone()).kid(), |_| {}); }
                     }
                 });
                 wake_ctx.request_repaint_after(std::time::Duration::from_millis(500));

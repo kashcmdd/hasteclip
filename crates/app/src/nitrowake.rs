@@ -287,6 +287,44 @@ mod imp {
         }
     }
 
+
+    fn remove_run_key() {
+        let (key, name) = (HSTRING::from(RUN_KEY), HSTRING::from(RUN_NAME));
+        unsafe { let _ = RegDeleteKeyValueW(HKEY_CURRENT_USER, &key, &name); }
+    }
+
+    fn write_config(min_confidence: f64) -> Result<(), String> {
+        let Some(dir) = wake_dir() else { return Err("no local app data folder".into()) };
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let path = dir.join("config.json");
+        let tmp = dir.join("config.json.tmp");
+        let body = serde_json::json!({"Enabled": true, "Notifications": true, "MinConfidence": min_confidence}).to_string();
+        std::fs::write(&tmp, body).map_err(|e| e.to_string())?;
+        std::fs::rename(&tmp, &path).map_err(|e| e.to_string())
+    }
+
+    pub fn stop() { kill_running(); }
+
+    pub fn sync(enabled: bool, min_confidence: f64) {
+        if enabled {
+            let _ = set_wake_disabled(false);
+            let _ = write_config(min_confidence);
+            ensure_installed();
+        } else {
+            kill_running();
+            let _ = set_wake_disabled(true);
+            remove_run_key();
+        }
+    }
+
+    pub fn status_word(enabled: bool) -> &'static str {
+        if !enabled { return "Off"; }
+        let d = diagnostics();
+        if d.running && d.status.starts_with("Listening") { "Listening" }
+        else if d.running { "Starting" }
+        else { "Failed" }
+    }
+
     pub fn uninstall() {
         let (key, name) = (HSTRING::from(RUN_KEY), HSTRING::from(RUN_NAME));
         // SAFETY: plain strings; deleting a missing value is fine.
@@ -324,6 +362,9 @@ mod imp {
     pub fn diagnostics() -> WakeDiagnostics { WakeDiagnostics::default() }
     pub fn restart() -> Result<(), String> { Err("NitroWake is Windows only".into()) }
     pub fn open_log_dir() {}
+    pub fn stop() {}
+    pub fn sync(_enabled: bool, _min_confidence: f64) {}
+    pub fn status_word(enabled: bool) -> &'static str { if enabled { "Failed" } else { "Off" } }
 }
 
-pub use imp::{ensure_installed, ensure_running, set_wake_disabled, uninstall, wake_disabled, diagnostics, restart, open_log_dir};
+pub use imp::{ensure_installed, ensure_running, set_wake_disabled, uninstall, wake_disabled, diagnostics, restart, open_log_dir, sync, stop, status_word};

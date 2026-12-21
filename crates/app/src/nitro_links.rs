@@ -42,6 +42,14 @@ fn save(list: &[SavedLink]) {
     }
 }
 
+
+/// Newest non-expired saved link for this local clip, if it was shared before.
+pub fn find_for_clip(clip: &std::path::Path) -> Option<SavedLink> {
+    let now = now_unix();
+    let key = clip.to_string_lossy();
+    load().into_iter().find(|e| e.clip == key && !e.expires_at.is_some_and(|x| x <= now))
+}
+
 pub fn add(entry: SavedLink) {
     let mut list = load();
     if let Some(e) = list.iter_mut().find(|e| e.id == entry.id) { *e = entry; } else { list.insert(0, entry); }
