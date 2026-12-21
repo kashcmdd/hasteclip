@@ -483,7 +483,9 @@ impl App {
     fn panel(&mut self, ui: &mut egui::Ui, games: &[View], collections: &[View]) -> Option<crate::library::Action> {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0, p.base);
+        if !crate::background::paint_surface(ui.ctx(), ui.painter(), rect, 0.0, p.base) {
+            ui.painter().rect_filled(rect, 0, p.base);
+        }
         let mut action = None;
         // The card's rows line up with the page title (the page margin from
         // the rail), their own padding inside it.

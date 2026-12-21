@@ -11,9 +11,15 @@ use crate::theme;
 const MAX_SIDE: usize = 2560;
 
 #[derive(Clone)]
+struct Ready {
+    sharp: egui::TextureHandle,
+    blurred: egui::TextureHandle,
+}
+
+#[derive(Clone)]
 enum Loaded {
     Loading,
-    Ready(egui::TextureHandle),
+    Ready(Ready),
     Failed,
 }
 
@@ -27,6 +33,10 @@ fn cache_id() -> Id {
 
 fn shown_id() -> Id {
     Id::new("custom_background_shown")
+}
+
+fn map_id() -> Id {
+    Id::new("custom_background_map")
 }
 
 /// Whether a custom picture was painted this frame (so panels go see-through).
@@ -61,7 +71,7 @@ pub fn delete(name: &str) {
     }
 }
 
-fn decode(path: &Path, max_side: usize) -> Result<egui::ColorImage, image::ImageError> {
+fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, egui::ColorImage), image::ImageError> {
     use image::ImageDecoder as _;
     let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
     // Phone photos are often stored sideways.
@@ -73,13 +83,24 @@ fn decode(path: &Path, max_side: usize) -> Result<egui::ColorImage, image::Image
         picture = picture.thumbnail(max, max);
     }
     let rgba = picture.to_rgba8();
-    Ok(egui::ColorImage::from_rgba_unmultiplied([rgba.width() as usize, rgba.height() as usize], rgba.as_raw()))
+    let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    let sharp = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
+    // A small, heavily blurred copy for frosted-glass panels. Keeping it
+    // coarse also keeps the paint cheap and makes the blur silky when scaled
+    // across the window.
+    let scale = (420.0 / w.max(h) as f32).min(1.0);
+    let bw = ((w as f32 * scale).round() as u32).max(2);
+    let bh = ((h as f32 * scale).round() as u32).max(2);
+    let small = image::imageops::resize(&rgba, bw, bh, image::imageops::FilterType::Triangle);
+    let blurred = image::imageops::blur(&small, 7.0);
+    let blurred = egui::ColorImage::from_rgba_unmultiplied([bw as usize, bh as usize], blurred.as_raw());
+    Ok((sharp, blurred))
 }
 
-/// The texture for `name`, decoded off the UI thread the first time.
-fn texture(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
+/// The textures for `name`, decoded off the UI thread the first time.
+fn texture(ctx: &egui::Context, name: &str) -> Option<Ready> {
     match ctx.data(|d| d.get_temp::<(String, Loaded)>(cache_id())) {
-        Some((n, Loaded::Ready(t))) if n == name => return Some(t),
+        Some((n, Loaded::Ready(r))) if n == name => return Some(r),
         Some((n, _)) if n == name => return None,
         _ => {}
     }
@@ -89,7 +110,10 @@ fn texture(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
     std::thread::spawn(move || {
         let result = folder().ok_or_else(|| "no settings folder".to_owned()).and_then(|d| decode(&d.join(&name), max_side).map_err(|e| e.to_string()));
         let loaded = match result {
-            Ok(picture) => Loaded::Ready(ctx.load_texture("custom_background", picture, egui::TextureOptions::LINEAR)),
+            Ok((sharp, blurred)) => Loaded::Ready(Ready {
+                sharp: ctx.load_texture("custom_background", sharp, egui::TextureOptions::LINEAR),
+                blurred: ctx.load_texture("custom_background_blur", blurred, egui::TextureOptions::LINEAR),
+            }),
             Err(e) => {
                 log::warn!("background: couldn't load the picture: {e}");
                 Loaded::Failed
@@ -109,19 +133,92 @@ fn texture(ctx: &egui::Context, name: &str) -> Option<egui::TextureHandle> {
 /// Cover `rect` with the picture, dimmed towards the theme's base colour by
 /// `dim` percent. Returns whether it painted.
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, name: &str, dim: u8, base: Color32) -> bool {
-    let tex = if name.is_empty() {
+    let ready = if name.is_empty() {
         ctx.data_mut(|d| d.remove::<(String, Loaded)>(cache_id()));
+        ctx.data_mut(|d| d.remove::<(egui::Rect, egui::Rect)>(map_id()));
         None
     } else {
         texture(ctx, name)
     };
-    ctx.data_mut(|d| d.insert_temp(shown_id(), tex.is_some()));
-    let Some(tex) = tex else { return false };
-    let size = tex.size_vec2();
+    ctx.data_mut(|d| d.insert_temp(shown_id(), ready.is_some()));
+    let Some(ready) = ready else { return false };
+    let size = ready.sharp.size_vec2();
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let visible = rect.size() / (size * scale);
     let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
-    painter.image(tex.id(), rect, uv, Color32::WHITE);
+    painter.image(ready.sharp.id(), rect, uv, Color32::WHITE);
     painter.rect_filled(rect, 0, theme::fade(base, f32::from(dim.min(95)) / 100.0));
+    ctx.data_mut(|d| d.insert_temp(map_id(), (rect, uv)));
     true
+}
+
+/// Paint `rect` as frosted glass: the same place of the custom background,
+/// blurred, clipped to the rounded rectangle, then tinted. Aligning the blur
+/// to the backdrop makes the panes read as real glass over the picture rather
+/// than flat coloured blocks. False when no custom background is shown, so the
+/// caller paints its ordinary fill instead.
+pub fn paint_surface(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, radius: f32, tint: Color32) -> bool {
+    if !shown(ctx) || rect.width() <= 0.0 || rect.height() <= 0.0 {
+        return false;
+    }
+    let Some((screen, full_uv)) = ctx.data(|d| d.get_temp::<(egui::Rect, egui::Rect)>(map_id())) else {
+        return false;
+    };
+    let Some(tex) = ctx.data(|d| match d.get_temp::<(String, Loaded)>(cache_id()) {
+        Some((_, Loaded::Ready(r))) => Some(r.blurred.clone()),
+        _ => None,
+    }) else {
+        return false;
+    };
+    if screen.width() <= 0.0 || screen.height() <= 0.0 {
+        return false;
+    }
+    let u = |x: f32| full_uv.left() + (x - screen.left()) / screen.width() * full_uv.width();
+    let v = |y: f32| full_uv.top() + (y - screen.top()) / screen.height() * full_uv.height();
+    let uv = egui::Rect::from_min_max(
+        egui::pos2(u(rect.left()), v(rect.top())),
+        egui::pos2(u(rect.right()), v(rect.bottom())),
+    );
+    if radius > 0.5 {
+        painter.add(egui::Shape::mesh(rounded_mesh(tex.id(), rect, radius, uv)));
+    } else {
+        painter.image(tex.id(), rect, uv, Color32::WHITE);
+    }
+    painter.rect_filled(rect, radius, tint);
+    // Soft top light and a hairline rim: the lip of a glass pane.
+    painter.rect_stroke(rect, radius, egui::Stroke::new(1.0, Color32::from_white_alpha(26)), egui::StrokeKind::Inside);
+    true
+}
+
+fn rounded_mesh(texture: egui::TextureId, rect: egui::Rect, radius: f32, uv: egui::Rect) -> egui::Mesh {
+    let radius = radius.min(rect.width() / 2.0).min(rect.height() / 2.0);
+    let mut outline = Vec::new();
+    let corners = [
+        (egui::pos2(rect.left() + radius, rect.top() + radius), 180.0f32),
+        (egui::pos2(rect.right() - radius, rect.top() + radius), 270.0),
+        (egui::pos2(rect.right() - radius, rect.bottom() - radius), 0.0),
+        (egui::pos2(rect.left() + radius, rect.bottom() - radius), 90.0),
+    ];
+    const STEPS: usize = 6;
+    for (c, start) in corners {
+        for k in 0..=STEPS {
+            let a = (start + 90.0 * k as f32 / STEPS as f32).to_radians();
+            outline.push(c + egui::vec2(a.cos(), a.sin()) * radius);
+        }
+    }
+    let map_uv = |p: egui::Pos2| egui::pos2(
+        uv.left() + (p.x - rect.left()) / rect.width().max(1.0) * uv.width(),
+        uv.top() + (p.y - rect.top()) / rect.height().max(1.0) * uv.height(),
+    );
+    let mut mesh = egui::Mesh::with_texture(texture);
+    let centre = outline.iter().fold(egui::Pos2::ZERO, |a, p| a + p.to_vec2()) / outline.len() as f32;
+    mesh.vertices.push(egui::epaint::Vertex { pos: centre, uv: map_uv(centre), color: Color32::WHITE });
+    for p in &outline {
+        mesh.vertices.push(egui::epaint::Vertex { pos: *p, uv: map_uv(*p), color: Color32::WHITE });
+    }
+    let n = outline.len() as u32;
+    for i in 0..n {
+        mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
+    }
+    mesh
 }

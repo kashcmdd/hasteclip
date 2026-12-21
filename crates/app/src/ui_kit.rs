@@ -113,31 +113,11 @@ pub fn apply(ctx: &egui::Context) {
 /// Apply a Settings → Appearance choice: the active palette and egui's
 /// dark/light base look. `System` keeps following the system's dark/light mode
 /// with the Nitro palettes; the others pick their named palette.
-pub fn apply_theme(ctx: &egui::Context, choice: crate::settings::Theme) {
-    use crate::settings::Theme;
-    match choice {
-        Theme::System => {
-            theme::set_active(ctx, theme::PalId::System);
-            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
-            ctx.style_mut_of(egui::Theme::Light, |style| style_for(style, &theme::LIGHT));
-            ctx.set_theme(egui::ThemePreference::System);
-        }
-        Theme::Light => {
-            theme::set_active(ctx, theme::PalId::Light);
-            ctx.style_mut_of(egui::Theme::Light, |style| style_for(style, &theme::LIGHT));
-            ctx.set_theme(egui::ThemePreference::Light);
-        }
-        Theme::Dark => {
-            theme::set_active(ctx, theme::PalId::Dark);
-            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
-            ctx.set_theme(egui::ThemePreference::Dark);
-        }
-        Theme::LeSserafim => {
-            theme::set_active(ctx, theme::PalId::Dark);
-            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
-            ctx.set_theme(egui::ThemePreference::Dark);
-        }
-    }
+pub fn apply_theme(ctx: &egui::Context, _choice: crate::settings::Theme) {
+    // Light and system looks are removed for now: only Nitro dark is used.
+    theme::set_active(ctx, theme::PalId::Dark);
+    ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
+    ctx.set_theme(egui::ThemePreference::Dark);
     ctx.request_repaint();
 }
 

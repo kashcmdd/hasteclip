@@ -87,6 +87,9 @@ pub struct Tile {
 /// beyond it. Call where the card is drawn, after the grid.
 pub fn paint(ui: &mut egui::Ui, card: Rect, app: &mut App, view: (f32, f32)) {
     let p = theme::pal(ui);
+    if crate::background::paint_surface(ui.ctx(), ui.painter(), card, 8.0, p.raise) {
+        return;
+    }
     let painter = ui.painter_at(card);
     painter.rect_filled(card, 8, p.raise);
     let origin = app.glass_origin;

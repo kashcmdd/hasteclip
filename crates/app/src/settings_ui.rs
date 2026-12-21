@@ -191,7 +191,9 @@ impl App {
     fn settings_panel(&mut self, ui: &mut egui::Ui, f: &Filter) {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0, p.base);
+        if !crate::background::paint_surface(ui.ctx(), ui.painter(), rect, 0.0, p.base) {
+            ui.painter().rect_filled(rect, 0, p.base);
+        }
         // As the library's: the card's rows line up with the page title,
         // the same gap below the card as beside it.
         let side = ui_kit::PAGE_MARGIN as f32 - 10.0;
@@ -204,7 +206,9 @@ impl App {
         hui.add_space(6.0);
         hui.allocate_ui(vec2(ui_kit::SEARCH_W.min(hui.available_width()), ui_kit::CONTROL_H), |ui| crate::library_view::search_field(ui, "settings_search", &mut self.settings_query, "Search"));
         let card = Rect::from_min_max(Pos2::new(inner.left(), head.bottom()), inner.max);
-        ui.painter().rect_filled(card, ui_kit::CARD_RADIUS, p.raise);
+        if !crate::background::paint_surface(ui.ctx(), ui.painter(), card, ui_kit::CARD_RADIUS as f32, p.raise) {
+            ui.painter().rect_filled(card, ui_kit::CARD_RADIUS, p.raise);
+        }
         let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(6.0)).layout(egui::Layout::top_down(egui::Align::Min)));
         cui.spacing_mut().item_spacing.y = 2.0;
         let searching = !f.q.is_empty();
@@ -1139,20 +1143,6 @@ impl App {
 
     fn app_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
         ui_kit::list(ui, "app", |l| {
-            if f.shows(&["appearance", "theme", "dark", "light", "system"]) {
-                l.row(Row::new("Appearance").tip("Appearance", "System follows Windows' dark or light look with the Nitro palettes. Dark is Nitro Night Chart (ink navy, meridian, amber) with liquid-glass panels when a custom background is set. Light is the warm chalk paper."), |ui| {
-                    let chosen = settings::Theme::ALL.iter().position(|t| *t == self.settings.theme).unwrap_or(0);
-                    let opts = [
-                        Seg { icon: Some(icon::LAPTOP), label: "System", tip: None },
-                        Seg { icon: Some(icon::SUN), label: "Light", tip: None },
-                        Seg { icon: Some(icon::MOON), label: "Dark", tip: None },
-                    ];
-                    if let Some(i) = ui_kit::segmented_opts(ui, "theme", &opts, chosen, None, true) {
-                        self.settings.theme = settings::Theme::ALL[i];
-                        ui_kit::apply_theme(ui.ctx(), self.settings.theme);
-                    }
-                });
-            }
             if f.shows(&["appearance", "background", "wallpaper", "image", "picture", "dim"]) {
                 let set = !self.settings.background_image.is_empty();
                 let note = if set && crate::background::failed(l.ui.ctx()) {

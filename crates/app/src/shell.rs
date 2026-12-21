@@ -365,9 +365,7 @@ impl App {
     pub(crate) fn rail(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
-        if crate::background::shown(ui.ctx()) {
-            ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 52));
-        } else {
+        if !crate::background::paint_surface(ui.ctx(), ui.painter(), rect, 0.0, p.ground) {
             ui.painter().rect_filled(rect, 0, p.ground);
         }
         // With the window's own title bar above (not macOS), the first
@@ -1087,8 +1085,9 @@ pub fn window_titlebar(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let p = theme::pal(ui);
     let rect = ui.max_rect();
-    let fill = if crate::background::shown(&ctx) { Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 42) } else { p.ground };
-    ui.painter().rect_filled(rect, 0, fill);
+    if !crate::background::paint_surface(&ctx, ui.painter(), rect, 0.0, p.ground) {
+        ui.painter().rect_filled(rect, 0, p.ground);
+    }
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
 
     // Brand: Nitro mark + NitroClip wordmark.

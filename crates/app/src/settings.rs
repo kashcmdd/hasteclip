@@ -255,7 +255,7 @@ pub enum Theme {
 }
 
 impl Theme {
-    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+    pub const ALL: [Theme; 1] = [Theme::Dark];
     pub fn preference(self) -> egui::ThemePreference {
         match self {
             Theme::System => egui::ThemePreference::System,
@@ -2222,7 +2222,8 @@ impl RecordSettings {
     /// Settings from a saved file (defaults without one), brought up to date.
     fn from_saved(bytes: Option<&[u8]>) -> Self {
         let mut s: Self = bytes.and_then(Self::from_json).unwrap_or_default();
-        if s.theme == Theme::LeSserafim {
+        // Light and system themes are removed for now: everything is Nitro dark.
+        if s.theme != Theme::Dark {
             s.theme = Theme::Dark;
         }
         s.upgrade_capture();

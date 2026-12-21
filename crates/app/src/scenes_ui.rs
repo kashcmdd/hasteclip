@@ -60,7 +60,9 @@ impl App {
     pub(crate) fn sources_panel(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0, p.base);
+        if !crate::background::paint_surface(ui.ctx(), ui.painter(), rect, 0.0, p.base) {
+            ui.painter().rect_filled(rect, 0, p.base);
+        }
         // As Settings' panel: its rows line up with the page title, the same
         // gap below the card as beside it.
         let side = ui_kit::PAGE_MARGIN as f32 - 10.0;
@@ -74,7 +76,9 @@ impl App {
         let mut pui = ui.new_child(egui::UiBuilder::new().max_rect(picker).layout(egui::Layout::left_to_right(egui::Align::Center)));
         self.preset_picker(&mut pui, picker.width());
         let card = Rect::from_min_max(Pos2::new(inner.left(), picker.bottom() + 10.0), inner.max);
-        ui.painter().rect_filled(card, ui_kit::CARD_RADIUS, p.raise);
+        if !crate::background::paint_surface(ui.ctx(), ui.painter(), card, ui_kit::CARD_RADIUS as f32, p.raise) {
+            ui.painter().rect_filled(card, ui_kit::CARD_RADIUS, p.raise);
+        }
         let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(card.shrink(6.0)).layout(egui::Layout::top_down(egui::Align::Min)));
         ui_kit::scroll(&mut cui, "sources_panel_card", |ui| {
             ui.spacing_mut().item_spacing.y = 2.0;
