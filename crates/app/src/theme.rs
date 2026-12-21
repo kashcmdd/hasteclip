@@ -153,9 +153,199 @@ pub const LIGHT: Pal = Pal {
     scrim: rgba(0x121820, 0.24),
 };
 
+/// LE SSERAFIM: a Y2K "CRAZY" dark look — midnight plum, hot pink, electric
+/// cyan and lavender chrome. Selectable in Settings → App → Appearance.
+pub const LE_SSERAFIM: Pal = Pal {
+    dark: true,
+    ground: rgb(0x0D0710),
+    base: rgb(0x140A16),
+    raise: rgb(0x1C0F20),
+    raise2: rgb(0x26132B),
+    control: rgb(0x321838),
+    control_h: rgb(0x41204A),
+    sel: rgba(0xFF4FB8, 0.14),
+    seg_on: rgb(0x4A2454),
+    line: rgba(0xF5C8FF, 0.08),
+    line2: rgba(0xF5C8FF, 0.16),
+    text: rgb(0xFDF4FF),
+    text2: rgb(0xD4B8DD),
+    text3: rgb(0x9A7CA4),
+    primary: rgb(0xFF4FB8),
+    primary_fg: rgb(0x1A0612),
+    live: rgb(0x5CE1E6),
+    rec: rgb(0xFF5C7A),
+    stream: rgb(0xC084FC),
+    warn: rgb(0xFFC857),
+    danger: rgb(0xFF6B8B),
+    well: rgba(0x000000, 0.28),
+    stage: rgb(0x08030A),
+    pop: rgb(0x1F1024),
+    dim: rgba(0x08030A, 0.66),
+    meter_bg: rgba(0xFFFFFF, 0.07),
+    meter_g: rgb(0x5CE1E6),
+    meter_y: rgb(0xFFC857),
+    meter_r: rgb(0xFF5C7A),
+    wave_hi: rgb(0xC9A7FF),
+    sb_sel: rgba(0x000000, 0.18),
+    sb_hover: rgba(0xFF4FB8, 0.08),
+    scrim: rgba(0x0A030C, 0.60),
+};
+
+/// Which palette the app is drawing with (stored in egui's temp data).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PalId {
+    /// Follows egui's dark/light look (the System setting).
+    System,
+    Dark,
+    Light,
+    LeSserafim,
+}
+
+impl PalId {
+    pub fn pal(self, dark_fallback: bool) -> &'static Pal {
+        match self {
+            PalId::System => if dark_fallback { &DARK } else { &LIGHT },
+            PalId::Dark => &DARK,
+            PalId::Light => &LIGHT,
+            PalId::LeSserafim => &LE_SSERAFIM,
+        }
+    }
+}
+
+fn active_id() -> Id {
+    Id::new("nitroclip_active_palette")
+}
+
+pub fn set_active(ctx: &egui::Context, id: PalId) {
+    ctx.data_mut(|d| d.insert_temp(active_id(), id));
+}
+
+pub fn active(ctx: &egui::Context) -> PalId {
+    ctx.data(|d| d.get_temp::<PalId>(active_id())).unwrap_or(PalId::System)
+}
+
+/// Paint the LE SSERAFIM theme's original Y2K backdrop across `rect`: a
+/// midnight-plum gradient with hot-pink and electric-cyan light leaks, a
+/// faint chrome ring, diagonal sheen and a handful of four-point sparkles.
+/// Generated once at 480x300 and cached as a texture; other themes draw
+/// nothing. Returns whether it painted.
+pub fn paint_backdrop(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect) -> bool {
+    if active(ctx) != PalId::LeSserafim {
+        return false;
+    }
+    let id = Id::new("le_sserafim_backdrop_tex");
+    let cached = ctx.data(|d| d.get_temp::<egui::TextureHandle>(id));
+    let tex = match cached {
+        Some(t) => t,
+        None => {
+            let tex = ctx.load_texture("le_sserafim_backdrop", backdrop_image(), egui::TextureOptions::LINEAR);
+            ctx.data_mut(|d| d.insert_temp(id, tex.clone()));
+            tex
+        }
+    };
+    painter.image(tex.id(), rect, egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(1.0, 1.0)), Color32::WHITE);
+    true
+}
+
+/// The LE SSERAFIM backdrop pixels: original abstract Y2K art, no logos or
+/// photos. Opaque RGBA8.
+fn backdrop_image() -> egui::ColorImage {
+    const W: usize = 480;
+    const H: usize = 300;
+    let mut px = vec![0u8; W * H * 4];
+    // Deterministic sparkle positions (x, y, size, tint): pink, cyan or white.
+    let stars: [(f32, f32, f32, [f32; 3]); 18] = [
+        (0.08, 0.16, 0.022, [1.0, 0.55, 0.85]),
+        (0.19, 0.08, 0.014, [1.0, 1.0, 1.0]),
+        (0.29, 0.24, 0.011, [0.55, 0.95, 1.0]),
+        (0.41, 0.09, 0.012, [0.85, 0.72, 1.0]),
+        (0.55, 0.19, 0.015, [1.0, 1.0, 1.0]),
+        (0.67, 0.07, 0.019, [1.0, 0.55, 0.85]),
+        (0.78, 0.22, 0.012, [0.55, 0.95, 1.0]),
+        (0.91, 0.11, 0.017, [1.0, 1.0, 1.0]),
+        (0.95, 0.30, 0.010, [1.0, 0.6, 0.88]),
+        (0.05, 0.52, 0.013, [0.6, 0.95, 1.0]),
+        (0.14, 0.74, 0.020, [1.0, 0.55, 0.85]),
+        (0.27, 0.90, 0.012, [1.0, 1.0, 1.0]),
+        (0.42, 0.82, 0.010, [0.85, 0.72, 1.0]),
+        (0.58, 0.93, 0.016, [0.55, 0.95, 1.0]),
+        (0.71, 0.78, 0.012, [1.0, 0.55, 0.85]),
+        (0.84, 0.88, 0.018, [1.0, 1.0, 1.0]),
+        (0.93, 0.66, 0.011, [1.0, 0.7, 0.9]),
+        (0.36, 0.56, 0.009, [1.0, 1.0, 1.0]),
+    ];
+    let gauss = |x: f32, c: f32, s: f32| -> f32 { let t = (x - c) / s; (-t * t * 0.5).exp() };
+    for y in 0..H {
+        let v = y as f32 / (H - 1) as f32;
+        for x in 0..W {
+            let u = x as f32 / (W - 1) as f32;
+            // Ink-plum diagonal base, darker toward the bottom-right.
+            let mix = (0.62 * u + 0.38 * v).clamp(0.0, 1.0);
+            let mut r = 24.0 + (10.0 - 24.0) * mix;
+            let mut g = 10.0 + (4.0 - 10.0) * mix;
+            let mut b = 31.0 + (15.0 - 31.0) * mix;
+            // Hot-pink glow upper right, electric-cyan glow lower left.
+            let dp = ((u - 0.83) / 0.55).powi(2) + ((v - 0.12) / 0.62).powi(2);
+            let p = (-dp * 2.6).exp() * 0.72;
+            r += 255.0 * p * 0.85;
+            g += 79.0 * p * 0.85;
+            b += 184.0 * p * 0.85;
+            let dc = ((u - 0.08) / 0.52).powi(2) + ((v - 0.94) / 0.58).powi(2);
+            let c = (-dc * 2.8).exp() * 0.52;
+            r += 92.0 * c * 0.72;
+            g += 225.0 * c * 0.72;
+            b += 230.0 * c * 0.72;
+            // Lavender sheen through the middle.
+            let dl = ((u - 0.48) / 0.7).powi(2) + ((v - 0.42) / 0.45).powi(2);
+            let l = (-dl * 3.2).exp() * 0.16;
+            r += 192.0 * l;
+            g += 132.0 * l;
+            b += 252.0 * l;
+            // Diagonal chrome band, low contrast.
+            let band = gauss(u * 0.82 + v * 0.57, 0.80, 0.045) * 0.10;
+            r += 255.0 * band;
+            g += 160.0 * band;
+            b += 225.0 * band;
+            // Faint concentric chrome ring at upper right.
+            let dx = (u - 0.86) * 1.6;
+            let dy = v - 0.20;
+            let rad = (dx * dx + dy * dy).sqrt();
+            let ring = gauss(rad, 0.235, 0.0055) + 0.55 * gauss(rad, 0.29, 0.004);
+            r += 235.0 * ring * 0.30;
+            g += 190.0 * ring * 0.30;
+            b += 255.0 * ring * 0.30;
+            // Sparkles: thin cross flares plus soft core.
+            for &(sx, sy, size, tint) in &stars {
+                let dx = (u - sx) * 1.6;
+                let dy = v - sy;
+                let ax = dx.abs();
+                let ay = dy.abs();
+                let core_r = size * 0.35;
+                let flare = (1.0 - (ax / size).min(1.0)) * (-(ay / (size * 0.16)).powi(2)).exp()
+                    + (1.0 - (ay / size).min(1.0)) * (-(ax / (size * 0.16)).powi(2)).exp()
+                    + (-((dx * dx + dy * dy) / (core_r * core_r)).min(8.0)).exp();
+                let a = (flare * 0.55).clamp(0.0, 1.0);
+                r += tint[0] * 255.0 * a;
+                g += tint[1] * 255.0 * a;
+                b += tint[2] * 255.0 * a;
+            }
+            // Soft vignette so edges stay calm behind the rail and title bar.
+            let vig_x = (u - 0.5).abs() * 2.0;
+            let vig_y = (v - 0.5).abs() * 2.0;
+            let vig = 1.0 - 0.16 * vig_x.powi(2) - 0.10 * vig_y.powi(2);
+            let i = (y * W + x) * 4;
+            px[i] = (r * vig).clamp(0.0, 255.0) as u8;
+            px[i + 1] = (g * vig).clamp(0.0, 255.0) as u8;
+            px[i + 2] = (b * vig).clamp(0.0, 255.0) as u8;
+            px[i + 3] = 255;
+        }
+    }
+    egui::ColorImage::from_rgba_unmultiplied([W, H], &px)
+}
+
 /// The colours of the look this `Ui` is drawn in.
 pub fn pal(ui: &egui::Ui) -> &'static Pal {
-    of(ui.visuals())
+    active(ui.ctx()).pal(ui.visuals().dark_mode)
 }
 
 pub fn of(v: &egui::Visuals) -> &'static Pal {
@@ -163,7 +353,7 @@ pub fn of(v: &egui::Visuals) -> &'static Pal {
 }
 
 pub fn ctx_pal(ctx: &egui::Context) -> &'static Pal {
-    if ctx.global_style().visuals.dark_mode { &DARK } else { &LIGHT }
+    active(ctx).pal(ctx.global_style().visuals.dark_mode)
 }
 
 // --- Type ---

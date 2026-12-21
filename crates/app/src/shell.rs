@@ -363,7 +363,11 @@ impl App {
     pub(crate) fn rail(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
-        ui.painter().rect_filled(rect, 0, p.ground);
+        if theme::active(ui.ctx()) == theme::PalId::LeSserafim {
+            ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 176));
+        } else {
+            ui.painter().rect_filled(rect, 0, p.ground);
+        }
         // With the window's own title bar above (not macOS), the first
         // place's pill is centred on the page heading's row, level with its
         // title and buttons.
