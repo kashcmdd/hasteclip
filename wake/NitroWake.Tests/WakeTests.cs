@@ -37,6 +37,10 @@ public class PhraseMatcherTests
     [InlineData("nitro clip thirty seconds", 30)]
     [InlineData("nitro clip for 45 seconds", 45)]
     [InlineData("nitro clip 2 minutes", 120)]
+    [InlineData("nitro clip 7 seconds", 7)]
+    [InlineData("nitro clip 99 seconds", 99)]
+    [InlineData("nitro clip ninety nine seconds", 99)]
+    [InlineData("nitro clip twenty five seconds", 25)]
     public void ParsesTimedSaves(string text, int secs)
     {
         var cmd = PhraseMatcher.TryCommand(text);

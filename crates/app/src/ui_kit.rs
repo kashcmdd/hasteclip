@@ -133,8 +133,8 @@ pub fn apply_theme(ctx: &egui::Context, choice: crate::settings::Theme) {
             ctx.set_theme(egui::ThemePreference::Dark);
         }
         Theme::LeSserafim => {
-            theme::set_active(ctx, theme::PalId::LeSserafim);
-            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::LE_SSERAFIM));
+            theme::set_active(ctx, theme::PalId::Dark);
+            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
             ctx.set_theme(egui::ThemePreference::Dark);
         }
     }

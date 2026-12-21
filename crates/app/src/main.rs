@@ -1654,7 +1654,7 @@ impl eframe::App for App {
         let screen = ui.max_rect();
         let painter = ui.painter().with_clip_rect(screen);
         let custom = background::paint(&ctx, &painter, screen, &self.settings.background_image, self.settings.background_dim, theme::pal(ui).base);
-        let backdrop = custom || theme::paint_backdrop(&ctx, &painter, screen);
+        let backdrop = custom;
         // Windows: built-in title bar (colored buttons on the right) so the
         // background/theme runs behind it too. Hidden in fullscreen viewer.
         #[cfg(target_os = "windows")]

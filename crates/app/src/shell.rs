@@ -365,7 +365,7 @@ impl App {
     pub(crate) fn rail(&mut self, ui: &mut egui::Ui) {
         let p = theme::pal(ui);
         let rect = ui.max_rect();
-        if crate::background::shown(ui.ctx()) || theme::active(ui.ctx()) == theme::PalId::LeSserafim {
+        if crate::background::shown(ui.ctx()) {
             ui.painter().rect_filled(rect, 0, Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 52));
         } else {
             ui.painter().rect_filled(rect, 0, p.ground);
@@ -1087,8 +1087,7 @@ pub fn window_titlebar(ui: &mut egui::Ui) {
     let ctx = ui.ctx().clone();
     let p = theme::pal(ui);
     let rect = ui.max_rect();
-    let le = theme::active(&ctx) == theme::PalId::LeSserafim;
-    let fill = if le || crate::background::shown(&ctx) { Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 42) } else { p.ground };
+    let fill = if crate::background::shown(&ctx) { Color32::from_rgba_unmultiplied(p.ground.r(), p.ground.g(), p.ground.b(), 42) } else { p.ground };
     ui.painter().rect_filled(rect, 0, fill);
     ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
 
@@ -1096,7 +1095,7 @@ pub fn window_titlebar(ui: &mut egui::Ui) {
     let cy = rect.center().y;
     let star_font = FontId::new(14.0, theme::fill_family());
     let star = ui.painter().text(Pos2::new(rect.left() + 14.0, cy), Align2::LEFT_CENTER, egui_phosphor::fill::STAR, star_font, p.primary);
-    let label_color = if le { Color32::from_rgb(0xFF, 0xE6, 0xF8) } else { p.text };
+    let label_color = p.text;
     ui.painter().text(Pos2::new(star.right() + 6.0, cy), Align2::LEFT_CENTER, "NitroClip", theme::font(13.0, W::Semibold), label_color);
 
     // Colored circular window buttons, right to left: close, maximise, minimise.

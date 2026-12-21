@@ -138,7 +138,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
-        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "le sserafim", "sserafim", "kpop", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
+        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
         "Account" => f.shows(crate::account_ui::ACCOUNT_WORDS),
         "Cloud storage" => f.shows(crate::cloud_ui::CLOUD_WORDS),
@@ -1139,14 +1139,13 @@ impl App {
 
     fn app_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
         ui_kit::list(ui, "app", |l| {
-            if f.shows(&["appearance", "theme", "dark", "light", "system", "le sserafim", "sserafim", "kpop"]) {
-                l.row(Row::new("Appearance").tip("Appearance", "System follows Windows' dark or light look with the Nitro palettes. Dark is Nitro Night Chart (ink navy, meridian, amber). Light is the warm chalk paper. LE SSERAFIM is a midnight plum look with hot pink, electric cyan and lavender chrome."), |ui| {
+            if f.shows(&["appearance", "theme", "dark", "light", "system"]) {
+                l.row(Row::new("Appearance").tip("Appearance", "System follows Windows' dark or light look with the Nitro palettes. Dark is Nitro Night Chart (ink navy, meridian, amber) with liquid-glass panels when a custom background is set. Light is the warm chalk paper."), |ui| {
                     let chosen = settings::Theme::ALL.iter().position(|t| *t == self.settings.theme).unwrap_or(0);
                     let opts = [
                         Seg { icon: Some(icon::LAPTOP), label: "System", tip: None },
                         Seg { icon: Some(icon::SUN), label: "Light", tip: None },
                         Seg { icon: Some(icon::MOON), label: "Dark", tip: None },
-                        Seg { icon: Some(icon::STAR), label: "LE SSERAFIM", tip: None },
                     ];
                     if let Some(i) = ui_kit::segmented_opts(ui, "theme", &opts, chosen, None, true) {
                         self.settings.theme = settings::Theme::ALL[i];

@@ -121,25 +121,49 @@ public static class PhraseMatcher
     private static int? ParseSeconds(string[] t)
     {
         int? value = null;
-        int Num(string w) => w switch
-        {
-            "five" => 5, "ten" => 10, "fifteen" => 15, "twenty" => 20, "thirty" => 30,
-            "forty" => 40, "fortyfive" => 45, "sixty" => 60,
-            "one" => 1, "two" => 2, "three" => 3, "four" => 4,
-            _ => int.TryParse(w, out var n) ? n : -1,
-        };
         for (var i = 0; i < t.Length; i++)
         {
-            var n = Num(t[i]);
+            int n = Digit(t[i]);
+            var used = 1;
+            if (n < 0)
+            {
+                n = Words(t, i, out used);
+            }
+            // "a minute" / "one minute"
+            if ((t[i] == "a" || t[i] == "one") && i + 1 < t.Length && t[i + 1].StartsWith("minute")) { n = 1; used = 1; }
             if (n <= 0) continue;
-            var next = i + 1 < t.Length ? t[i + 1] : "";
-            if (next.StartsWith("minute")) value = n * 60;
-            else if (next.StartsWith("second") || i > 0 && t[i - 1].StartsWith("last")) value = n;
-            else if (i + 1 < t.Length && t[i + 1] == "second" || (i + 2 < t.Length && t[i + 1] == "seconds")) value = n;
+            var after = i + used < t.Length ? t[i + used] : "";
+            if (after.StartsWith("minute")) value = n * 60;
             else value = n;
-            // "forty five" -> 45
-            if (t[i] == "forty" && i + 1 < t.Length && t[i + 1] == "five") value = 45;
+            i += used - 1;
         }
         return value is > 0 and <= 3600 ? value : null;
+    }
+
+    private static int Digit(string w) => int.TryParse(w, out var n) ? n : -1;
+
+    private static int Words(string[] t, int i, out int used)
+    {
+        used = 1;
+        var ones = new Dictionary<string, int> { ["one"]=1,["two"]=2,["three"]=3,["four"]=4,["five"]=5,["six"]=6,["seven"]=7,["eight"]=8,["nine"]=9,["ten"]=10,["eleven"]=11,["twelve"]=12,["thirteen"]=13,["fourteen"]=14,["fifteen"]=15,["sixteen"]=16,["seventeen"]=17,["eighteen"]=18,["nineteen"]=19 };
+        var tens = new Dictionary<string, int> { ["twenty"]=20,["thirty"]=30,["forty"]=40,["fifty"]=50,["sixty"]=60,["seventy"]=70,["eighty"]=80,["ninety"]=90 };
+        if (i >= t.Length) return -1;
+        var w = t[i];
+        if (w == "hundred" || w == "a" && i + 1 < t.Length && t[i + 1] == "hundred") { used = w == "a" ? 2 : 1; return 100; }
+        if (ones.TryGetValue(w, out var v))
+        {
+            if (v == 1 && i + 1 < t.Length && t[i + 1] == "hundred") { used = 2; return 100; }
+            return v;
+        }
+        if (tens.TryGetValue(w, out var tv))
+        {
+            if (i + 1 < t.Length && ones.TryGetValue(t[i + 1], out var ov) && ov < 10)
+            {
+                used = 2;
+                return tv + ov;
+            }
+            return tv;
+        }
+        return -1;
     }
 }

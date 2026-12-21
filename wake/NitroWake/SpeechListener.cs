@@ -40,21 +40,24 @@ public sealed class SpeechListener : IDisposable
         var prefix = new Choices("hey", "ok", "okay", "yo", "um", "uh", "so", "and", "please", "just");
         var suffix = new Choices("please", "now", "right now", "thanks", "thank you");
         var timed = new List<string>();
-        foreach (var n in new[] { "5", "10", "15", "20", "25", "30", "40", "45", "50", "60", "90", "120" })
+        for (var i = 1; i <= 120; i++)
         {
+            var n = i.ToString();
             timed.Add($"clip {n} seconds");
             timed.Add($"clip {n} secs");
             timed.Add($"clip {n}");
             timed.Add($"clip the last {n} seconds");
             timed.Add($"save the last {n} seconds");
-            timed.Add($"save {n} seconds");
         }
-        foreach (var w in new[] { "five", "ten", "fifteen", "twenty", "thirty", "forty five", "forty-five", "fifty", "sixty", "ninety" })
+        for (var i = 1; i <= 60; i++)
         {
+            var w = NumberWords(i);
             timed.Add($"clip {w} seconds");
             timed.Add($"clip the last {w} seconds");
             timed.Add($"save the last {w} seconds");
         }
+        timed.Add("clip one hundred seconds");
+        timed.Add("clip ninety nine seconds");
         timed.Add("clip one minute");
         timed.Add("clip two minutes");
         timed.Add("clip a minute");
@@ -81,6 +84,20 @@ public sealed class SpeechListener : IDisposable
         builder.Append(commands);
         builder.Append(new GrammarBuilder(suffix), 0, 2);
         return new Grammar(builder) { Name = "Nitro voice commands", Enabled = true };
+    }
+
+    private static string NumberWords(int n)
+    {
+        var ones = new[] { "", "one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten", "eleven", "twelve", "thirteen", "fourteen", "fifteen", "sixteen", "seventeen", "eighteen", "nineteen" };
+        var tens = new[] { "", "", "twenty", "thirty", "forty", "fifty", "sixty", "seventy", "eighty", "ninety" };
+        if (n < 20) return ones[n];
+        if (n < 100)
+        {
+            var t = n / 10; var o = n % 10;
+            return o == 0 ? tens[t] : tens[t] + " " + ones[o];
+        }
+        var rest = n - 100;
+        return rest == 0 ? "one hundred" : "one hundred " + NumberWords(rest);
     }
 
     public void Start()
