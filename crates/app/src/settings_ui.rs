@@ -137,7 +137,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings"]),
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
-        "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "jarvis", "blumbkin", "nitro wake", "wake phrase"]),
+        "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
         "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "le sserafim", "sserafim", "kpop", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
         "Account" => f.shows(crate::account_ui::ACCOUNT_WORDS),
@@ -1059,19 +1059,20 @@ impl App {
         let (to_hear, all) = self.voice_review.summary();
         let mut review = false;
         ui_kit::list(ui, "voice", |l| {
+            #[cfg(not(windows))]
             if f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice"]) {
                 l.row(Row::new("Save by voice").tip("Save by voice", "While clipping, say “HasteClip that” to save a clip; while recording, to mark the moment. Listening happens on this computer, for this phrase only.").note(note), |ui| ui_kit::switch(ui, &mut self.settings.voice_clip));
             }
             #[cfg(windows)]
             {
-                if f.shows(&["jarvis", "blumbkin", "nitro wake", "nitrowake", "wake phrase"]) {
+                if f.shows(&["voice commands", "nitro clip", "nitro screenshot", "nitro wake", "nitrowake", "wake phrase"]) {
                     let on = self.settings.nitro_wake_enabled;
                     let mut enabled = on;
                     let status = crate::nitrowake::status_word(on);
                     let (r, _) = l.row(
-                        Row::new("Nitro wake phrase")
-                            .tip("Nitro wake phrase", "NitroWake listens offline for “jarvis give me a blumbkin” and asks NitroClip to save a clip. The microphone stays listening while NitroClip runs; audio is processed offline.")
-                            .note(format!("{status} — say “jarvis give me a blumbkin”")),
+                        Row::new("Nitro voice commands")
+                            .tip("Nitro voice commands", "NitroWake listens offline for “nitro clip that”, “nitro screenshot that”, “nitro mark that”, “nitro start/stop clipping”, “nitro start/stop recording”, “nitro mute/unmute my mic” and “nitro save the last 30 seconds”. The microphone stays listening while NitroClip runs; audio is processed offline.")
+                            .note(format!("{status} — say “nitro clip that” or “nitro screenshot that”")),
                         |ui| ui_kit::switch(ui, &mut enabled),
                     );
                     if r.changed() {
@@ -1093,7 +1094,7 @@ impl App {
                 }
             }
             #[cfg(windows)]
-            if f.shows(&["wake status", "nitrowake", "jarvis", "blumbkin", "wake diagnostics", "last heard", "restart listener"]) {
+            if f.shows(&["wake status", "nitrowake", "nitro clip", "wake diagnostics", "last heard", "restart listener"]) {
                 let on = self.settings.nitro_wake_enabled;
                 let d = crate::nitrowake::diagnostics();
                 let word = crate::nitrowake::status_word(on);

@@ -36,16 +36,17 @@ internal static class Program
             var portText = ArgValue(args, "--port");
             var port = int.TryParse(portText, out var p) ? p : ControlClient.DefaultPort;
             var reportPath = ArgValue(args, "--report");
-            var matched = PhraseMatcher.IsWakePhrase(phrase);
+            var command = PhraseMatcher.TryCommand(phrase);
             var sb = new StringBuilder();
             sb.AppendLine($"phrase={phrase}");
-            sb.AppendLine($"matched={(matched ? "true" : "false")}");
-            if (!matched)
+            sb.AppendLine($"matched={(command != null ? "true" : "false")}");
+            if (command == null)
             {
                 if (reportPath != null) WriteReport(reportPath, sb.ToString());
                 return 2;
             }
-            var reply = ControlClient.SaveClipAsync(port).GetAwaiter().GetResult();
+            sb.AppendLine($"command={command.Label()}");
+            var reply = ControlClient.RequestAsync(command.RequestJson(), port).GetAwaiter().GetResult();
             sb.AppendLine($"ok={(reply.Ok ? "true" : "false")}");
             sb.AppendLine($"why={reply.Why ?? ""}");
             if (reportPath != null) WriteReport(reportPath, sb.ToString());

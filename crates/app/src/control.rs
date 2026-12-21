@@ -346,10 +346,15 @@ impl Hub {
             }
             Request::Mute { sound, muted } => {
                 let mut sounds = self.sounds.lock().unwrap();
-                let Some(s) = sounds.iter_mut().find(|s| s.id == sound) else {
+                let mic = matches!(sound.as_str(), "mic" | "microphone" | "my mic");
+                let idx = sounds.iter().position(|s| s.id == sound).or_else(|| {
+                    if mic { sounds.iter().position(|s| s.kind == "microphone") } else { None }
+                });
+                let Some(idx) = idx else {
                     reply.no("No such sound");
                     return;
                 };
+                let s = &mut sounds[idx];
                 s.muted = muted.unwrap_or(!s.muted);
                 self.live.channel(&s.id).set_volume(crate::sources_ui::from_db(s.db), s.muted);
                 let muted = Some(s.muted);
@@ -644,7 +649,16 @@ impl App {
             }
             // Heard already (its connection set it live): into the settings.
             Request::Mute { sound, muted } => {
-                if let Some(s) = self.settings.audio_sources.iter_mut().find(|s| s.id == sound) {
+                let mic = matches!(sound.as_str(), "mic" | "microphone" | "my mic");
+                let idx = self.settings.audio_sources.iter().position(|s| s.id == sound).or_else(|| {
+                    if mic {
+                        self.settings.audio_sources.iter().position(|s| matches!(s.kind, crate::settings::SourceKind::Microphone { .. }))
+                    } else {
+                        None
+                    }
+                });
+                if let Some(i) = idx {
+                    let s = &mut self.settings.audio_sources[i];
                     s.muted = muted.unwrap_or(!s.muted);
                     self.live_audio.channel(&s.id).set_volume(crate::sources_ui::from_db(s.volume_db), s.muted);
                 }

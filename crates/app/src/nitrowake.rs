@@ -2,7 +2,7 @@
 //! `NitroWake.exe` beside NitroClip; on the first installed launch we copy it
 //! to `%LOCALAPPDATA%\NitroWake\NitroWake.exe`, add the per-user Run entry
 //! (`--no-tray`, so it runs hidden with no second tray icon) and start it, so
-//! “jarvis give me a blumbkin” works with no extra setup. Its on/off switch
+//! “nitro clip that”, “nitro screenshot that” and friends work with no extra setup. Its on/off switch
 //! lives in NitroClip's Settings → Clipping → Voice, backed by a `disabled`
 //! file that the hidden listener polls. Uninstalling NitroClip removes the Run
 //! entry and stops the listener.
@@ -235,7 +235,7 @@ mod imp {
                 } else if let Some(i) = line.find("listener failed to start: ") {
                     d.status = "Failed to start".into();
                     d.last_result = Some(line[i + "listener failed to start: ".len()..].trim().to_owned());
-                } else if (line.contains("candidate (") || line.contains("wake phrase heard (")) && line.contains("): ") {
+                } else if (line.contains("command heard (") || line.contains("wake phrase heard (")) && line.contains("): ") {
                     let what = line.split_once("): ").map(|(_, t)| t.trim()).unwrap_or("");
                     let meta = line.find('(').and_then(|a| line[a + 1..].find(')').map(|b| line[a + 1..a + 1 + b].trim())).unwrap_or("");
                     if !what.is_empty() {

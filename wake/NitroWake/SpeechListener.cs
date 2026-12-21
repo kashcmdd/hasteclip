@@ -13,7 +13,7 @@ namespace NitroWake;
 public sealed class SpeechListener : IDisposable
 {
     private readonly WakeConfig _config;
-    private readonly Action<string, float> _onPhrase;
+    private readonly Action<VoiceCommand, string, float> _onPhrase;
     private readonly Action<string> _onError;
     private SpeechRecognitionEngine? _engine;
     private WaveInStream? _input;
@@ -21,7 +21,7 @@ public sealed class SpeechListener : IDisposable
     private long? _lastTriggerMs;
     private DateTime _lastSignalError = DateTime.MinValue;
 
-    public SpeechListener(WakeConfig config, Action<string, float> onPhrase, Action<string> onError)
+    public SpeechListener(WakeConfig config, Action<VoiceCommand, string, float> onPhrase, Action<string> onError)
     {
         _config = config;
         _onPhrase = onPhrase;
@@ -33,29 +33,29 @@ public sealed class SpeechListener : IDisposable
     public static Grammar BuildGrammar()
     {
         var culture = CultureInfo.GetCultureInfo("en-US");
-        var wake = new Choices("jarvis", "jervis", "jarvus", "jarves", "javis");
-        var command = new Choices(
-            "give me a", "give me the", "give me my", "give me",
-            "gimme a", "gimme the", "gimme",
-            "give a", "give the",
-            "bring me a", "bring me the", "bring me",
-            "get me a", "get me the", "get me",
-            "gave me a", "gave me the", "gave me",
-            "send me a", "send me", "grab me a", "grab me");
-        var obj = new Choices("blumbkin", "blumkin", "blumpkin", "blunkin", "blum kin", "blumb kin", "blump kin",
-            "pumpkin", "bumpkin", "pump kin", "bump kin", "plumpkin", "plumkin");
+        var wake = new Choices("nitro");
         var prefix = new Choices("hey", "ok", "okay", "yo", "um", "uh", "so", "and", "please", "just");
         var suffix = new Choices("please", "now", "right now", "thanks", "thank you");
-
+        var commands = new Choices(
+            "clip that", "save that", "save a clip", "save clip", "clip it", "save the clip",
+            "screenshot that", "screenshot", "take a screenshot", "take a screen shot",
+            "mark that", "mark it", "mark the moment",
+            "start clipping", "stop clipping", "start the buffer", "stop the buffer", "start buffer", "stop buffer",
+            "turn clipping on", "turn clipping off",
+            "start recording", "stop recording", "start a recording", "stop the recording",
+            "mute my mic", "unmute my mic", "mute the microphone", "unmute the microphone",
+            "mute my microphone", "unmute my microphone", "mute mic", "unmute mic",
+            "save the last 15 seconds", "save the last 30 seconds", "save the last 60 seconds",
+            "save the last fifteen seconds", "save the last thirty seconds", "save the last sixty seconds",
+            "save last 30 seconds", "save last thirty seconds", "save the last minute",
+            "save the last one minute", "save the last two minutes",
+            "clip the last 30 seconds", "clip the last thirty seconds", "save the last 45 seconds");
         var builder = new GrammarBuilder { Culture = culture };
-        // Optional short prefix/suffix speech; repeats allow "um hey" / "right now".
         builder.Append(new GrammarBuilder(prefix), 0, 2);
         builder.Append(wake);
-        builder.Append(command);
-        builder.Append(obj);
+        builder.Append(commands);
         builder.Append(new GrammarBuilder(suffix), 0, 2);
-        var grammar = new Grammar(builder) { Name = "Nitro Wake phrase", Enabled = true };
-        return grammar;
+        return new Grammar(builder) { Name = "Nitro voice commands", Enabled = true };
     }
 
     public void Start()
@@ -151,7 +151,8 @@ public sealed class SpeechListener : IDisposable
         if (_engine == null || result == null) return;
         var text = result.Text ?? "";
         var confidence = result.Confidence;
-        if (!PhraseMatcher.IsWakePhrase(text)) return;
+        var command = PhraseMatcher.TryCommand(text);
+        if (command == null) return;
         if (confidence < _config.MinConfidence) return;
         var now = Environment.TickCount64;
         lock (this)
@@ -159,8 +160,8 @@ public sealed class SpeechListener : IDisposable
             if (_lastTriggerMs is long last && now - last < 2500) return;
             _lastTriggerMs = now;
         }
-        WakeLog.Write($"wake phrase heard ({kind}, confidence {confidence:0.00}): {text}");
-        _onPhrase(text, confidence);
+        WakeLog.Write($"command heard ({kind}, confidence {confidence:0.00}): {text}");
+        _onPhrase(command, text, confidence);
     }
 
     private void OnSignalProblem(object? sender, AudioSignalProblemOccurredEventArgs e)

@@ -20,26 +20,30 @@ public static class SelfTest
 
         var positives = new[]
         {
-            "jarvis give me a blumbkin",
-            "Hey Jarvis, give me a blumpkin please",
-            "jervis gimme the blumkin",
-            "ok jarvis give me a blumb kin now",
-            "jarvis give me a blunkin",
-            "um jarvis send me a blumbkin thanks",
-            "jarvis gave me a pumpkin",
-            "hey jarvis get me a bumpkin",
+            "nitro clip that",
+            "hey nitro save that please",
+            "nitro screenshot that",
+            "nitro take a screenshot",
+            "nitro mark that",
+            "nitro start clipping",
+            "nitro stop clipping",
+            "nitro mute my mic",
+            "nitro unmute my microphone",
+            "nitro save the last 30 seconds",
+            "nitro save the last thirty seconds",
+            "nitro save the last one minute",
         };
-        foreach (var p in positives) Check($"positive phrase [{p}]", PhraseMatcher.IsWakePhrase(p));
+        foreach (var p in positives) Check($"command [{p}]", PhraseMatcher.TryCommand(p) != null);
 
         var negatives = new[]
         {
-            "hey jarvis what time is it",
+            "jarvis give me a blumbkin",
+            "hasteclip that",
+            "hey nitro what time is it",
+            "nitro make me a sandwich",
             "blumbkin",
-            "alexa give me a blumbkin",
-            "jarvis make me a sandwich",
-            "please give me a clip",
         };
-        foreach (var n in negatives) Check($"negative phrase [{n}]", !PhraseMatcher.IsWakePhrase(n));
+        foreach (var n in negatives) Check($"non-command [{n}]", PhraseMatcher.TryCommand(n) == null);
 
         try
         {
@@ -65,8 +69,8 @@ public static class SelfTest
             {
                 using var engine = new System.Speech.Recognition.SpeechRecognitionEngine(info);
                 engine.LoadGrammar(SpeechListener.BuildGrammar());
-                var result = engine.EmulateRecognize("jarvis give me a blumbkin");
-                Check("Windows recognizer emulates phrase", result != null && PhraseMatcher.IsWakePhrase(result.Text), result?.Text ?? "no result");
+                var result = engine.EmulateRecognize("nitro clip that");
+                Check("Windows recognizer emulates command", result != null && PhraseMatcher.TryCommand(result.Text) is { Kind: VoiceCommandKind.SaveClip }, result?.Text ?? "no result");
             }
         }
         catch (Exception e)

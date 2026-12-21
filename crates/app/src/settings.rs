@@ -1676,7 +1676,7 @@ pub struct RecordSettings {
     pub discord_presence: bool,
     /// Going live: where to, and how.
     pub stream: StreamCfg,
-    /// Saying "HasteClip that" saves a clip (while the replay buffer runs).
+    /// Legacy "HasteClip that" detector on macOS/Linux (Windows uses NitroWake “nitro ...” commands).
     /// Off until turned on: listening is yours to choose. (Every settings
     /// file has it, from the first version on, so a choice saved stays.)
     pub voice_clip: bool,

@@ -2148,7 +2148,9 @@ impl App {
         // Not while samples are played on the speakers: the detector would hear them.
         // (Never in a demo recording: it clips nothing, and the mic stays shut.)
         // While recording, it marks the moment.
-        let listen = self.settings.voice_clip && (self.rec_state.clipping || self.rec_state.recording) && self.recording_shortcut.is_none() && self.page != Page::VoiceReview && self.demo.is_none();
+        // Windows uses the NitroWake "nitro ..." commands; the old trained
+        // "HasteClip that" detector stays on macOS/Linux for now.
+        let listen = cfg!(not(windows)) && self.settings.voice_clip && (self.rec_state.clipping || self.rec_state.recording) && self.recording_shortcut.is_none() && self.page != Page::VoiceReview && self.demo.is_none();
         self.voice.collect(self.settings.voice_samples);
         let mic = listen.then(|| self.voice_mic()).flatten();
         self.voice.listen(mic.as_deref());
@@ -2378,7 +2380,7 @@ impl App {
             let mut choice: Option<bool> = None;
             ui_kit::dialog(ctx, "wake_prompt", 440.0, |ui| {
                 ui_kit::dialog_title(ui, "Nitro wake phrase");
-                ui_kit::dialog_text(ui, "Say “jarvis give me a blumbkin” to save a clip hands-free. NitroWake runs hidden on this PC and keeps the microphone listening while NitroClip is open; audio is processed offline and never leaves the computer.");
+                ui_kit::dialog_text(ui, "Say “nitro clip that”, “nitro screenshot that”, “nitro mark that”, “nitro start clipping” or “nitro save the last 30 seconds” hands-free. NitroWake runs hidden on this PC and keeps the microphone listening while NitroClip is open; audio is processed offline and never leaves the computer.");
                 ui_kit::dialog_buttons(ui, |ui| {
                     if ui.add(ui_kit::button("Turn on", true)).clicked() { choice = Some(true); }
                     if ui.add(ui_kit::button("Not now", false).ghost()).clicked() { choice = Some(false); }

@@ -6,7 +6,7 @@ using System.Windows.Forms;
 namespace NitroWake;
 
 /// <summary>
-/// Tray application for Nitro Wake: listens for "jarvis give me a blumbkin"
+/// Tray application for Nitro Wake: listens for "nitro clip that", "nitro screenshot that" and friends
 /// and sends save_clip to NitroClip over its local control API. The tray menu
 /// turns listening off/on, toggles notifications and auto-start, and exits.
 /// </summary>
@@ -42,7 +42,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _menu = new ContextMenuStrip();
         _statusItem = new ToolStripMenuItem("Starting…") { Enabled = false };
         _listenItem = new ToolStripMenuItem("Listening", null, (_, _) => ToggleListening()) { CheckOnClick = false };
-        _saveItem = new ToolStripMenuItem("Save clip now", null, (_, _) => _ = TriggerAsync("manual", true));
+        _saveItem = new ToolStripMenuItem("Save clip now", null, (_, _) => _ = TriggerAsync(new VoiceCommand(VoiceCommandKind.SaveClip), "manual", true));
         _autostartItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => SetAutoStart(!AutoStart.IsEnabled())) { CheckOnClick = false };
         _notifyItem = new ToolStripMenuItem("Notifications", null, (_, _) => ToggleNotifications()) { CheckOnClick = false };
         var logItem = new ToolStripMenuItem("Open log folder", null, (_, _) => OpenLogFolder());
@@ -72,13 +72,13 @@ internal sealed class TrayApplicationContext : ApplicationContext
             if (e.Button == MouseButtons.Left)
             {
                 var text = _listener.Running
-                    ? "Listening for \u201cjarvis give me a blumbkin\u201d"
+                    ? "Listening for \u201cnitro ...\u201d commands"
                     : (_lastError != null ? "Listening off: " + _lastError : "Listening is off. Right-click the tray icon to turn it on.");
                 ShowBalloon(text, ToolTipIcon.Info, force: true);
             }
         };
 
-        _listener = new SpeechListener(_config, OnPhrase, OnListenerError);
+        _listener = new SpeechListener(_config, OnCommand, OnListenerError);
         _timer = new System.Windows.Forms.Timer { Interval = 150 };
         _timer.Tick += (_, _) =>
         {
@@ -185,7 +185,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
             if (_listener.Running)
             {
                 WakeLog.Write("listening enabled from tray");
-                ShowBalloon("Listening for \u201cjarvis give me a blumbkin\u201d", ToolTipIcon.Info);
+                ShowBalloon("Listening for \u201cnitro clip that\u201d, \u201cnitro screenshot that\u201d and more", ToolTipIcon.Info);
             }
             else
             {
@@ -234,17 +234,17 @@ internal sealed class TrayApplicationContext : ApplicationContext
         _autostartItem.Checked = AutoStart.IsEnabled();
         _notifyItem.Checked = _config.Notifications;
         _statusItem.Text = _listener.Running
-            ? "Listening for \u201cjarvis give me a blumbkin\u201d"
+            ? "Listening for \u201cnitro ...\u201d commands"
             : (_lastError != null ? "Listening off: " + _lastError : "Listening is off");
         var tip = _listener.Running ? "Nitro Wake — listening" : "Nitro Wake — listening off";
         _notify.Text = tip.Length > 63 ? tip[..63] : tip;
     }
 
-    private void OnPhrase(string text, float confidence)
+    private void OnCommand(VoiceCommand command, string text, float confidence)
     {
         // Comes from a SAPI worker thread; the control API call runs on a
         // background task so the recognizer keeps listening.
-        _ = TriggerAsync("voice", false);
+        _ = TriggerAsync(command, "voice", false);
     }
 
     private void OnListenerError(string message)
@@ -256,7 +256,7 @@ internal sealed class TrayApplicationContext : ApplicationContext
         });
     }
 
-    private async Task TriggerAsync(string source, bool manual)
+    private async Task TriggerAsync(VoiceCommand command, string source, bool manual)
     {
         if (!manual)
         {
@@ -267,17 +267,31 @@ internal sealed class TrayApplicationContext : ApplicationContext
                 _lastTriggerMs = now;
             }
         }
-        WakeLog.Write($"trigger ({source}) -> save_clip");
-        var reply = await ControlClient.SaveClipAsync().ConfigureAwait(false);
+        var label = command.Label();
+        WakeLog.Write($"trigger ({source}: {label}) -> {label}");
+        var reply = await ControlClient.RequestAsync(command.RequestJson()).ConfigureAwait(false);
         if (reply.Ok)
         {
-            WakeLog.Write("save_clip ok");
-            _uiQueue.Enqueue(() => ShowBalloon("Saving clip \u2014 \u201cjarvis give me a blumbkin\u201d", ToolTipIcon.Info));
+            WakeLog.Write($"{label} ok");
+            var text = command.Kind switch
+            {
+                VoiceCommandKind.SaveClip => "Saving clip",
+                VoiceCommandKind.Mark => "Marked",
+                VoiceCommandKind.ClippingOn => "Clipping started",
+                VoiceCommandKind.ClippingOff => "Clipping stopped",
+                VoiceCommandKind.RecordingOn => "Recording started",
+                VoiceCommandKind.RecordingOff => "Recording stopped",
+                VoiceCommandKind.MuteMic => "Microphone muted",
+                VoiceCommandKind.UnmuteMic => "Microphone unmuted",
+                VoiceCommandKind.Screenshot => "Screenshot taken",
+                _ => "Done",
+            };
+            _uiQueue.Enqueue(() => ShowBalloon(text, ToolTipIcon.Info));
         }
         else
         {
-            WakeLog.Write($"save_clip failed: {reply.Why ?? "no reason"}");
-            _uiQueue.Enqueue(() => ShowBalloon("Couldn't save a clip: " + (reply.Why ?? "NitroClip didn't answer"), ToolTipIcon.Warning));
+            WakeLog.Write($"{label} failed: {reply.Why ?? "no reason"}");
+            _uiQueue.Enqueue(() => ShowBalloon($"Couldn't {label}: " + (reply.Why ?? "NitroClip didn't answer"), ToolTipIcon.Warning));
         }
     }
 

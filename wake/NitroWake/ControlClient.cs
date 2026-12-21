@@ -16,7 +16,10 @@ public static class ControlClient
 {
     public const int DefaultPort = 52131;
 
-    public static async Task<SaveReply> SaveClipAsync(int port = DefaultPort, CancellationToken ct = default)
+    public static Task<SaveReply> SaveClipAsync(int port = DefaultPort, CancellationToken ct = default)
+        => RequestAsync("{\"id\":1,\"do\":\"save_clip\"}", port, ct);
+
+    public static async Task<SaveReply> RequestAsync(string request, int port = DefaultPort, CancellationToken ct = default)
     {
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(5));
@@ -43,9 +46,9 @@ public static class ControlClient
             using var stream = client.GetStream();
             var utf8 = new UTF8Encoding(false);
             var hello = "{\"hello\":2,\"client\":\"NitroWake\"}\n";
-            var request = "{\"id\":1,\"do\":\"save_clip\"}\n";
+            var requestLine = request + "\n";
             var first = Encoding.ASCII.GetBytes("ctrl");
-            var rest = utf8.GetBytes(hello + request);
+            var rest = utf8.GetBytes(hello + requestLine);
             await stream.WriteAsync(first, timeout.Token).ConfigureAwait(false);
             await stream.WriteAsync(rest, timeout.Token).ConfigureAwait(false);
             await stream.FlushAsync(timeout.Token).ConfigureAwait(false);

@@ -10,30 +10,43 @@ namespace NitroWake.Tests;
 public class PhraseMatcherTests
 {
     [Theory]
-    [InlineData("jarvis give me a blumbkin")]
-    [InlineData("Hey Jarvis, give me a blumpkin please")]
-    [InlineData("jervis gimme the blumkin")]
-    [InlineData("ok jarvis give me a blumb kin now")]
-    [InlineData("jarvis give me a blunkin")]
-    [InlineData("um jarvis send me a blumbkin thanks")]
-    [InlineData("jarvis bring me a plumpkin")]
-    [InlineData("jarvis gave me a pumpkin")]
-    [InlineData("hey jarvis get me a bumpkin")]
-    public void AcceptsPhraseVariantsAndExtraSpeech(string text)
+    [InlineData("nitro clip that", VoiceCommandKind.SaveClip)]
+    [InlineData("Hey nitro, save that please", VoiceCommandKind.SaveClip)]
+    [InlineData("nitro screenshot that", VoiceCommandKind.Screenshot)]
+    [InlineData("nitro mark that", VoiceCommandKind.Mark)]
+    [InlineData("nitro start clipping", VoiceCommandKind.ClippingOn)]
+    [InlineData("nitro stop clipping", VoiceCommandKind.ClippingOff)]
+    [InlineData("nitro mute my mic", VoiceCommandKind.MuteMic)]
+    [InlineData("nitro unmute my microphone", VoiceCommandKind.UnmuteMic)]
+    public void ParsesCommands(string text, VoiceCommandKind kind)
     {
-        Assert.True(PhraseMatcher.IsWakePhrase(text));
+        var cmd = PhraseMatcher.TryCommand(text);
+        Assert.NotNull(cmd);
+        Assert.Equal(kind, cmd!.Kind);
     }
 
     [Theory]
-    [InlineData("hey jarvis what time is it")]
-    [InlineData("blumbkin")]
-    [InlineData("alexa give me a blumbkin")]
-    [InlineData("jarvis make me a sandwich")]
-    [InlineData("please give me a clip")]
-    [InlineData("")]
-    public void RejectsUnrelatedSpeech(string text)
+    [InlineData("nitro save the last 30 seconds", 30)]
+    [InlineData("nitro save the last thirty seconds", 30)]
+    [InlineData("nitro save the last one minute", 60)]
+    public void ParsesTimedSaves(string text, int secs)
     {
-        Assert.False(PhraseMatcher.IsWakePhrase(text));
+        var cmd = PhraseMatcher.TryCommand(text);
+        Assert.NotNull(cmd);
+        Assert.Equal(VoiceCommandKind.SaveClip, cmd!.Kind);
+        Assert.Equal(secs, cmd.Secs);
+    }
+
+    [Theory]
+    [InlineData("jarvis give me a blumbkin")]
+    [InlineData("hasteclip that")]
+    [InlineData("hey nitro what time is it")]
+    [InlineData("nitro make me a sandwich")]
+    [InlineData("blumbkin")]
+    [InlineData("")]
+    public void RejectsNonCommands(string text)
+    {
+        Assert.Null(PhraseMatcher.TryCommand(text));
     }
 }
 
@@ -55,9 +68,9 @@ public class GrammarAndConfigTests
         Assert.NotNull(info);
         using var engine = new System.Speech.Recognition.SpeechRecognitionEngine(info);
         engine.LoadGrammar(SpeechListener.BuildGrammar());
-        var result = engine.EmulateRecognize("jarvis give me a blumbkin");
+        var result = engine.EmulateRecognize("nitro clip that");
         Assert.NotNull(result);
-        Assert.True(PhraseMatcher.IsWakePhrase(result.Text), result.Text);
+        Assert.Equal(VoiceCommandKind.SaveClip, PhraseMatcher.TryCommand(result.Text)!.Kind);
     }
 
     [Fact]
