@@ -77,7 +77,10 @@ PY
 echo "== download previous release for delta =="
 PREV=$(gh release list --repo "$REPO" --exclude-drafts --limit 1 --json tagName --jq '.[0].tagName' 2>/dev/null || true)
 if [ -n "$PREV" ] && [ "$PREV" != "v$VERSION" ]; then
-  gh release download "$PREV" --repo "$REPO" --pattern "NitroClip-*-full.nupkg" -D "$OUT" 2>/dev/null || true
+  PREV_VER="${PREV#v}"
+  # Only the immediately previous full package is needed to make the delta
+  # (and is the only previous asset releases.win.json references).
+  gh release download "$PREV" --repo "$REPO" --pattern "NitroClip-$PREV_VER-full.nupkg" -D "$OUT" 2>/dev/null || true
 fi
 
 echo "== vpk pack =="
