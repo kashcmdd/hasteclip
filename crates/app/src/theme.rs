@@ -348,10 +348,10 @@ fn backdrop_tint_image() -> egui::ColorImage {
 /// the system edge.
 fn paint_le_sserafim_wordmark(painter: &egui::Painter, rect: egui::Rect) {
     use egui::{Align2, Pos2, vec2};
-    let fs = (rect.width() * 0.066).clamp(24.0, 92.0);
+    let fs = (rect.width() * 0.060).clamp(22.0, 86.0);
     let line_h = fs * 0.80;
-    let right = rect.max.x - (rect.width() * 0.05).max(24.0);
-    let bottom = rect.max.y - (rect.height() * 0.05).max(16.0);
+    let right = rect.max.x - (rect.width() * 0.055).max(26.0);
+    let bottom = rect.max.y - (rect.height() * 0.06).max(18.0);
     let font = font(fs, W::Bold);
     let shadow = Color32::from_rgba_unmultiplied(26, 6, 18, 170);
     let glow = Color32::from_rgba_unmultiplied(255, 79, 184, 190);
@@ -385,7 +385,6 @@ fn paint_le_sserafim_wordmark(painter: &egui::Painter, rect: egui::Rect) {
 }
 
 /// The colours of the look this `Ui` is drawn in.
-pub fn pal(ui: &egui::Ui) -> &'static Pal {/// The colours of the look this `Ui` is drawn in.
 pub fn pal(ui: &egui::Ui) -> &'static Pal {
     active(ui.ctx()).pal(ui.visuals().dark_mode)
 }
