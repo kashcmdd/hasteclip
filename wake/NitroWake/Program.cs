@@ -1,0 +1,88 @@
+using System.Diagnostics;
+using System.Text;
+
+namespace NitroWake;
+
+internal static class Program
+{
+    [STAThread]
+    private static int Main(string[] args)
+    {
+        if (HasArg(args, "--self-test"))
+        {
+            var reportPath = ArgValue(args, "--report") ?? Path.Combine(WakeConfig.DefaultDir, "selftest.txt");
+            var (ok, report) = SelfTest.Run();
+            WriteReport(reportPath, report);
+            return ok ? 0 : 1;
+        }
+        if (HasArg(args, "--simulate"))
+        {
+            var phrase = ArgValue(args, "--simulate") ?? "";
+            var portText = ArgValue(args, "--port");
+            var port = int.TryParse(portText, out var p) ? p : ControlClient.DefaultPort;
+            var reportPath = ArgValue(args, "--report");
+            var matched = PhraseMatcher.IsWakePhrase(phrase);
+            var sb = new StringBuilder();
+            sb.AppendLine($"phrase={phrase}");
+            sb.AppendLine($"matched={(matched ? "true" : "false")}");
+            if (!matched)
+            {
+                if (reportPath != null) WriteReport(reportPath, sb.ToString());
+                return 2;
+            }
+            var reply = ControlClient.SaveClipAsync(port).GetAwaiter().GetResult();
+            sb.AppendLine($"ok={(reply.Ok ? "true" : "false")}");
+            sb.AppendLine($"why={reply.Why ?? ""}");
+            if (reportPath != null) WriteReport(reportPath, sb.ToString());
+            return reply.Ok ? 0 : 1;
+        }
+
+        using var mutex = new Mutex(true, @"Local\NitroWake", out var created);
+        if (!created)
+        {
+            return 0;
+        }
+        try
+        {
+            Process.GetCurrentProcess().PriorityClass = ProcessPriorityClass.BelowNormal;
+        }
+        catch
+        {
+            // Not fatal.
+        }
+        WakeLog.Write("NitroWake starting");
+        Application.SetHighDpiMode(HighDpiMode.SystemAware);
+        Application.EnableVisualStyles();
+        Application.SetCompatibleTextRenderingDefault(false);
+        Application.Run(new TrayApplicationContext());
+        WakeLog.Write("NitroWake exited");
+        return 0;
+    }
+
+    private static bool HasArg(string[] args, string name) => args.Any(a => a.Equals(name, StringComparison.OrdinalIgnoreCase));
+
+    private static string? ArgValue(string[] args, string name)
+    {
+        for (var i = 0; i < args.Length; i++)
+        {
+            if (!args[i].Equals(name, StringComparison.OrdinalIgnoreCase)) continue;
+            if (i + 1 < args.Length && !args[i + 1].StartsWith("--", StringComparison.Ordinal)) return args[i + 1];
+            return "";
+        }
+        return null;
+    }
+
+    private static void WriteReport(string path, string report)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(Path.GetFullPath(path));
+            if (!string.IsNullOrEmpty(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllText(path, report);
+        }
+        catch
+        {
+            // Nothing else to do from a WinExe.
+        }
+    }
+}

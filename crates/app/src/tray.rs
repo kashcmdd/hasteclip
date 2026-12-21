@@ -105,10 +105,10 @@ impl Tray {
             use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
             use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
-            let open = MenuItem::new("Open HasteClip", true, None);
+            let open = MenuItem::new("Open NitroClip", true, None);
             let save = MenuItem::new("Save clip", false, None);
             let buffer = MenuItem::new("Start clipping", true, None);
-            let quit = MenuItem::new("Quit HasteClip", true, None);
+            let quit = MenuItem::new("Quit NitroClip", true, None);
             let menu = Menu::new();
             menu.append_items(&[&open, &PredefinedMenuItem::separator(), &save, &buffer, &PredefinedMenuItem::separator(), &quit]).ok()?;
             let image = tray_image(Status::Idle)?;
@@ -417,7 +417,7 @@ mod linux {
             crate::portal_shortcuts::APP_ID.into()
         }
         fn title(&self) -> String {
-            "HasteClip".into()
+            "NitroClip".into()
         }
         fn icon_pixmap(&self) -> Vec<ksni::Icon> {
             self.icons[self.status as usize].clone()
@@ -435,12 +435,12 @@ mod linux {
                 StandardItem { label: label.into(), enabled, activate: Box::new(move |this: &mut Self| this.send(cmd)), ..Default::default() }.into()
             };
             vec![
-                item("Open HasteClip", true, Cmd::Open),
+                item("Open NitroClip", true, Cmd::Open),
                 ksni::MenuItem::Separator,
                 item("Save clip", self.buffering, Cmd::SaveClip),
                 item(if self.buffering { "Stop clipping" } else { "Start clipping" }, true, Cmd::ToggleBuffer),
                 ksni::MenuItem::Separator,
-                item("Quit HasteClip", true, Cmd::Quit),
+                item("Quit NitroClip", true, Cmd::Quit),
             ]
         }
         /// The desktop stopped showing tray icons (its panel restarted, say):

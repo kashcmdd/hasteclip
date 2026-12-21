@@ -41,6 +41,8 @@ pub(crate) enum Pane {
     #[cfg(target_os = "macos")]
     Permissions,
     App,
+    /// NitroClip's own share service: server URL and upload token.
+    Share,
     /// Signing in, the plan (see `account_ui.rs`).
     Account,
     /// The library in the cloud: its room, backing up, what stays on this
@@ -50,9 +52,9 @@ pub(crate) enum Pane {
 
 impl Pane {
     #[cfg(target_os = "macos")]
-    pub(crate) const ALL: [Pane; 9] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::Permissions, Pane::App, Pane::Account, Pane::Cloud];
+    pub(crate) const ALL: [Pane; 10] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::Permissions, Pane::App, Pane::Share, Pane::Account, Pane::Cloud];
     #[cfg(not(target_os = "macos"))]
-    pub(crate) const ALL: [Pane; 8] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::App, Pane::Account, Pane::Cloud];
+    pub(crate) const ALL: [Pane; 9] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::App, Pane::Share, Pane::Account, Pane::Cloud];
 
     /// The panes there are here (Streaming only where it streams).
     pub(crate) fn here() -> impl Iterator<Item = Pane> {
@@ -69,6 +71,7 @@ impl Pane {
             #[cfg(target_os = "macos")]
             Pane::Permissions => "Permissions",
             Pane::App => "App",
+            Pane::Share => "Nitro share",
             Pane::Account => "Account",
             Pane::Cloud => "Cloud storage",
         }
@@ -86,6 +89,7 @@ impl Pane {
             #[cfg(target_os = "macos")]
             Pane::Permissions => f::SHIELD_CHECK,
             Pane::App => f::APP_WINDOW,
+            Pane::Share => f::LINK,
             Pane::Account => f::USER_CIRCLE,
             Pane::Cloud => f::CLOUD,
         }
@@ -103,6 +107,7 @@ impl Pane {
             #[cfg(target_os = "macos")]
             Pane::Permissions => &["Permissions"],
             Pane::App => &["App", "About"],
+            Pane::Share => &["Nitro share"],
             Pane::Account => &["Account"],
             Pane::Cloud => &["Cloud storage"],
         }
@@ -140,6 +145,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve"]),
         "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
+        "Nitro share" => f.shows(&["nitro", "share to nitro", "nitroclip", "clips.nitrocmd.app", "upload token", "server url", "public link", "bearer"]),
         "Account" => f.shows(crate::account_ui::ACCOUNT_WORDS),
         "Cloud storage" => f.shows(crate::cloud_ui::CLOUD_WORDS),
         _ => false,
@@ -324,6 +330,7 @@ impl App {
             "Permissions" => self.permissions_group(ui, f),
             "Voice" => self.voice_group(ui, f),
             "App" => self.app_group(ui, f),
+            "Nitro share" => self.nitro_group(ui, f),
             "About" => self.about_group(ui, f),
             "Account" => self.account_group(ui, f),
             "Cloud storage" => self.cloud_group(ui, f),
@@ -384,7 +391,7 @@ impl App {
                 });
             }
             if f.shows(&["start clipping when hasteclip opens", "auto start"]) {
-                l.row(Row::new("Start clipping when HasteClip opens"), |ui| ui_kit::switch(ui, &mut self.settings.auto_start_buffer));
+                l.row(Row::new("Start clipping when NitroClip opens"), |ui| ui_kit::switch(ui, &mut self.settings.auto_start_buffer));
             }
             if f.shows(STEAM_WORDS) {
                 l.row(Row::new("Pause while Steam records").tip("Pause while Steam records", STEAM_TIP).note(self.steam_note()), |ui| ui_kit::switch(ui, &mut self.settings.pause_for_steam));
@@ -1126,8 +1133,36 @@ impl App {
                     (true, true) if self.presence.connected() => "Showing on Discord",
                     (true, true) => "Discord isn't running",
                 };
-                let tip = "While HasteClip clips a game, your Discord profile shows “Clipping osu! with HasteClip”, with a button for others to get HasteClip. Needs Discord running.";
+                let tip = "While NitroClip clips a game, your Discord profile shows “Clipping osu! with NitroClip”, with a button for others to get NitroClip. Needs Discord running.";
                 l.row(Row::new("Discord activity").tip("Discord activity", tip).note(note), |ui| ui_kit::switch(ui, &mut self.settings.discord_presence));
+            }
+        });
+    }
+
+    /// NitroClip's own share service: where Share → Share to Nitro uploads,
+    /// and the bearer token that authenticates it.
+    fn nitro_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
+        ui_kit::list(ui, "nitro_share", |l| {
+            if f.shows(&["server url", "server", "url", "clips.nitrocmd.app", "nitro", "share to nitro"]) {
+                l.row(Row::new("Server URL").tip("Nitro share server", "Where Share → Share to Nitro uploads clips. The default is this homelab's NitroClip service; its links look like https://clips.nitrocmd.app/<id>.").note("Public share links stay on this server; master clips stay on this PC"), |ui| {
+                    let width = (ui.available_width() - 8.0).clamp(220.0, 340.0);
+                    ui.allocate_ui(vec2(width, ui_kit::CONTROL_H), |ui| ui_kit::text_field(ui, &mut self.settings.nitro_share_url, "https://clips.nitrocmd.app"));
+                });
+            }
+            if f.shows(&["upload token", "token", "bearer", "nitro", "password"]) {
+                l.row(Row::new("Upload token").tip("Upload token", "Bearer token from stacks/clips/.env on nitro. It only authenticates uploads, listing and revoking; keep it private and never put it in a link. Stored locally in your settings file.").note("Needed for Share → Share to Nitro; kept local, never in share links"), |ui| {
+                    let shown_id = egui::Id::new("nitro_share_token_shown");
+                    let shown = ui.data(|m| m.get_temp::<bool>(shown_id)).unwrap_or(false);
+                    if Btn::icon(Kind::Ghost, if shown { icon::EYE_SLASH } else { icon::EYE }).small().tip(if shown { "Hide the token" } else { "Show the token" }).show(ui).clicked() {
+                        ui.data_mut(|m| m.insert_temp(shown_id, !shown));
+                    }
+                    let width = (ui.available_width() - 8.0).clamp(180.0, 260.0);
+                    ui_kit::secret_field(ui, egui::Id::new("nitro_share_token"), &mut self.settings.nitro_share_token, "Paste upload token", shown, width);
+                });
+            }
+            if f.shows(&["share to nitro", "public link", "nitro", "share"]) {
+                let missing = self.settings.nitro_share_token.trim().is_empty();
+                l.row(Row::new("Share to Nitro").warn(missing).note(if missing { "Add the upload token above to enable sharing. Then use Share → Share to Nitro… on a clip in the library or player." } else { "Use Share → Share to Nitro… on a clip in the library or player. It uploads a browser-playable MP4, copies the public link to your clipboard and shows it. Revoke a link from the dialog." }), |_| {});
             }
         });
     }
@@ -1143,13 +1178,13 @@ impl App {
             Status::Checking => "Checking for updates…".to_owned(),
             Status::Downloading(p) => format!("Downloading an update… {p}%"),
             Status::UpToDate => "You have the latest version.".to_owned(),
-            Status::Ready(v) => format!("Version {v} is ready and installs when you quit HasteClip."),
+            Status::Ready(v) => format!("Version {v} is ready and installs when you quit NitroClip."),
             Status::Failed(e) => e.clone(),
         };
         let idle = self.rec_state.idle();
         ui_kit::list(ui, "about", |l| {
             if f.shows(&["update", "version", "what's new"]) {
-                let title = format!("HasteClip {}", self.updater.version());
+                let title = format!("NitroClip {}", self.updater.version());
                 l.row(Row::new(&title).note(line.clone()), |ui| {
                     if Btn::ghost("What's new").small().show(ui).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/releases", crate::update::REPO)));
@@ -1178,7 +1213,7 @@ impl App {
             }
             // The copyright notice the GPL asks copies to keep showing.
             if f.shows(&["license", "licence", "about", "source code", "copyright", "open source"]) {
-                l.row(Row::new("License").note("© Kaillr. Free software under the GNU GPL, version 3 or later."), |ui| {
+                l.row(Row::new("License").note("© Kaillr. Free software under the GNU GPL, version 3 or later. NitroClip is an unofficial fork of HasteClip."), |ui| {
                     if Btn::ghost("Source code").small().show(ui).clicked() {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(crate::update::REPO));
                     }
@@ -1548,7 +1583,7 @@ impl App {
                 ui.set_width(width);
                 let p = theme::pal(ui);
                 let t = self.settings.game_titles.clone();
-                ui.add(egui::Label::new(theme::text("Clips get named after what happened in the game, for games that tell HasteClip. Clips where nothing happened keep their time.", 13.5, W::Regular).color(p.text2)).wrap());
+                ui.add(egui::Label::new(theme::text("Clips get named after what happened in the game, for games that tell NitroClip. Clips where nothing happened keep their time.", 13.5, W::Regular).color(p.text2)).wrap());
                 ui.add_space(18.0);
                 ui.label(theme::text("Your clips will be called", 13.0, W::Semibold).color(p.text2));
                 ui.add_space(6.0);
@@ -1837,7 +1872,7 @@ const ENCODER_WORDS: &[&str] = &["encoder", "hardware", "software", "gpu"];
 const FORMAT_WORDS: &[&str] = &["file format", "mp4", "mov", "container"];
 /// What finds Pause while Steam records in the search.
 const STEAM_WORDS: &[&str] = &["pause while steam records", "steam", "game recording", "background recording"];
-const STEAM_TIP: &str = "While Steam's own Game Recording is recording a game, HasteClip stops clipping, so the game isn't recorded twice. When Steam stops, clipping starts again, if it was on. Start clipping yourself to clip anyway: it stays on until Steam's next recording. Recording and going live aren't paused.";
+const STEAM_TIP: &str = "While Steam's own Game Recording is recording a game, NitroClip stops clipping, so the game isn't recorded twice. When Steam stops, clipping starts again, if it was on. Start clipping yourself to clip anyway: it stays on until Steam's next recording. Recording and going live aren't paused.";
 
 /// The screen capture setting shows: Windows, where there's a choice.
 const SCREEN_CAPTURE: bool = cfg!(target_os = "windows");
@@ -1866,7 +1901,7 @@ fn screen_capture_note(choice: settings::ScreenCapture, apps: bool, in_use: Opti
         Auto => "Uses Windows Graphics Capture here",
         Duplication => "No yellow border. Can't record a display on another graphics card",
         Wgc if auto_duplicates => "Windows 10 shows a yellow border around your screen with it",
-        Wgc => "What HasteClip has always used",
+        Wgc => "What NitroClip has always used",
     };
     (note.into(), false)
 }

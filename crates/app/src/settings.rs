@@ -1696,6 +1696,11 @@ pub struct RecordSettings {
     /// Deleting a clip removes it for good instead of moving it to the
     /// Recycle Bin / Trash (then it asks first).
     pub delete_permanently: bool,
+    /// NitroClip's own share service (clips.nitrocmd.app): where Share →
+    /// Share to Nitro uploads clips, and the bearer token that authenticates
+    /// it. The token stays local in settings; it is never put in a link.
+    pub nitro_share_url: String,
+    pub nitro_share_token: String,
     /// With a plan: clips go up to cloud storage by themselves, and an edited
     /// one again as its new version.
     pub cloud_backup: bool,
@@ -1806,10 +1811,12 @@ impl Default for RecordSettings {
             game_folders: Default::default(),
             game_details: true,
             delete_permanently: false,
+            nitro_share_url: crate::nitro_share::DEFAULT_URL.to_owned(),
+            nitro_share_token: String::new(),
             cloud_backup: true,
             keep_local_days: None,
             library_sort: LibrarySort::Newest,
-            theme: Theme::System,
+            theme: Theme::Dark,
             close_to_tray: true,
             start_in_tray: true,
             close_asked: false,

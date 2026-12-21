@@ -1855,6 +1855,9 @@ pub(crate) fn share_items(ui: &mut egui::Ui, anchor: Pos2, linked: bool, image: 
     } else if Item::new("Share with a link…").icon(icon::LINK).tip(if cloud_only { "A link that plays it in any browser and right in Discord, at once: it's in the cloud" } else { "Uploads it to HasteClip for a link that plays it in any browser and right in Discord" }).show(ui).clicked() {
         choice = Some(ShareChoice::Link);
     }
+    if !cloud_only && Item::new("Share to Nitro…").icon(icon::CLOUD_ARROW_UP).tip("Uploads this clip to clips.nitrocmd.app and copies the public link. The master clip stays on this PC").show(ui).clicked() {
+        choice = Some(ShareChoice::Nitro);
+    }
     // Only in the cloud: the file itself is a Download away.
     if cloud_only {
         ui_kit::menu_sep(ui);

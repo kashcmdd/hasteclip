@@ -1,0 +1,151 @@
+using System.Net;
+using System.Net.Sockets;
+using System.Text;
+using System.Text.Json;
+using NitroWake;
+using Xunit;
+
+namespace NitroWake.Tests;
+
+public class PhraseMatcherTests
+{
+    [Theory]
+    [InlineData("jarvis give me a blumbkin")]
+    [InlineData("Hey Jarvis, give me a blumpkin please")]
+    [InlineData("jervis gimme the blumkin")]
+    [InlineData("ok jarvis give me a blumb kin now")]
+    [InlineData("jarvis give me a blunkin")]
+    [InlineData("um jarvis send me a blumbkin thanks")]
+    [InlineData("jarvis bring me a plumpkin")]
+    public void AcceptsPhraseVariantsAndExtraSpeech(string text)
+    {
+        Assert.True(PhraseMatcher.IsWakePhrase(text));
+    }
+
+    [Theory]
+    [InlineData("jarvis give me a pumpkin")]
+    [InlineData("hey jarvis what time is it")]
+    [InlineData("blumbkin")]
+    [InlineData("alexa give me a blumbkin")]
+    [InlineData("jarvis make me a sandwich")]
+    [InlineData("please give me a clip")]
+    [InlineData("")]
+    public void RejectsUnrelatedSpeech(string text)
+    {
+        Assert.False(PhraseMatcher.IsWakePhrase(text));
+    }
+}
+
+public class GrammarAndConfigTests
+{
+    [Fact]
+    public void GrammarBuildsOnWindows()
+    {
+        var grammar = SpeechListener.BuildGrammar();
+        Assert.NotNull(grammar);
+        Assert.True(grammar.Enabled);
+    }
+
+    [Fact]
+    public void ConfigRoundTrips()
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "nitrowake-tests-" + Guid.NewGuid().ToString("N"));
+        var path = Path.Combine(dir, "config.json");
+        try
+        {
+            var cfg = new WakeConfig { Enabled = false, Notifications = false, MinConfidence = 0.7 };
+            cfg.Save(path);
+            var loaded = WakeConfig.Load(path);
+            Assert.False(loaded.Enabled);
+            Assert.False(loaded.Notifications);
+            Assert.Equal(0.7, loaded.MinConfidence, 3);
+        }
+        finally
+        {
+            if (Directory.Exists(dir)) Directory.Delete(dir, true);
+        }
+    }
+
+    [Fact]
+    public void SelfTestPasses()
+    {
+        var (ok, report) = SelfTest.Run();
+        Assert.True(ok, report);
+    }
+}
+
+public class ControlClientTests
+{
+    private static async Task<(SaveReply Reply, string? Error)> MockServer(string replyLine)
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        try
+        {
+            var port = ((IPEndPoint)l.LocalEndpoint).Port;
+            var server = Task.Run(async () =>
+            {
+                using var client = await l.AcceptTcpClientAsync();
+                using var stream = client.GetStream();
+                var buf = new byte[4];
+                var got = 0;
+                while (got < 4)
+                {
+                    var n = await stream.ReadAsync(buf.AsMemory(got, 4 - got));
+                    if (n == 0) return "closed";
+                    got += n;
+                }
+                if (Encoding.ASCII.GetString(buf) != "ctrl") return "bad prefix";
+                using var reader = new StreamReader(stream, new UTF8Encoding(false), leaveOpen: true);
+                var hello = await reader.ReadLineAsync();
+                var request = await reader.ReadLineAsync();
+                if (hello == null || request == null) return "missing lines";
+                using var hdoc = JsonDocument.Parse(hello);
+                using var rdoc = JsonDocument.Parse(request);
+                if (hdoc.RootElement.GetProperty("hello").GetInt32() != 2) return "bad hello";
+                if (hdoc.RootElement.GetProperty("client").GetString() != "NitroWake") return "bad client";
+                if (rdoc.RootElement.GetProperty("do").GetString() != "save_clip") return "bad request";
+                var text = "{\"hello\":2,\"app\":\"NitroClip\",\"version\":\"test\"}\n{\"state\":{\"clipping\":true}}\n" + replyLine + "\n";
+                await stream.WriteAsync(Encoding.UTF8.GetBytes(text));
+                await stream.FlushAsync();
+                return null;
+            });
+            var reply = await ControlClient.SaveClipAsync(port);
+            var error = await server;
+            return (reply, error);
+        }
+        finally
+        {
+            l.Stop();
+        }
+    }
+
+    [Fact]
+    public async Task SaveClipSuccess()
+    {
+        var (reply, error) = await MockServer("{\"reply\":1,\"ok\":true}");
+        Assert.Null(error);
+        Assert.True(reply.Ok);
+    }
+
+    [Fact]
+    public async Task SaveClipRefusedWithReason()
+    {
+        var (reply, error) = await MockServer("{\"reply\":1,\"ok\":false,\"why\":\"Clipping isn't on\"}");
+        Assert.Null(error);
+        Assert.False(reply.Ok);
+        Assert.Equal("Clipping isn't on", reply.Why);
+    }
+
+    [Fact]
+    public async Task OfflinePortDoesNotThrow()
+    {
+        var l = new TcpListener(IPAddress.Loopback, 0);
+        l.Start();
+        var port = ((IPEndPoint)l.LocalEndpoint).Port;
+        l.Stop();
+        var reply = await ControlClient.SaveClipAsync(port);
+        Assert.False(reply.Ok);
+        Assert.NotNull(reply.Why);
+    }
+}

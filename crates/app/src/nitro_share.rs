@@ -1,0 +1,608 @@
+//! Share to Nitro: upload a clip to the NitroClip share service on `nitro`
+//! (the stack in the homelab repo, public at `https://clips.nitrocmd.app`).
+//!
+//! Unlike HasteClip's own "Share with a link" (which uploads to HasteClip's
+//! cloud and keeps links in sync), this is a one-shot upload to the user's
+//! own server: the clip is packaged as a browser-playable MP4, a preview
+//! picture is made, the server stores the copy and returns an unguessable
+//! public URL at `https://clips.nitrocmd.app/<id>`. The master clip stays on
+//! this computer; the link can be copied or revoked from the dialog.
+//!
+//! Uploads authenticate with a bearer token from Settings → Nitro share
+//! (`nitro_share_url`, `nitro_share_token`), sent only in the Authorization
+//! header. The token and the returned link are never logged.
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::mpsc::{Receiver, TryRecvError};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+
+use crate::App;
+use crate::links::Named;
+use crate::theme::{self, W, icon};
+use crate::ui_kit::{self, Btn, Dismissed as _, Kind};
+
+/// Where the NitroClip share service lives unless changed in Settings.
+pub(crate) const DEFAULT_URL: &str = "https://clips.nitrocmd.app";
+/// The server's default maximum upload size (keep in sync with
+/// `MAX_UPLOAD_MB=500` in the homelab `stacks/clips/.env`).
+pub(crate) const MAX_UPLOAD_MB: u64 = 500;
+/// Most a thumbnail may be (the server caps it at 5 MiB too).
+const MAX_THUMB_BYTES: usize = 5 << 20;
+
+const PHASE_PREPARE: u8 = 0;
+const PHASE_UPLOAD: u8 = 1;
+const PHASE_THUMB: u8 = 2;
+
+/// State of Nitro sharing: the upload in flight (one at a time), the dialog
+/// showing the link, and a revoke running.
+#[derive(Default)]
+pub struct NitroShare {
+    job: Option<Job>,
+    pub(crate) dialog: Option<Dialog>,
+    revoke: Option<RevokeJob>,
+}
+
+struct Job {
+    clip: PathBuf,
+    phase: Arc<AtomicU8>,
+    size: Arc<std::sync::atomic::AtomicU64>,
+    done: Receiver<Result<Shared, String>>,
+}
+
+struct RevokeJob {
+    done: Receiver<Result<(), String>>,
+}
+
+/// What the server answered when a clip was uploaded.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Shared {
+    pub id: String,
+    pub url: String,
+}
+
+/// The Share to Nitro dialog for one clip.
+pub struct Dialog {
+    pub clip: PathBuf,
+    view: View,
+}
+
+enum View {
+    Busy,
+    Shared { id: String, url: String, copied: Option<Instant> },
+    Error(String),
+}
+
+fn clean_base(raw: &str) -> Result<String, String> {
+    let url = raw.trim().trim_end_matches('/').to_owned();
+    if url.is_empty() {
+        return Err("Add the Nitro share server URL in Settings → Nitro share".into());
+    }
+    if !(url.starts_with("https://") || url.starts_with("http://")) || url.chars().any(|c| c.is_whitespace()) {
+        return Err("The Nitro share server URL must start with https:// (or http:// on your own network)".into());
+    }
+    Ok(url)
+}
+
+fn token_of(raw: &str) -> Result<String, String> {
+    let token = raw.trim().to_owned();
+    if token.is_empty() {
+        return Err("Add your Nitro share upload token in Settings → Nitro share".into());
+    }
+    if token.chars().any(|c| c.is_whitespace() || c == '\r' || c == '\n') {
+        return Err("The Nitro share upload token contains spaces or line breaks".into());
+    }
+    Ok(token)
+}
+
+/// Standard base64 (the server decodes clip metadata from headers this way,
+/// so titles and games can be any Unicode).
+fn b64(text: &str) -> String {
+    const A: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let bytes = text.as_bytes();
+    let mut out = String::new();
+    for chunk in bytes.chunks(3) {
+        let n = chunk.iter().enumerate().fold(0u32, |n, (i, b)| n | (u32::from(*b) << (16 - 8 * i)));
+        for i in 0..4 {
+            if i <= chunk.len() {
+                out.push(A[(n >> (18 - 6 * i) & 63) as usize] as char);
+            } else {
+                out.push('=');
+            }
+        }
+    }
+    out
+}
+
+fn agent(secs: u64) -> ureq::Agent {
+    ureq::Agent::config_builder().timeout_global(Some(Duration::from_secs(secs))).http_status_as_error(false).build().into()
+}
+
+fn offline(e: &ureq::Error) -> String {
+    match e {
+        ureq::Error::Io(_) | ureq::Error::ConnectionFailed | ureq::Error::HostNotFound | ureq::Error::Timeout(_) => {
+            "Couldn't reach the Nitro share server. Check the server URL and your connection".into()
+        }
+        e => format!("The Nitro share request failed: {e}"),
+    }
+}
+
+fn error_of(res: &mut ureq::http::Response<ureq::Body>) -> String {
+    let status = res.status();
+    #[derive(Deserialize)]
+    struct E {
+        error: String,
+    }
+    match res.body_mut().read_json::<E>() {
+        Ok(e) => e.error.trim_end_matches('.').to_owned(),
+        Err(_) => format!("the Nitro share server answered {status}"),
+    }
+}
+
+fn failed(res: &mut ureq::http::Response<ureq::Body>) -> String {
+    match res.status().as_u16() {
+        401 | 403 => "The Nitro share upload token was refused. Check it in Settings → Nitro share".into(),
+        413 => "The clip is larger than the Nitro share server accepts".into(),
+        _ => error_of(res),
+    }
+}
+
+fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64) -> Result<Shared, String> {
+    let file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
+    let a = agent(600);
+    let mut req = a
+        .post(format!("{base}/api/v1/clips"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "video/mp4")
+        .header("X-Clip-Title", b64(named.title.trim()))
+        .header("X-Clip-Duration-Ms", duration_ms.to_string());
+    if let Some(game) = named.game.as_deref().map(str::trim).filter(|g| !g.is_empty()) {
+        req = req.header("X-Clip-Game", b64(game));
+    }
+    let mut res = req.send(file).map_err(|e| offline(&e))?;
+    if !res.status().is_success() {
+        return Err(failed(&mut res));
+    }
+    #[derive(Deserialize)]
+    struct Created {
+        id: String,
+        url: String,
+    }
+    let created: Created = res.body_mut().read_json().map_err(|e| format!("the Nitro share server sent an unexpected answer: {e}"))?;
+    if created.id.is_empty() || created.url.is_empty() {
+        return Err("the Nitro share server didn't return a link".into());
+    }
+    Ok(Shared { id: created.id, url: created.url })
+}
+
+fn upload_thumb(base: &str, token: &str, id: &str, bytes: &[u8]) -> Result<(), String> {
+    let a = agent(60);
+    let mut res = a
+        .put(format!("{base}/api/v1/clips/{id}/thumb"))
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "image/jpeg")
+        .send(bytes)
+        .map_err(|e| offline(&e))?;
+    if !res.status().is_success() {
+        return Err(failed(&mut res));
+    }
+    Ok(())
+}
+
+fn revoke_server(base: &str, token: &str, id: &str) -> Result<(), String> {
+    let a = agent(60);
+    let mut res = a
+        .delete(format!("{base}/api/v1/clips/{id}"))
+        .header("Authorization", format!("Bearer {token}"))
+        .call()
+        .map_err(|e| offline(&e))?;
+    if !res.status().is_success() {
+        return Err(failed(&mut res));
+    }
+    Ok(())
+}
+
+/// A temporary folder for the browser copy and its picture, removed when
+/// dropped.
+struct Scratch(PathBuf);
+
+impl Scratch {
+    fn new() -> Result<Self, String> {
+        let dir = std::env::temp_dir().join(format!("hasteclip-nitro-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run_upload(base: String, token: String, clip: PathBuf, named: Named, phase: Arc<AtomicU8>, size: Arc<std::sync::atomic::AtomicU64>) -> Result<Shared, String> {
+    phase.store(PHASE_PREPARE, Ordering::Relaxed);
+    let src_size = std::fs::metadata(&clip).map_err(|e| format!("couldn't read the clip: {e}"))?.len();
+    if src_size > MAX_UPLOAD_MB << 20 {
+        return Err(format!("This clip is larger than {MAX_UPLOAD_MB} MB. Trim it or save a smaller copy first"));
+    }
+    let work = Scratch::new()?;
+    let video = work.0.join("video.mp4");
+    crate::links::web_copy(&clip, &video)?;
+    let info = media::probe(&video).map_err(|e| format!("couldn't read the clip copy: {e}"))?;
+    let thumb = work.0.join("thumb.jpg");
+    let thumb_bytes = crate::links::picture(&video, info.duration, &thumb).then(|| std::fs::read(&thumb).ok()).flatten().filter(|b| !b.is_empty() && b.len() <= MAX_THUMB_BYTES);
+    let out_size = std::fs::metadata(&video).map_err(|e| e.to_string())?.len();
+    if out_size > MAX_UPLOAD_MB << 20 {
+        return Err(format!("This clip is larger than {MAX_UPLOAD_MB} MB. Trim it or save a smaller copy first"));
+    }
+    size.store(out_size, Ordering::Relaxed);
+    phase.store(PHASE_UPLOAD, Ordering::Relaxed);
+    let shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64)?;
+    if let Some(bytes) = thumb_bytes {
+        phase.store(PHASE_THUMB, Ordering::Relaxed);
+        if let Err(e) = upload_thumb(&base, &token, &shared.id, &bytes) {
+            // A preview picture is nice to have, not worth failing the share over.
+            log::warn!("nitro share: uploaded the clip, but its preview picture didn't go: {e}");
+        }
+    }
+    Ok(shared)
+}
+
+fn human_size(bytes: u64) -> String {
+    if bytes >= 1 << 20 {
+        format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64)
+    } else {
+        format!("{} KB", bytes.div_ceil(1024))
+    }
+}
+
+impl App {
+    /// Share `clip` to the Nitro share server configured in Settings.
+    pub(crate) fn share_to_nitro(&mut self, clip: PathBuf) {
+        if self.nitro.job.is_some() {
+            self.toast_error("A Nitro share upload is already running");
+            return;
+        }
+        let base = match clean_base(&self.settings.nitro_share_url) {
+            Ok(b) => b,
+            Err(e) => {
+                self.open_settings(crate::settings_ui::Pane::Share);
+                self.toast_error(e);
+                return;
+            }
+        };
+        let token = match token_of(&self.settings.nitro_share_token) {
+            Ok(t) => t,
+            Err(e) => {
+                self.open_settings(crate::settings_ui::Pane::Share);
+                self.toast_error(e);
+                return;
+            }
+        };
+        if !clip.is_file() {
+            self.toast_error("Only clips stored on this computer can be shared to Nitro");
+            return;
+        }
+        let found = self.clips.iter().find(|c| c.path == clip);
+        let named = Named {
+            title: found.map(crate::links::page_title).unwrap_or_else(|| clip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into())),
+            game: found.and_then(|c| c.folder.clone()),
+        };
+        let phase = Arc::new(AtomicU8::new(PHASE_PREPARE));
+        let size = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let (tx, done) = std::sync::mpsc::channel();
+        let (p, s, ctx) = (phase.clone(), size.clone(), self.ctx());
+        let (clip_path, clip_log) = (clip.clone(), clip.clone());
+        log::info!("nitro share: uploading {}", clip_log.display());
+        std::thread::Builder::new()
+            .name("nitro-share".into())
+            .spawn(move || {
+                let started = Instant::now();
+                let result = run_upload(base, token, clip_path, named, p, s);
+                match &result {
+                    Ok(_) => log::info!("nitro share: uploaded {} in {:.1}s", clip_log.display(), started.elapsed().as_secs_f64()),
+                    Err(e) => log::warn!("nitro share: {} didn't upload: {e}", clip_log.display()),
+                }
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            })
+            .expect("spawn nitro share thread");
+        self.nitro.job = Some(Job { clip: clip.clone(), phase, size, done });
+        self.nitro.dialog = Some(Dialog { clip, view: View::Busy });
+    }
+
+    /// Start revoking a link from the dialog.
+    fn revoke_nitro(&mut self, id: String) {
+        if self.nitro.revoke.is_some() {
+            return;
+        }
+        let base = match clean_base(&self.settings.nitro_share_url) {
+            Ok(b) => b,
+            Err(e) => {
+                self.toast_error(e);
+                return;
+            }
+        };
+        let token = match token_of(&self.settings.nitro_share_token) {
+            Ok(t) => t,
+            Err(e) => {
+                self.toast_error(e);
+                return;
+            }
+        };
+        let (tx, done) = std::sync::mpsc::channel();
+        let ctx = self.ctx();
+        log::info!("nitro share: revoking a link");
+        std::thread::Builder::new()
+            .name("nitro-revoke".into())
+            .spawn(move || {
+                let result = revoke_server(&base, &token, &id);
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            })
+            .expect("spawn nitro revoke thread");
+        self.nitro.revoke = Some(RevokeJob { done });
+    }
+
+    /// Each frame: collect finished uploads and revokes, and repaint while
+    /// the dialog has a busy state or copy confirmation.
+    pub(crate) fn pump_nitro(&mut self) {
+        let upload_result = self.nitro.job.as_ref().and_then(|job| match job.done.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("the upload stopped unexpectedly".to_owned())),
+            Ok(result) => Some(result),
+        });
+        if let Some(result) = upload_result {
+            let clip = self.nitro.job.take().map(|j| j.clip);
+            match result {
+                Ok(shared) => {
+                    self.ctx().copy_text(shared.url.clone());
+                    self.toast_icon(icon::LINK, format!("Nitro link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
+                    if let Some(clip) = clip {
+                        let still_shown = self.nitro.dialog.as_ref().is_some_and(|d| d.clip == clip);
+                        let dialog = Dialog { clip, view: View::Shared { id: shared.id, url: shared.url, copied: Some(Instant::now()) } };
+                        if still_shown || self.nitro.dialog.is_none() {
+                            self.nitro.dialog = Some(dialog);
+                        }
+                    }
+                }
+                Err(e) => match clip.and_then(|clip| self.nitro.dialog.as_mut().filter(|d| d.clip == clip)) {
+                    Some(d) => d.view = View::Error(e),
+                    None => self.toast_error(format!("Couldn't share to Nitro: {e}")),
+                },
+            }
+        }
+        let revoke_result = self.nitro.revoke.as_ref().and_then(|revoke| match revoke.done.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("the revoke stopped unexpectedly".to_owned())),
+            Ok(result) => Some(result),
+        });
+        if let Some(result) = revoke_result {
+            self.nitro.revoke = None;
+            match result {
+                Ok(()) => {
+                    self.nitro.dialog = None;
+                    self.toast_icon(icon::LINK_BREAK, "Link revoked: it doesn't work anymore");
+                }
+                Err(e) => self.toast_error(format!("Couldn't revoke the Nitro link: {e}")),
+            }
+        }
+        if let Some(d) = &self.nitro.dialog {
+            let busy = self.nitro.job.is_some() && matches!(d.view, View::Busy);
+            let copied_animating = matches!(&d.view, View::Shared { copied: Some(t), .. } if t.elapsed() < Duration::from_secs(2));
+            if busy || copied_animating || self.nitro.revoke.is_some() {
+                self.ctx().request_repaint_after(Duration::from_millis(120));
+            }
+        }
+    }
+
+    /// The Share to Nitro dialog: progress, then the link with Copy/Revoke.
+    pub(crate) fn nitro_dialog(&mut self, ctx: &egui::Context) {
+        let Some(dialog) = &self.nitro.dialog else { return };
+        let clip = dialog.clip.clone();
+        let found = self.clips.iter().find(|c| c.path == clip).cloned();
+        let tex = found.as_ref().and_then(|c| self.thumbs.get(ctx, c).and_then(|t| t.texture.clone()));
+        let phase = self.nitro.job.as_ref().filter(|j| j.clip == clip).map(|j| (j.phase.load(Ordering::Relaxed), j.size.load(Ordering::Relaxed)));
+        let revoking = self.nitro.revoke.is_some();
+        let mut action = None;
+        let modal = ui_kit::dialog(ctx, "nitro_share", 420.0, |ui| {
+            let p = theme::pal(ui);
+            let title = match dialog.view {
+                View::Shared { .. } => "Shared to Nitro",
+                _ => "Share to Nitro",
+            };
+            ui_kit::dialog_title(ui, title);
+            if let Some(c) = &found {
+                let under = format!("{} · {}", c.folder.as_deref().unwrap_or("Other"), c.human_size());
+                crate::library::clip_row(ui, c, tex.as_ref(), Some(&under));
+            } else {
+                ui_kit::dialog_text(ui, &clip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into()));
+            }
+            ui.add_space(12.0);
+            match &dialog.view {
+                View::Busy => {
+                    let text = match phase {
+                        Some((p, size)) if p == PHASE_UPLOAD => {
+                            if size > 0 { format!("Uploading {} to Nitro…", human_size(size)) } else { "Uploading to Nitro…".to_owned() }
+                        }
+                        Some((p, _)) if p == PHASE_THUMB => "Adding the preview picture…".to_owned(),
+                        _ => "Making a browser-playable copy of the clip…".to_owned(),
+                    };
+                    ui.label(theme::text(text, 13.5, W::Medium).color(p.text));
+                    ui.add_space(6.0);
+                    ui_kit::dialog_text(ui, "The master clip stays on this PC. You can close this dialog: the upload continues, and the link is copied to your clipboard when it's ready.");
+                }
+                View::Shared { url, copied, .. } => {
+                    let copied_now = copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
+                    if crate::links::link_row(ui, url, copied_now) {
+                        action = Some(Action::Copy(url.clone()));
+                    }
+                    ui.add_space(8.0);
+                    ui_kit::dialog_text(ui, "Anyone with this link can watch it in a browser, no Tailscale needed. The link was copied to your clipboard.");
+                    ui.add_space(2.0);
+                    ui_kit::dialog_text(ui, "Your master clip remains on this PC. Revoking deletes the uploaded copy from Nitro and stops the link.");
+                }
+                View::Error(e) => {
+                    ui.add(egui::Label::new(theme::text(e, 12.5, W::Regular).color(p.danger)).wrap());
+                }
+            }
+            ui_kit::dialog_buttons(ui, |ui| match &dialog.view {
+                View::Shared { id, .. } => {
+                    if ui.add(ui_kit::button("Done", false)).clicked() {
+                        action = Some(Action::Close);
+                    }
+                    let revoke = Btn::new(Kind::DangerText, if revoking { "Revoking…" } else { "Revoke link" }).tip("Deletes the uploaded copy from Nitro: the link stops working for everyone").locked(revoking.then(|| "Revoking the link…".to_owned()));
+                    if revoke.show(ui).clicked() {
+                        action = Some(Action::Revoke(id.clone()));
+                    }
+                }
+                View::Busy => {
+                    if ui.add(ui_kit::button("Close", false)).clicked() {
+                        action = Some(Action::Close);
+                    }
+                }
+                View::Error(_) => {
+                    if ui.add(ui_kit::button("Close", false)).clicked() {
+                        action = Some(Action::Close);
+                    }
+                    if Btn::primary("Try again").show(ui).clicked() {
+                        action = Some(Action::Retry);
+                    }
+                }
+            });
+        });
+        match action {
+            Some(Action::Copy(url)) => {
+                ctx.copy_text(url);
+                if let Some(d) = &mut self.nitro.dialog
+                    && let View::Shared { copied, .. } = &mut d.view
+                {
+                    *copied = Some(Instant::now());
+                }
+            }
+            Some(Action::Revoke(id)) => self.revoke_nitro(id),
+            Some(Action::Retry) => {
+                self.nitro.dialog = None;
+                self.share_to_nitro(clip);
+            }
+            Some(Action::Close) => self.nitro.dialog = None,
+            None if modal.dismissed() => self.nitro.dialog = None,
+            None => {}
+        }
+    }
+}
+
+enum Action {
+    Copy(String),
+    Revoke(String),
+    Retry,
+    Close,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn base_and_token_validation() {
+        assert_eq!(clean_base(" https://clips.nitrocmd.app/ ").unwrap(), "https://clips.nitrocmd.app");
+        assert_eq!(clean_base("http://127.0.0.1:8102").unwrap(), "http://127.0.0.1:8102");
+        assert!(clean_base("").is_err());
+        assert!(clean_base("clips.nitrocmd.app").is_err());
+        assert!(clean_base("https://bad url").is_err());
+        assert_eq!(token_of("  abc123  ").unwrap(), "abc123");
+        assert!(token_of("   ").is_err());
+        assert!(token_of("a b").is_err());
+    }
+
+    #[test]
+    fn metadata_base64_round_trips_utf8() {
+        let enc = b64("日本語 clip & <play>");
+        // decode with a tiny local decoder to check padding and bytes
+        let mut out = Vec::new();
+        let mut n = 0u32;
+        let mut bits = 0;
+        for c in enc.bytes().filter(|c| *c != b'=') {
+            let v = match c {
+                b'A'..=b'Z' => c - b'A',
+                b'a'..=b'z' => c - b'a' + 26,
+                b'0'..=b'9' => c - b'0' + 52,
+                b'+' => 62,
+                b'/' => 63,
+                _ => unreachable!(),
+            };
+            n = (n << 6) | u32::from(v);
+            bits += 6;
+            if bits >= 8 {
+                bits -= 8;
+                out.push((n >> bits) as u8);
+            }
+        }
+        assert_eq!(String::from_utf8(out).unwrap(), "日本語 clip & <play>");
+        assert_eq!(b64(""), "");
+        assert_eq!(b64("a"), "YQ==");
+        assert_eq!(b64("ab"), "YWI=");
+        assert_eq!(b64("abc"), "YWJj");
+    }
+
+    /// A tiny local server speaking the Nitro share API: upload, thumb and
+    /// revoke, so the socket/header path is tested without a network.
+    #[test]
+    fn upload_thumb_and_revoke_against_local_server() {
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut content_length = 0usize;
+            let mut auth = String::new();
+            let mut title = String::new();
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':') {
+                    let k = k.trim().to_ascii_lowercase();
+                    let v = v.trim();
+                    match k.as_str() {
+                        "content-length" => content_length = v.parse().unwrap(),
+                        "authorization" => auth = v.to_owned(),
+                        "x-clip-title" => title = v.to_owned(),
+                        _ => {}
+                    }
+                }
+            }
+            let mut body = vec![0u8; content_length];
+            reader.read_exact(&mut body).unwrap();
+            tx.send((auth, title, body)).unwrap();
+            let body = r#"{"id":"abcdefghijklmnopqrstuvwx","url":"https://clips.test/abcdefghijklmnopqrstuvwx"}"#;
+            let resp = format!("HTTP/1.1 201 Created\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body);
+            let mut out = stream;
+            out.write_all(resp.as_bytes()).unwrap();
+        });
+        let dir = std::env::temp_dir().join(format!("nitro-share-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("video.mp4");
+        std::fs::write(&video, b"fake-mp4").unwrap();
+        let named = Named { title: "Nice clip".into(), game: Some("Minecraft".into()) };
+        let shared = upload_video(&format!("http://{addr}"), "secret-token", &video, &named, 1234).unwrap();
+        assert_eq!(shared.id, "abcdefghijklmnopqrstuvwx");
+        assert_eq!(shared.url, "https://clips.test/abcdefghijklmnopqrstuvwx");
+        let (auth, title, body) = rx.recv().unwrap();
+        assert_eq!(auth, "Bearer secret-token");
+        assert_eq!(title, b64("Nice clip"));
+        assert_eq!(body, b"fake-mp4");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

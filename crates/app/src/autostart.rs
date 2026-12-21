@@ -46,7 +46,7 @@ fn not_installed(exe: &std::path::Path) -> Option<&'static str> {
         return Some("only the installed app can start with the computer");
     }
     if cfg!(target_os = "macos") && (exe.starts_with("/Volumes") || exe.components().any(|c| c.as_os_str() == "AppTranslocation")) {
-        return Some("move HasteClip to Applications first");
+        return Some("move NitroClip to Applications first");
     }
     None
 }
@@ -83,7 +83,7 @@ mod imp {
     use windows::core::HSTRING;
 
     const KEY: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
-    const NAME: &str = "HasteClip";
+    const NAME: &str = "NitroClip";
 
     pub fn is_on() -> bool {
         let (key, name) = (HSTRING::from(KEY), HSTRING::from(NAME));
@@ -155,7 +155,7 @@ mod imp {
         // KDE gives its screencast and window list to the first entry it finds
         // whose Exec is us, so this one asks for them too, like the app's own.
         let desktop = format!(
-            "[Desktop Entry]\nType=Application\nName=HasteClip\nExec=\"{}\" {}\nX-GNOME-Autostart-enabled=true\nX-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_plasma_window_management\n",
+            "[Desktop Entry]\nType=Application\nName=NitroClip\nExec=\"{}\" {}\nX-GNOME-Autostart-enabled=true\nX-KDE-Wayland-Interfaces=zkde_screencast_unstable_v1,org_kde_plasma_window_management\n",
             exe.display(),
             super::BACKGROUND
         );

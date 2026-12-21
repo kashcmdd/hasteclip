@@ -601,7 +601,7 @@ fn delete(server: &Server, id: &str) -> Result<(), String> {
 /// The clip as a browser plays it: an MP4 with its video and mix only, the
 /// moov box at the front (it starts playing before it's all downloaded),
 /// and no metadata (the library's own tags stay home).
-fn web_copy(clip: &Path, out: &Path) -> Result<(), String> {
+pub(crate) fn web_copy(clip: &Path, out: &Path) -> Result<(), String> {
     let probe = media::ffprobe()
         .args(["-v", "error", "-show_entries", "stream=codec_type,codec_name", "-of", "csv=p=0"])
         .arg(clip)
@@ -1880,7 +1880,7 @@ fn upload_form(ui: &mut egui::Ui, f: &mut UploadForm) {
 }
 
 /// The link, and a Copy button beside it. True when Copy was clicked.
-fn link_row(ui: &mut egui::Ui, url: &str, copied: bool) -> bool {
+pub(crate) fn link_row(ui: &mut egui::Ui, url: &str, copied: bool) -> bool {
     let p = theme::pal(ui);
     const COPY_W: f32 = 96.0;
     ui.horizontal(|ui| {
