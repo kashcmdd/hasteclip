@@ -88,6 +88,14 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
+      # Keep the pinned ffmpeg and OBS game-hook downloads between releases.
+      - uses: actions/cache@v4
+        with:
+          path: |
+            target/release-package/ffmpeg-*.zip
+            target/obs-download/OBS-Studio-*.zip
+          key: nitro-release-downloads-${{ runner.os }}-${{ hashFiles('scripts/release.ps1', 'scripts/fetch-game-hook.ps1') }}
+
       # Same version as the velopack crate in crates/app/Cargo.toml.
       - run: dotnet tool install -g vpk --version 1.2.161
 

@@ -55,15 +55,19 @@ if (-not (Test-Path $zip) -or (Get-FileHash $zip -Algorithm SHA256).Hash -ne $ff
     if ($hash -ne $ffmpegSha256) { throw "ffmpeg download has the wrong checksum: $hash" }
 }
 $unzipped = Join-Path $work 'ffmpeg'
-Remove-Item -Recurse -Force $unzipped -ErrorAction SilentlyContinue
-Expand-Archive $zip $unzipped
 $ffmpegDir = Join-Path $unzipped "ffmpeg-$ffmpegVersion-essentials_build"
+if (-not (Test-Path "$ffmpegDir\bin\ffmpeg.exe")) {
+    Remove-Item -Recurse -Force $unzipped -ErrorAction SilentlyContinue
+    Expand-Archive $zip $unzipped
+}
 Copy-Item "$ffmpegDir\bin\ffmpeg.exe", "$ffmpegDir\bin\ffprobe.exe" $stage
 Copy-Item "$ffmpegDir\LICENSE" (Join-Path $stage 'ffmpeg-LICENSE.txt')
 
 # Game capture for games Windows' own capture can't see: OBS Studio's hook,
 # its signed files unchanged (see fetch-game-hook.ps1).
-& (Join-Path $PSScriptRoot 'fetch-game-hook.ps1') -Dest (Join-Path $stage 'game-hook')
+$hookDest = Join-Path $work 'game-hook'
+& (Join-Path $PSScriptRoot 'fetch-game-hook.ps1') -Dest $hookDest
+Copy-Item -Recurse -Force $hookDest (Join-Path $stage 'game-hook')
 
 # The previous release, so the update to this one can be a small delta. None
 # the first time.
