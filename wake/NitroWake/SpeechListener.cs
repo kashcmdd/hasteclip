@@ -39,8 +39,32 @@ public sealed class SpeechListener : IDisposable
         var wake = new Choices("nitro", "nitro clip", "nitroclip");
         var prefix = new Choices("hey", "ok", "okay", "yo", "um", "uh", "so", "and", "please", "just");
         var suffix = new Choices("please", "now", "right now", "thanks", "thank you");
-        var commands = new Choices(
-            "clip that", "save that", "save a clip", "save clip", "clip it", "save the clip", "that", "clip this", "clip it",
+        var timed = new List<string>();
+        foreach (var n in new[] { "5", "10", "15", "20", "25", "30", "40", "45", "50", "60", "90", "120" })
+        {
+            timed.Add($"clip {n} seconds");
+            timed.Add($"clip {n} secs");
+            timed.Add($"clip {n}");
+            timed.Add($"clip the last {n} seconds");
+            timed.Add($"save the last {n} seconds");
+            timed.Add($"save {n} seconds");
+        }
+        foreach (var w in new[] { "five", "ten", "fifteen", "twenty", "thirty", "forty five", "forty-five", "fifty", "sixty", "ninety" })
+        {
+            timed.Add($"clip {w} seconds");
+            timed.Add($"clip the last {w} seconds");
+            timed.Add($"save the last {w} seconds");
+        }
+        timed.Add("clip one minute");
+        timed.Add("clip two minutes");
+        timed.Add("clip a minute");
+        timed.Add("save one minute");
+        timed.Add("save two minutes");
+        timed.Add("save the last one minute");
+        timed.Add("save the last two minutes");
+        var baseCommands = new List<string>
+        {
+            "clip that", "save that", "save a clip", "save clip", "clip it", "save the clip", "that", "clip this",
             "screenshot that", "screenshot", "screen shot that", "take a screenshot", "take a screen shot", "screen capture",
             "mark that", "mark it", "mark the moment",
             "start clipping", "stop clipping", "start the buffer", "stop the buffer", "start buffer", "stop buffer",
@@ -48,11 +72,9 @@ public sealed class SpeechListener : IDisposable
             "start recording", "stop recording", "start a recording", "stop the recording",
             "mute my mic", "unmute my mic", "mute the microphone", "unmute the microphone",
             "mute my microphone", "unmute my microphone", "mute mic", "unmute mic",
-            "save the last 15 seconds", "save the last 30 seconds", "save the last 60 seconds",
-            "save the last fifteen seconds", "save the last thirty seconds", "save the last sixty seconds",
-            "save last 30 seconds", "save last thirty seconds", "save the last minute",
-            "save the last one minute", "save the last two minutes",
-            "clip the last 30 seconds", "clip the last thirty seconds", "save the last 45 seconds");
+        };
+        baseCommands.AddRange(timed);
+        var commands = new Choices(baseCommands.ToArray());
         var builder = new GrammarBuilder { Culture = culture };
         builder.Append(new GrammarBuilder(prefix), 0, 2);
         builder.Append(wake);

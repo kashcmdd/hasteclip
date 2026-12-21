@@ -84,7 +84,7 @@ public static class PhraseMatcher
         var wake = Array.FindIndex(t, w => w == "nitro");
         if (wake < 0) return null;
         var rest = t.Skip(wake + 1).Where(w =>
-            w is not ("please" or "now" or "thanks" or "thank" or "you" or "ok" or "okay" or "the" or "a" or "my")).ToArray();
+            w is not ("please" or "now" or "thanks" or "thank" or "you" or "ok" or "okay" or "the" or "a" or "my" or "for")).ToArray();
         if (rest.Length == 0) return null;
         var s = string.Join(" ", rest);
 

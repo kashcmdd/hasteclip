@@ -32,6 +32,9 @@ public static class SelfTest
             "nitro save the last 30 seconds",
             "nitro save the last thirty seconds",
             "nitro save the last one minute",
+            "nitro clip 5 seconds",
+            "nitro clip 30 seconds",
+            "nitro clip thirty seconds",
         };
         foreach (var p in positives) Check($"command [{p}]", PhraseMatcher.TryCommand(p) != null);
 
