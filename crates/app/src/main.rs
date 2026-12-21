@@ -851,12 +851,12 @@ impl App {
     fn new(ctx: egui::Context, instance: Option<std::net::TcpListener>, background: bool, settings: RecordSettings) -> Self {
         add_symbol_font(&ctx);
         let screen_placement = std::sync::Arc::new(std::sync::Mutex::new(settings.screen_placement()));
-        // egui keeps the window's frame in step (on Wayland, drawn by winit).
-        ctx.set_theme(settings.theme.preference());
+        // The chosen palette (Nitro dark, light, LE SSERAFIM, or System).
+        ui_kit::apply_theme(&ctx, settings.theme);
         // Dev aid: `HASTECLIP_THEME=light|dark` for this launch only.
         match std::env::var("HASTECLIP_THEME").as_deref() {
-            Ok("light") => ctx.set_theme(egui::ThemePreference::Light),
-            Ok("dark") => ctx.set_theme(egui::ThemePreference::Dark),
+            Ok("light") => ui_kit::apply_theme(&ctx, settings::Theme::Light),
+            Ok("dark") => ui_kit::apply_theme(&ctx, settings::Theme::Dark),
             _ => {}
         }
         sound::preload(&settings.save_sound.sound);

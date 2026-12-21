@@ -100,6 +100,7 @@ pub fn section_head(ui: &mut egui::Ui, text: &str, first: bool, extra: impl FnOn
 /// Set the look for both themes. Called once at start-up.
 pub fn apply(ctx: &egui::Context) {
     theme::install_fonts(ctx);
+    theme::set_active(ctx, theme::PalId::System);
     for (theme, p) in [(egui::Theme::Dark, &theme::DARK), (egui::Theme::Light, &theme::LIGHT)] {
         ctx.style_mut_of(theme, |style| style_for(style, p));
     }
@@ -107,6 +108,37 @@ pub fn apply(ctx: &egui::Context) {
     // (Windows' is half a second, as is macOS's unless it's changed in
     // System Settings): egui's own 0.3 s missed many.
     ctx.options_mut(|o| o.input_options.max_double_click_delay = double_click_time());
+}
+
+/// Apply a Settings → Appearance choice: the active palette and egui's
+/// dark/light base look. `System` keeps following the system's dark/light mode
+/// with the Nitro palettes; the others pick their named palette.
+pub fn apply_theme(ctx: &egui::Context, choice: crate::settings::Theme) {
+    use crate::settings::Theme;
+    match choice {
+        Theme::System => {
+            theme::set_active(ctx, theme::PalId::System);
+            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
+            ctx.style_mut_of(egui::Theme::Light, |style| style_for(style, &theme::LIGHT));
+            ctx.set_theme(egui::ThemePreference::System);
+        }
+        Theme::Light => {
+            theme::set_active(ctx, theme::PalId::Light);
+            ctx.style_mut_of(egui::Theme::Light, |style| style_for(style, &theme::LIGHT));
+            ctx.set_theme(egui::ThemePreference::Light);
+        }
+        Theme::Dark => {
+            theme::set_active(ctx, theme::PalId::Dark);
+            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
+            ctx.set_theme(egui::ThemePreference::Dark);
+        }
+        Theme::LeSserafim => {
+            theme::set_active(ctx, theme::PalId::LeSserafim);
+            ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::LE_SSERAFIM));
+            ctx.set_theme(egui::ThemePreference::Dark);
+        }
+    }
+    ctx.request_repaint();
 }
 
 /// How far apart two clicks can be and still be a double-click: as the

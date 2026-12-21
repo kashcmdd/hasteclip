@@ -153,9 +153,80 @@ pub const LIGHT: Pal = Pal {
     scrim: rgba(0x121820, 0.24),
 };
 
+/// LE SSERAFIM: a Y2K "CRAZY" dark look — midnight plum, hot pink, electric
+/// cyan and lavender chrome. Selectable in Settings → App → Appearance.
+pub const LE_SSERAFIM: Pal = Pal {
+    dark: true,
+    ground: rgb(0x0D0710),
+    base: rgb(0x140A16),
+    raise: rgb(0x1C0F20),
+    raise2: rgb(0x26132B),
+    control: rgb(0x321838),
+    control_h: rgb(0x41204A),
+    sel: rgba(0xFF4FB8, 0.14),
+    seg_on: rgb(0x4A2454),
+    line: rgba(0xF5C8FF, 0.08),
+    line2: rgba(0xF5C8FF, 0.16),
+    text: rgb(0xFDF4FF),
+    text2: rgb(0xD4B8DD),
+    text3: rgb(0x9A7CA4),
+    primary: rgb(0xFF4FB8),
+    primary_fg: rgb(0x1A0612),
+    live: rgb(0x5CE1E6),
+    rec: rgb(0xFF5C7A),
+    stream: rgb(0xC084FC),
+    warn: rgb(0xFFC857),
+    danger: rgb(0xFF6B8B),
+    well: rgba(0x000000, 0.28),
+    stage: rgb(0x08030A),
+    pop: rgb(0x1F1024),
+    dim: rgba(0x08030A, 0.66),
+    meter_bg: rgba(0xFFFFFF, 0.07),
+    meter_g: rgb(0x5CE1E6),
+    meter_y: rgb(0xFFC857),
+    meter_r: rgb(0xFF5C7A),
+    wave_hi: rgb(0xC9A7FF),
+    sb_sel: rgba(0x000000, 0.18),
+    sb_hover: rgba(0xFF4FB8, 0.08),
+    scrim: rgba(0x0A030C, 0.60),
+};
+
+/// Which palette the app is drawing with (stored in egui's temp data).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum PalId {
+    /// Follows egui's dark/light look (the System setting).
+    System,
+    Dark,
+    Light,
+    LeSserafim,
+}
+
+impl PalId {
+    pub fn pal(self, dark_fallback: bool) -> &'static Pal {
+        match self {
+            PalId::System => if dark_fallback { &DARK } else { &LIGHT },
+            PalId::Dark => &DARK,
+            PalId::Light => &LIGHT,
+            PalId::LeSserafim => &LE_SSERAFIM,
+        }
+    }
+}
+
+fn active_id() -> Id {
+    Id::new("nitroclip_active_palette")
+}
+
+pub fn set_active(ctx: &egui::Context, id: PalId) {
+    ctx.data_mut(|d| d.insert_temp(active_id(), id));
+}
+
+pub fn active(ctx: &egui::Context) -> PalId {
+    ctx.data(|d| d.get_temp::<PalId>(active_id())).unwrap_or(PalId::System)
+}
+
 /// The colours of the look this `Ui` is drawn in.
 pub fn pal(ui: &egui::Ui) -> &'static Pal {
-    of(ui.visuals())
+    active(ui.ctx()).pal(ui.visuals().dark_mode)
 }
 
 pub fn of(v: &egui::Visuals) -> &'static Pal {
@@ -163,7 +234,7 @@ pub fn of(v: &egui::Visuals) -> &'static Pal {
 }
 
 pub fn ctx_pal(ctx: &egui::Context) -> &'static Pal {
-    if ctx.global_style().visuals.dark_mode { &DARK } else { &LIGHT }
+    active(ctx).pal(ctx.global_style().visuals.dark_mode)
 }
 
 // --- Type ---

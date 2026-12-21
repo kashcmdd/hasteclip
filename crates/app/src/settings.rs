@@ -233,15 +233,18 @@ pub enum Theme {
     System,
     Light,
     Dark,
+    /// Y2K pink/cyan dark look inspired by LE SSERAFIM.
+    #[serde(alias = "Sserafim")]
+    LeSserafim,
 }
 
 impl Theme {
-    pub const ALL: [Theme; 3] = [Theme::System, Theme::Light, Theme::Dark];
+    pub const ALL: [Theme; 4] = [Theme::System, Theme::Light, Theme::Dark, Theme::LeSserafim];
     pub fn preference(self) -> egui::ThemePreference {
         match self {
             Theme::System => egui::ThemePreference::System,
             Theme::Light => egui::ThemePreference::Light,
-            Theme::Dark => egui::ThemePreference::Dark,
+            Theme::Dark | Theme::LeSserafim => egui::ThemePreference::Dark,
         }
     }
 }
