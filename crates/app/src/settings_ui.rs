@@ -1184,6 +1184,11 @@ impl App {
                 let tip = "While NitroClip clips a game, your Discord profile shows “Clipping osu! with NitroClip”, with a button for others to get NitroClip. Needs Discord running.";
                 l.row(Row::new("Discord activity").tip("Discord activity", tip).note(note), |ui| ui_kit::switch(ui, &mut self.settings.discord_presence));
             }
+            if f.shows(&["my shared clips", "shared links", "nitro share", "links", "revoke"]) {
+                l.row(Row::new("My shared clips").note("Links you shared with Nitro, with Copy, Open and Revoke"), |ui| {
+                    if Btn::normal("Manage").small().show(ui).clicked() { self.nitro.links_open = true; }
+                });
+            }
             if f.shows(&["share link", "sharing", "expiry", "expire", "vertical", "9:16", "tiktok", "shorts", "nitro share"]) {
                 let hours = [0u32, 24, 168, 720];
                 let labels = ["Never", "24 hours", "7 days", "30 days"];

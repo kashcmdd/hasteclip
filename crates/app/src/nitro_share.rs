@@ -45,6 +45,8 @@ pub struct NitroShare {
     job: Option<Job>,
     pub(crate) dialog: Option<Dialog>,
     revoke: Option<RevokeJob>,
+    pub(crate) links_open: bool,
+    links_error: Option<String>,
 }
 
 struct Job {
@@ -56,6 +58,7 @@ struct Job {
 }
 
 struct RevokeJob {
+    id: Option<String>,
     done: Receiver<Result<(), String>>,
 }
 
@@ -288,6 +291,22 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     size.store(out_size, Ordering::Relaxed);
     phase.store(PHASE_UPLOAD, Ordering::Relaxed);
     let mut shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64, expiry_hours)?;
+    if progress.cancel.load(Ordering::Relaxed) {
+        let _ = revoke_server(&base, &token, &shared.id);
+        return Err("Share cancelled".into());
+    }
+    let now = crate::nitro_links::now_unix();
+    crate::nitro_links::add(crate::nitro_links::SavedLink {
+        id: shared.id.clone(),
+        url: shared.url.clone(),
+        server: base.clone(),
+        clip: clip.to_string_lossy().into_owned(),
+        title: named.title.clone(),
+        size: out_size,
+        created_at: now,
+        expires_at: (expiry_hours > 0).then_some(now + i64::from(expiry_hours) * 3600),
+        token: token.clone(),
+    });
     shared.new_token = new_token;
     if let Some(bytes) = thumb_bytes {
         phase.store(PHASE_THUMB, Ordering::Relaxed);
@@ -392,7 +411,7 @@ impl App {
                 ctx.request_repaint();
             })
             .expect("spawn nitro revoke thread");
-        self.nitro.revoke = Some(RevokeJob { done });
+        self.nitro.revoke = Some(RevokeJob { id: None, done });
     }
 
     /// Each frame: collect finished uploads and revokes, and repaint while
@@ -432,13 +451,21 @@ impl App {
             Ok(result) => Some(result),
         });
         if let Some(result) = revoke_result {
-            self.nitro.revoke = None;
+            let id = self.nitro.revoke.take().and_then(|r| r.id);
+            if let Some(id) = &id {
+                crate::nitro_links::remove(id);
+            }
             match result {
                 Ok(()) => {
-                    self.nitro.dialog = None;
+                    if id.is_none() { self.nitro.dialog = None; }
+                    self.nitro.links_error = None;
                     self.toast_icon(icon::LINK_BREAK, "Link revoked: it doesn't work anymore");
                 }
-                Err(e) => self.toast_error(format!("Couldn't revoke the Nitro link: {e}")),
+                Err(e) => {
+                    let msg = format!("Couldn't revoke the Nitro link: {e}");
+                    self.nitro.links_error = Some(msg.clone());
+                    self.toast_error(msg);
+                }
             }
         }
         if let Some(d) = &self.nitro.dialog {
@@ -542,6 +569,76 @@ impl App {
             }
             Some(Action::Close) => self.nitro.dialog = None,
             None if modal.dismissed() => self.nitro.dialog = None,
+            None => {}
+        }
+    }
+}
+
+impl App {
+    /// Revoke a saved link using the token it was uploaded with.
+    fn revoke_saved(&mut self, id: String, server: String, token: String) {
+        if self.nitro.revoke.is_some() { return; }
+        let (tx, done) = std::sync::mpsc::channel();
+        let ctx = self.ctx();
+        let thread_id = id.clone();
+        std::thread::Builder::new().name("nitro-revoke".into()).spawn(move || {
+            let result = revoke_server(&server, &token, &thread_id);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        }).expect("spawn nitro revoke thread");
+        self.nitro.revoke = Some(RevokeJob { id: Some(id), done });
+    }
+
+    /// "My shared clips": saved Nitro links with Copy / Open / Revoke.
+    pub(crate) fn nitro_links_dialog(&mut self, ctx: &egui::Context) {
+        if !self.nitro.links_open { return; }
+        let entries = crate::nitro_links::load();
+        let now = crate::nitro_links::now_unix();
+        let revoking = self.nitro.revoke.is_some();
+        enum Act { Copy(String), Open(String), Revoke(String, String, String), Close }
+        let mut act = None;
+        let modal = ui_kit::dialog(ctx, "nitro_links", 560.0, |ui| {
+            ui_kit::dialog_title(ui, "My shared clips");
+            if let Some(e) = &self.nitro.links_error {
+                ui.label(theme::text(e, 12.5, W::Regular).color(theme::pal(ui).danger));
+            }
+            if entries.is_empty() {
+                ui_kit::dialog_text(ui, "No Nitro share links saved yet. Links you create with Share with a link will appear here.");
+            } else {
+                egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
+                    for e in &entries {
+                        let expired = e.expires_at.is_some_and(|x| x <= now);
+                        let state = if expired { "Expired".to_owned() } else if let Some(x) = e.expires_at { format!("Expires {}", crate::nitro_links::fmt_date(x)) } else { "No expiry".to_owned() };
+                        ui.horizontal(|ui| {
+                            ui.vertical(|ui| {
+                                ui.label(theme::text(&e.title, 13.5, W::Medium));
+                                ui.label(theme::text(format!("{} · {} · {}", crate::nitro_links::fmt_date(e.created_at), crate::nitro_links::fmt_size(e.size), state), 12.0, W::Regular).color(theme::pal(ui).text3));
+                            });
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                if Btn::new(Kind::DangerText, "Revoke").small().enabled(!revoking).show(ui).clicked() {
+                                    act = Some(Act::Revoke(e.id.clone(), e.server.clone(), e.token.clone()));
+                                }
+                                if Btn::ghost("Open").small().show(ui).clicked() { act = Some(Act::Open(e.url.clone())); }
+                                if Btn::ghost("Copy").small().show(ui).clicked() { act = Some(Act::Copy(e.url.clone())); }
+                            });
+                        });
+                        ui.add_space(8.0);
+                    }
+                });
+            }
+            ui_kit::dialog_buttons(ui, |ui| {
+                if ui.add(ui_kit::button("Close", false)).clicked() { act = Some(Act::Close); }
+            });
+        });
+        match act {
+            Some(Act::Copy(url)) => ctx.copy_text(url),
+            Some(Act::Open(url)) => { ctx.open_url(egui::OpenUrl::new_tab(url)); }
+            Some(Act::Revoke(id, server, token)) => {
+                self.nitro.links_error = None;
+                self.revoke_saved(id, server, token);
+            }
+            Some(Act::Close) => self.nitro.links_open = false,
+            None if modal.dismissed() => self.nitro.links_open = false,
             None => {}
         }
     }

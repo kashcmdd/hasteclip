@@ -1107,6 +1107,7 @@ impl App {
             use crate::links::LinkState;
             let pct = |f: f32| ((f * 100.0) as u32).min(99);
             let state = self.link_state(&clip.path);
+            let existing_link = matches!(state, Some(LinkState::Shared | LinkState::Behind));
             let (mark, upload) = match state {
                 Some(LinkState::Uploading(f)) => (Some((format!("{} {}%", icon::CLOUD_ARROW_UP, pct(f)), "Uploading for a link")), Some(f)),
                 Some(LinkState::Updating(f)) => (Some((format!("{} {}%", icon::CLOUD_ARROW_UP, pct(f)), "Updating its link to this version")), Some(f)),
@@ -1127,7 +1128,7 @@ impl App {
                 let r = pill(&painter, thumb_rect.left_bottom() + vec2(7.0, -7.0), Align2::LEFT_BOTTOM, &text);
                 left = r.right() + 5.0;
                 if ui.interact(r, resp.id.with("link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
-                    action = Some(Action::Share(clip.path.clone(), crate::library::ShareChoice::Link));
+                    action = Some(if existing_link { Action::OpenLink(clip.path.clone()) } else { Action::Share(clip.path.clone(), crate::library::ShareChoice::Link) });
                 }
             }
             // With cloud storage, only what isn't as usual: going up or coming
@@ -1565,6 +1566,7 @@ impl App {
                 }
             }
             Action::Share(p, choice) => self.share(frame, p, choice),
+            Action::OpenLink(p) => self.open_link_dialog(p),
             // Only what's here goes out: a clip only in the cloud is a
             // Download away (the button's on the toast).
             Action::DragOut(files, preview) => {

@@ -258,6 +258,8 @@ pub(crate) enum Action {
     /// Dragged clips were dropped here.
     Drop(Vec<PathBuf>, DropOn),
     Share(PathBuf, ShareChoice),
+    /// Open the existing share-link dialog for a clip without uploading.
+    OpenLink(PathBuf),
     /// Write these clips, with their edits, markers and collections, to a
     /// `.hasteclip` file (for another library).
     Export(Vec<PathBuf>),

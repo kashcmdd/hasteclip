@@ -67,6 +67,7 @@ mod linux_desktop;
 mod meter;
 mod moments;
 mod nav;
+mod nitro_links;
 mod nitro_share;
 mod nitrowake;
 mod picture;
@@ -1740,6 +1741,7 @@ impl eframe::App for App {
             || self.free_up.is_some()
             || self.link_dialog.is_some()
             || self.nitro.dialog.is_some()
+            || self.nitro.links_open
             || self.confirm_reset
             || self.close_dialog
             || self.setup_open
@@ -1797,6 +1799,7 @@ impl eframe::App for App {
         self.import_dialog(&ctx);
         self.link_dialog(&ctx);
         self.nitro_dialog(&ctx);
+        self.nitro_links_dialog(&ctx);
         self.plans_dialog(&ctx);
         self.close_dialog(&ctx);
         self.keys_dialog(&ctx);
