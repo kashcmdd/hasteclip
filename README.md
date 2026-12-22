@@ -21,6 +21,7 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
 | Nitro branding, Night Chart dark UI, glass panels, custom background | written; built and tested on the gaming PC | written; CI build/tests, not run | written; CI build/tests, not run |
 | Auto-updates from this fork's releases | written; Velopack from fork releases | code points at fork releases; no macOS artifacts published | code points at fork releases; no Linux artifacts published |
 | Share to Nitro (`clips.nitrocmd.app`) | written; built and tested on the gaming PC | written; CI build/tests, not run | written; CI build/tests, not run |
+| License gate (OpelaAuth `opela.nitrocmd.app`) | written; built and tested on the gaming PC | compiled but not run | compiled but not run |
 | NitroWake voice commands (`nitro …`) | written; built and tested on the gaming PC (Windows SAPI/System.Speech) | not provided (Windows-only speech engine) | not provided |
 
 ## What this fork changes
@@ -30,6 +31,15 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   removed for now; the app is dark-only. A custom background picture can be
   chosen in Settings → App; panels, sidebar, title bar and cards become frosted
   glass aligned with that picture.
+- **License gate.** The whole app is behind a NitroClip license key checked
+  against `https://opela.nitrocmd.app` (product `nitroclip`, OpelaAuth ONP
+  protocol over WSS). The key is bound to this PC (Windows MachineGuid +
+  computer/user/OS), stored in `%APPDATA%\hasteclip\license.json`, and kept
+  alive with a 20-second heartbeat; revoking or expiring the key locks the app
+  and stops clipping. A native Rust ONP client is in
+  `crates/app/src/license_client.rs`; the gate screen is `license.rs`.
+  The key is not logged. Manage keys in the panel at
+  `https://opela.nitrocmd.app`.
 - **Share to Nitro.** Uploads a browser-playable MP4 copy to the private share
   service at `https://clips.nitrocmd.app` with zero setup. Links play inline in
   Discord (`/<id>.mp4`) and show a styled page in browsers; the upload dialog

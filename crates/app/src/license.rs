@@ -1,0 +1,260 @@
+//! NitroClip licensing (OpelaAuth): the whole app stays behind a license gate
+//! until a key for the `nitroclip` product is verified against
+//! `opela.nitrocmd.app`.
+//!
+//! License keys and session tokens are never logged.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use eframe::egui;
+
+use crate::license_client::{Failure, connect_and_auth, load_key, store_key};
+use crate::theme::{self, W};
+use crate::ui_kit::{self, Btn};
+
+const HEARTBEAT_EVERY: Duration = Duration::from_secs(20);
+
+/// What the gate is doing right now.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Phase {
+    Checking,
+    Active {
+        #[allow(dead_code)]
+        expires_at: String,
+    },
+    Locked { error: Option<String> },
+}
+
+/// The app's license gate: persistent key, background verification and
+/// heartbeat, and the lock screen shown until the key is accepted.
+pub struct License {
+    state: Arc<Mutex<Phase>>,
+    key: String,
+    input: String,
+    stop: Option<Arc<AtomicBool>>,
+}
+
+/// Whether a license key was saved (so an auto-start can open the window
+/// instead of hiding in the tray while the key is checked).
+pub fn has_saved_key() -> bool {
+    load_key().is_some_and(|k| !k.trim().is_empty())
+}
+
+impl License {
+    /// Load a saved key (if any) and start verifying it in the background.
+    pub fn new(ctx: &egui::Context) -> Self {
+        let key = load_key().unwrap_or_default();
+        let phase = if key.is_empty() { Phase::Locked { error: None } } else { Phase::Checking };
+        let mut lic = Self {
+            state: Arc::new(Mutex::new(phase)),
+            input: key.clone(),
+            key,
+            stop: None,
+        };
+        if !lic.key.is_empty() {
+            lic.start(ctx);
+        }
+        lic
+    }
+
+    pub fn active(&self) -> bool {
+        matches!(&*self.state.lock().unwrap(), Phase::Active { .. })
+    }
+
+    pub fn phase(&self) -> Phase {
+        self.state.lock().unwrap().clone()
+    }
+
+    fn stop_worker(&mut self) {
+        if let Some(stop) = self.stop.take() {
+            stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    fn start(&mut self, ctx: &egui::Context) {
+        self.stop_worker();
+        let key = self.key.trim().to_owned();
+        if key.is_empty() {
+            return;
+        }
+        *self.state.lock().unwrap() = Phase::Checking;
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop = Some(stop.clone());
+        let state = self.state.clone();
+        let ctx = ctx.clone();
+        std::thread::spawn(move || worker(key, stop, state, ctx));
+    }
+
+    pub fn submit(&mut self, ctx: &egui::Context) {
+        let key = self.input.trim().to_owned();
+        if key.is_empty() {
+            return;
+        }
+        self.key = key;
+        self.start(ctx);
+    }
+
+    /// Draw the full-window lock screen while the license is not active.
+    pub fn ui(&mut self, ui: &mut egui::Ui, ctx: &egui::Context) {
+        let phase = self.phase();
+        let p = theme::pal(ui);
+        let screen = ui.max_rect();
+        ui.painter().rect_filled(screen, 0, p.base);
+        // A quiet Nitro Night Chart glow behind the card.
+        let glow = egui::Rect::from_center_size(screen.center(), egui::vec2(620.0, 360.0));
+        ui.painter().rect_filled(glow, 28.0, p.raise);
+        ui.scope_builder(
+            egui::UiBuilder::new().max_rect(egui::Rect::from_center_size(screen.center(), egui::vec2(500.0, 330.0))),
+            |ui| {
+                ui.vertical_centered(|ui| {
+                    ui.add_space(12.0);
+                    ui.label(theme::text("NitroClip", 30.0, W::Semibold).color(p.text));
+                    ui.add_space(4.0);
+                    ui.label(theme::text("License required", 14.0, W::Medium).color(p.primary));
+                    ui.add_space(10.0);
+                    ui.add(
+                        egui::Label::new(
+                            theme::text(
+                                "Enter a NitroClip license key to unlock the app. The key is bound to this PC and checked against opela.nitrocmd.app.",
+                                13.0,
+                                W::Regular,
+                            )
+                            .color(p.text2),
+                        )
+                        .wrap(),
+                    );
+                    ui.add_space(16.0);
+                    match &phase {
+                        Phase::Checking => {
+                            ui.label(theme::text("Checking your license…", 13.5, W::Medium).color(p.text));
+                            ui.add_space(8.0);
+                            ui.add(egui::Spinner::new().size(22.0));
+                            ui.add_space(12.0);
+                            if Btn::normal("Cancel").small().show(ui).clicked() {
+                                self.stop_worker();
+                                *self.state.lock().unwrap() = Phase::Locked { error: None };
+                            }
+                        }
+                        Phase::Active { .. } => {}
+                        Phase::Locked { error } => {
+                            let w = 360.0;
+                            let out = ui.allocate_ui(egui::vec2(w, ui_kit::CONTROL_H), |ui| {
+                                ui_kit::text_field(ui, &mut self.input, "XXXX-XXXX-XXXX-XXXX")
+                            });
+                            let entered = out.inner.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+                            if let Some(err) = error {
+                                ui.add_space(8.0);
+                                ui.add(egui::Label::new(theme::text(err, 12.5, W::Regular).color(p.danger)).wrap());
+                            }
+                            ui.add_space(12.0);
+                            if Btn::primary("Activate license").min_width(180.0).show(ui).clicked() || entered {
+                                self.submit(ctx);
+                            }
+                            ui.add_space(10.0);
+                            ui.label(
+                                theme::text("Lost your key or need to reset this device? Open opela.nitrocmd.app.", 11.5, W::Regular).color(p.text3),
+                            );
+                        }
+                    }
+                });
+            },
+        );
+    }
+}
+
+impl Drop for License {
+    fn drop(&mut self) {
+        self.stop_worker();
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Background verification + heartbeat
+// ---------------------------------------------------------------------------
+
+fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egui::Context) {
+    let set = |phase: Phase, state: &Arc<Mutex<Phase>>, ctx: &egui::Context| {
+        if !stop.load(Ordering::Relaxed) {
+            *state.lock().unwrap() = phase;
+            ctx.request_repaint();
+        }
+    };
+    let mut conn = match connect_and_auth(&key) {
+        Ok(v) => v,
+        Err(err) => {
+            set(Phase::Locked { error: Some(friendly_error(&err)) }, &state, &ctx);
+            return;
+        }
+    };
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    if let Err(err) = store_key(&key) {
+        log::warn!("license: couldn't save the key: {err}");
+    }
+    set(Phase::Active { expires_at: conn.1.expires_at.clone() }, &state, &ctx);
+
+    loop {
+        if !sleep_interruptible(&stop, HEARTBEAT_EVERY) || stop.load(Ordering::Relaxed) {
+            return;
+        }
+        match conn.0.heartbeat() {
+            Ok(()) => {}
+            Err(Failure::Remote(msg)) => {
+                set(Phase::Locked { error: Some(msg) }, &state, &ctx);
+                return;
+            }
+            Err(Failure::Transport(_)) => {
+                // One reconnect for a dropped connection or Wi-Fi blip; an
+                // invalid/revoked key will fail authentication and lock.
+                match connect_and_auth(&key) {
+                    Ok(v) => {
+                        conn = v;
+                        set(Phase::Active { expires_at: conn.1.expires_at.clone() }, &state, &ctx);
+                    }
+                    Err(err) => {
+                        set(Phase::Locked { error: Some(friendly_error(&err)) }, &state, &ctx);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn sleep_interruptible(stop: &AtomicBool, dur: Duration) -> bool {
+    let mut left = dur;
+    while left > Duration::ZERO {
+        if stop.load(Ordering::Relaxed) {
+            return false;
+        }
+        let step = left.min(Duration::from_millis(500));
+        std::thread::sleep(step);
+        left = left.saturating_sub(step);
+    }
+    !stop.load(Ordering::Relaxed)
+}
+
+fn friendly_error(err: &str) -> String {
+    let lower = err.to_ascii_lowercase();
+    if lower.contains("invalid license key") {
+        "That license key isn't valid for NitroClip.".into()
+    } else if lower.contains("device_limit") {
+        "This key is already bound to another PC. Reset its devices in the Opela panel first.".into()
+    } else if lower.contains("revoked") || lower.contains("suspended") || lower.contains("expired") {
+        format!("License unavailable: {err}")
+    } else if lower.contains("failed to connect")
+        || lower.contains("connection")
+        || lower.contains("dns")
+        || lower.contains("timed out")
+        || lower.contains("tcp")
+        || lower.contains("websocket")
+    {
+        "Couldn't reach the license server. Check your internet connection and try again.".into()
+    } else {
+        err.to_owned()
+    }
+}
+

@@ -46,6 +46,10 @@ ureq = { version = "3.4.2", features = ["json"] }
 zip = { version = "9.0.1", default-features = false }
 egui-phosphor = { version = "0.14", default-features = false, features = ["fill", "regular"] }
 aes-gcm = "0.10"
+# NitroClip licensing (OpelaAuth ONP over WSS): pure Rust everywhere.
+ring = "0.17"
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+tungstenite = { version = "0.30", default-features = false, features = ["handshake", "rustls-tls-webpki-roots"] }
 
 # Dragging a clip out of the window as a file. Its Linux side needs a GTK
 # window, which eframe doesn't have.

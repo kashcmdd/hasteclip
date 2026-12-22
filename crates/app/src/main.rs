@@ -48,6 +48,8 @@ mod game_events;
 mod games;
 mod osu_plays;
 mod library;
+mod license;
+mod license_client;
 mod library_view;
 mod library_grid;
 mod links;
@@ -222,11 +224,10 @@ fn main() -> eframe::Result<()> {
     // open its window then (Settings' Start in the tray), so the settings
     // are read before the window opens.
     let settings = RecordSettings::load();
-    #[cfg(windows)]
-    if !test_instance {
-        nitrowake::sync(settings.nitro_wake_enabled, settings.nitro_wake_sensitivity.min_confidence(), settings.nitro_wake_allow_destructive);
-    }
-    let background = std::env::args().any(|a| a == autostart::BACKGROUND) && settings.start_in_tray && tray::available();
+    // While a license hasn't been accepted yet, the app opens its window so the
+    // gate is visible instead of hiding in the tray. NitroWake starts only
+    // after the gate unlocks (see App::logic).
+    let background = std::env::args().any(|a| a == autostart::BACKGROUND) && settings.start_in_tray && tray::available() && license::has_saved_key();
     logfile::header(background, &settings.output_dir);
     // Before anything talks to the desktop portal (screen capture, shortcuts),
     // which wants to know who we are, and needs our `.desktop` file for that.
@@ -849,6 +850,10 @@ struct App {
     /// The game being clipped, for Discord: its app's id, the game, and when
     /// we last checked it's still open.
     clipped_game: Option<(String, discord::Game, Instant)>,
+    /// The license gate: whole app hidden behind it until a valid NitroClip key is accepted.
+    license: license::License,
+    license_started: bool,
+    start_buffer_when_licensed: bool,
     /// What's in focus while capturing, for the folder clips go in.
     games: games::Tracker,
     /// Record whole sessions: when a game on the list opens and closes.
@@ -891,6 +896,7 @@ impl App {
         // Assets of clips deleted in Finder go to the Bin.
         store::sweep_orphans(&settings.output_dir, &clips);
         let live_audio = capture::mixer::LiveAudio::new();
+        let license = license::License::new(&ctx);
         let service = CaptureService::new(live_audio.clone());
         let games = games::Tracker::new();
         let quick_save = service.quick_save(games.clone());
@@ -1085,6 +1091,9 @@ impl App {
             steam: steam_recording::Watcher::new(),
             steam_pause: Default::default(),
             presence_since: None,
+            license,
+            license_started: false,
+            start_buffer_when_licensed: false,
         };
         // A new install starts with the computer from its first launch (see
         // `autostart::new_install`). Saved at once, so the next launch knows
@@ -1213,14 +1222,9 @@ impl App {
         // Input Monitoring allowed: shortcuts work while a game holds the screen too.
         #[cfg(target_os = "macos")]
         app.start_key_tap();
-        // Never miss a moment: arm the buffer on launch (unless it can't work
-        // yet, or the permissions screen is up: it starts when that closes).
-        if app.settings.auto_start_buffer && !open_sources && !open_review && !app.setup_open && app.permission != capture::Permission::Denied {
-            app.start_clipping_at_launch();
-        }
-        if demo::on() && demo::clipping_from_start() {
-            app.start_replay_buffer();
-        }
+        // Never miss a moment: arm the buffer when the license gate unlocks
+        // (unless it can't work yet, or the permissions screen is up).
+        app.start_buffer_when_licensed = app.settings.auto_start_buffer && !open_sources && !open_review && !app.setup_open;
         app
     }
 
@@ -1606,6 +1610,20 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         shell::keep_window_buttons(frame);
         let ctx = ui.ctx().clone();
+        if !self.license.active() {
+            #[cfg(target_os = "windows")]
+            if !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
+                egui::Panel::top("window_titlebar")
+                    .resizable(false)
+                    .show_separator_line(false)
+                    .exact_size(shell::TITLEBAR_H)
+                    .frame(egui::Frame::NONE)
+                    .show(ui, |ui| shell::window_titlebar(ui));
+            }
+            egui::CentralPanel::default().frame(egui::Frame::NONE).show(ui, |ui| self.license.ui(ui, &ctx));
+            ctx.request_repaint_after(Duration::from_millis(120));
+            return;
+        }
         let mut laps = Laps::start();
         // Debug log: playing a clip, a long wait between one UI update
         // starting and the next (the update itself is timed by `laps`; this
@@ -1848,6 +1866,28 @@ impl eframe::App for App {
     /// in the tray): shortcuts, voice, capture events, saves and uploads,
     /// and once a second the library, the game, Discord and the settings.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if !self.license.active() {
+            if self.license_started {
+                self.license_started = false;
+                self.stop_clipping();
+                self.stop_recording();
+            }
+            ctx.request_repaint_after(Duration::from_millis(150));
+            return;
+        }
+        if !self.license_started {
+            self.license_started = true;
+            #[cfg(windows)]
+            if !test_instance() {
+                nitrowake::sync(self.settings.nitro_wake_enabled, self.settings.nitro_wake_sensitivity.min_confidence(), self.settings.nitro_wake_allow_destructive);
+            }
+            if self.start_buffer_when_licensed && self.permission != capture::Permission::Denied {
+                self.start_clipping_at_launch();
+            }
+            if demo::on() && demo::clipping_from_start() {
+                self.start_replay_buffer();
+            }
+        }
         // From the first frame, so the press that starts a drag out is heard.
         #[cfg(target_os = "linux")]
         crate::wayland_drag::prepare(_frame);

@@ -128,6 +128,7 @@ jobs:
           NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-21; see NOTICE.md.
           - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
           - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
+          - License gate: whole app requires a NitroClip key from https://opela.nitrocmd.app (device-bound, 20s heartbeat).
           - Dark-only Night Chart UI with frosted-glass panels over a custom background.
           - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
           - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
