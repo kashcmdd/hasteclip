@@ -40,6 +40,10 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   `crates/app/src/license_client.rs`; the gate screen is `license.rs`.
   The key is not logged. Manage keys in the panel at
   `https://opela.nitrocmd.app`.
+- **Cloud storage and upstream account hidden for now.** The Settings Account
+  and Cloud storage panes are removed; automatic cloud backup is disabled and
+  no upstream account is loaded. Official-build license gating is separate
+  from the fork's Nitro sharing.
 - **Share to Nitro.** Uploads a browser-playable MP4 copy to the private share
   service at `https://clips.nitrocmd.app` with zero setup. Links play inline in
   Discord (`/<id>.mp4`) and show a styled page in browsers; the upload dialog

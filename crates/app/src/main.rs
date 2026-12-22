@@ -2222,7 +2222,6 @@ impl App {
         self.pump_links();
         self.pump_nitro();
         let t0 = Instant::now();
-        self.pump_cloud(ctx);
         player::slow("cloud work", t0);
         // Every frame, not just while the Sources page draws: leaving the page must
         // stop the meters' capture, or macOS keeps showing its recording indicator.

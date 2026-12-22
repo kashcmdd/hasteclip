@@ -99,6 +99,7 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Auto clip names: "Game - detail - length" (e.g. Counter-Strike 2 - 3 kills on Mirage - 0m 30s) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch.
 - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
 - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
+- Settings Account and Cloud storage panes removed for now; cloud backup disabled; upstream account not loaded.
 - Share to Nitro uploads a browser copy to https://clips.nitrocmd.app with zero setup, progress/Cancel, optional expiry (30 days default), vertical 9:16 copy, saved links and revoke. Upload tokens only go over HTTPS or private-network HTTP; temp curl configs are cleaned up on every path.
 - Security: clip-import limits (including actual unpacked bytes) and media/asset allow-list; curl absolute System32 path; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
 NOTES

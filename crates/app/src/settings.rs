@@ -1858,7 +1858,7 @@ impl Default for RecordSettings {
             nitro_wake_setup_asked: true,
             nitro_wake_sensitivity: WakeSensitivity::Medium,
             nitro_wake_allow_destructive: false,
-            cloud_backup: true,
+            cloud_backup: false,
             keep_local_days: None,
             library_sort: LibrarySort::Newest,
             theme: Theme::Dark,
@@ -2237,6 +2237,8 @@ impl RecordSettings {
         if s.save_sound.sound == "horse" {
             s.save_sound.sound = "chime".into();
         }
+        // Cloud storage is removed for now: don't keep backing up to upstream.
+        s.cloud_backup = false;
         s.upgrade_capture();
         s.upgrade_webcams();
         s.upgrade_scenes();

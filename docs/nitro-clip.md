@@ -44,6 +44,9 @@ used as this fork's branding.
   launch to the new scheme; manually renamed clips stay untouched, and
   collections, moments, shared links and saved Nitro links follow renamed
   files.
+- **Cloud and account panes hidden for now.** Upstream HasteClip account
+  sign-in, plans/billing and Cloud storage are removed from Settings; cloud
+  backup is disabled so the fork does not upload to upstream HasteClip cloud.
 - **NitroWake.** Bundled Windows-only listener (`wake/`, .NET 9
   System.Speech, offline) bundled in the installer/portable zip and started
   hidden by NitroClip while the app is open (no Run key is registered by the
