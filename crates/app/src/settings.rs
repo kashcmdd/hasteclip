@@ -2187,17 +2187,17 @@ pub fn fps_choices(hz: Option<u32>) -> Vec<u32> {
 /// encoder takes 1080p at up to ~540 fps (2 ms a frame, one at a time).
 pub const MAX_FPS: u32 = 600;
 
-/// `~/Movies/hasteclip` on macOS, the platform video dir elsewhere, falling back
+/// `~/Movies/nitroclip` on macOS, the platform video dir elsewhere, falling back
 /// to the current dir if none is known.
 pub fn default_output_dir() -> PathBuf {
     dirs::video_dir()
         .or_else(dirs::home_dir)
         .unwrap_or_else(|| PathBuf::from("."))
-        .join("hasteclip")
+        .join("nitroclip")
 }
 
 fn settings_path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("hasteclip").join("settings.json"))
+    dirs::config_dir().map(|d| d.join("nitroclip").join("settings.json"))
 }
 
 /// Dev aid: `HASTECLIP_SETTINGS=<file>` loads the settings from that file
@@ -3599,7 +3599,7 @@ mod new_install_tests {
         let dir = std::env::temp_dir().join(format!("hc-new-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let (settings, clips) = (dir.join("settings.json"), dir.join("hasteclip"));
+        let (settings, clips) = (dir.join("settings.json"), dir.join("nitroclip"));
         assert!(new_install(Some(&settings), &clips));
         assert!(!new_install(None, &clips), "nowhere to keep settings, so no telling");
         std::fs::create_dir_all(&clips).unwrap();

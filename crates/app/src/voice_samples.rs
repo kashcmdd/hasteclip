@@ -115,7 +115,7 @@ pub fn dir() -> Option<PathBuf> {
     if let Some(d) = TEST_DIR.lock().unwrap().clone() {
         return Some(d);
     }
-    dirs::data_local_dir().map(|d| d.join("hasteclip").join("voice-samples"))
+    dirs::data_local_dir().map(|d| d.join("nitroclip").join("voice-samples"))
 }
 
 fn paths(id: &str) -> Option<(PathBuf, PathBuf)> {

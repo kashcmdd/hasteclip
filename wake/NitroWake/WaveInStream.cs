@@ -149,7 +149,9 @@ public sealed class WaveInStream : Stream
     {
         try
         {
-            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "hasteclip", "settings.json");
+            var path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "nitroclip", "settings.json");
+            if (!File.Exists(path))
+                path = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "hasteclip", "settings.json");
             if (!File.Exists(path)) return null;
             using var doc = JsonDocument.Parse(File.ReadAllText(path));
             if (!doc.RootElement.TryGetProperty("audio_sources", out var arr) || arr.ValueKind != JsonValueKind.Array) return null;

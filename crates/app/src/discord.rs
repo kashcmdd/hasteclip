@@ -237,7 +237,7 @@ impl KnownGame {
 }
 
 fn games_cache() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("hasteclip").join("discord-games-4.json"))
+    dirs::cache_dir().map(|d| d.join("nitroclip").join("discord-games-4.json"))
 }
 
 /// Discord's games, from our cache while it's fresh, else downloaded (and cached).

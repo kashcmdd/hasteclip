@@ -66,9 +66,10 @@ pub enum LayerSource {
 }
 
 /// Whether this platform can show a web page as a layer: WebView2 on
-/// Windows, WebKit on macOS (both part of the system), Chromium's engine
-/// on Linux, fetched the first time a page is shown ([`browser_engine`]).
-pub const BROWSER: bool = cfg!(any(target_os = "windows", target_os = "macos", target_os = "linux"));
+/// Windows and WebKit on macOS (both part of the system). Linux is disabled
+/// for now: its CEF engine was fetched at runtime from upstream HasteClip
+/// releases; NitroClip will host/ship its own engine before enabling it again.
+pub const BROWSER: bool = cfg!(any(target_os = "windows", target_os = "macos"));
 
 /// Where the engine that draws web pages stands.
 #[derive(Debug, Clone, PartialEq)]

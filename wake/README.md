@@ -6,7 +6,7 @@
 `nitro mute/unmute my mic`, and timed saves for any 1–120 seconds or minutes
 (`nitro clip 30 seconds`, `nitro save the last 45 seconds`,
 `nitro clip ninety nine seconds`). It sends the matching request to NitroClip's
-local control API on `127.0.0.1:52131`. It uses .NET's `System.Speech`
+local control API on `127.0.0.1:52132`. It uses .NET's `System.Speech`
 (Windows SAPI) with a custom grammar plus dictation fallback: no cloud, no audio
 leaves the PC, no model training, no Python runtime, no GPU work.
 

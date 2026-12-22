@@ -25,7 +25,7 @@ use super::web_host::ENGINE_ENV;
 pub(crate) const CEF_VERSION: &str = "156.0.26";
 
 /// GitHub's API for the repo's releases, newest first.
-const RELEASES: &str = "https://api.github.com/repos/hasteclip/hasteclip/releases?per_page=30";
+const RELEASES: &str = "https://api.github.com/repos/kashcmdd/hasteclip/releases?per_page=30";
 
 /// The engine's download, as a release has it.
 pub(crate) fn asset() -> String {
@@ -55,7 +55,7 @@ pub(crate) fn data_dir() -> Option<PathBuf> {
 
 /// The folder engines are unpacked in.
 fn root() -> Option<PathBuf> {
-    Some(data_dir()?.join("hasteclip").join("web-engine"))
+    Some(data_dir()?.join("nitroclip").join("web-engine"))
 }
 
 /// The engine's folder, if it's here.

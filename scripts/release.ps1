@@ -9,7 +9,8 @@
 # Needs Rust, and `vpk` (dotnet tool install -g vpk --version 1.2.161).
 param(
     [Parameter(Mandatory)][string]$Version,
-    [string]$WakeExe = ''
+    [string]$WakeExe = '',
+    [string]$SignParams = ''
 )
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
@@ -83,6 +84,22 @@ if ($env:GITHUB_TOKEN) {
     }
 }
 
+$packArgs = @(
+    'pack',
+    '--packId', 'NitroClip',
+    '--packVersion', $Version,
+    '--packDir', $stage,
+    '--mainExe', 'hasteclip.exe',
+    '--runtime', 'win-x64',
+    '--packTitle', 'NitroClip',
+    '--packAuthors', 'Nitro homelab (HasteClip by Kaillr)',
+    '--icon', 'crates\app\assets\icon.ico',
+    '--outputDir', $out
+)
+if ($SignParams) { $packArgs += @('--signParams', $SignParams) }
+& vpk @packArgs
+if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
+<# old pack command
 vpk pack `
     --packId NitroClip `
     --packVersion $Version `
@@ -93,3 +110,4 @@ vpk pack `
     --packAuthors "Nitro homelab (HasteClip by Kaillr)" `
     --icon crates\app\assets\icon.ico `
     --outputDir $out
+#>

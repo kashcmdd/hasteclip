@@ -667,7 +667,7 @@ fn saved_path() -> Option<PathBuf> {
         return Some(PathBuf::from(p));
     }
     let name = if real_server() { "account.json" } else { "account-dev.json" };
-    dirs::config_dir().map(|d| d.join("hasteclip").join(name))
+    dirs::config_dir().map(|d| d.join("nitroclip").join(name))
 }
 
 fn secret_name() -> String {

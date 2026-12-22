@@ -24,7 +24,7 @@ enum Loaded {
 }
 
 fn folder() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("hasteclip").join("background"))
+    dirs::config_dir().map(|d| d.join("nitroclip").join("background"))
 }
 
 fn cache_id() -> Id {

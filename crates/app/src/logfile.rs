@@ -34,7 +34,7 @@ pub fn dir() -> Option<PathBuf> {
     #[cfg(target_os = "macos")]
     return dirs::home_dir().map(|h| h.join("Library").join("Logs").join("HasteClip"));
     #[allow(unreachable_code)]
-    dirs::data_local_dir().map(|d| d.join("hasteclip").join("logs"))
+    dirs::data_local_dir().map(|d| d.join("nitroclip").join("logs"))
 }
 
 /// The file of the session `back` sessions ago (0: this one).

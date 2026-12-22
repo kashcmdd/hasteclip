@@ -110,7 +110,7 @@ pub(crate) fn connect_and_auth(key: &str) -> Result<(OnpClient, AuthInfo), Failu
 const KEYCHAIN_NAME: &str = "license-key";
 
 fn key_path() -> Option<std::path::PathBuf> {
-    dirs::config_dir().map(|d| d.join("hasteclip").join("license.json"))
+    dirs::config_dir().map(|d| d.join("nitroclip").join("license.json"))
 }
 
 pub(crate) fn load_key() -> Option<String> {

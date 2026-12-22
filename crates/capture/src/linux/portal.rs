@@ -107,7 +107,7 @@ fn state_file() -> Option<PathBuf> {
         .map(PathBuf::from)
         .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/state")))?;
-    Some(base.join("hasteclip").join("screencast"))
+    Some(base.join("nitroclip").join("screencast"))
 }
 
 /// Two lines: the restore token (may be empty), and `WIDTHxHEIGHT`.

@@ -1048,7 +1048,7 @@ pub(crate) fn forget_anonymous_token() {
 /// file of its own, so trying one out never touches the real token.
 fn token_path() -> Option<PathBuf> {
     let name = if std::env::var_os("HASTECLIP_API").is_some() { "share-dev.json" } else { "share.json" };
-    dirs::config_dir().map(|d| d.join("hasteclip").join(name))
+    dirs::config_dir().map(|d| d.join("nitroclip").join(name))
 }
 
 /// The server's own words for what went wrong (`{"error": "…"}`).

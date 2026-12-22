@@ -11,12 +11,11 @@ a script).
 
 The code is `crates/app/src/control.rs`.
 
-NitroClip uses the same control port as upstream HasteClip (`52131`), so the
-two apps cannot run side by side on one account.
+NitroClip uses its own control port (`52132`) and `nitroclip` config/data folders, separate from upstream HasteClip (`52131`/`hasteclip`).
 
 ## Connecting
 
-1. Open a TCP connection to `127.0.0.1:52131`. It's the port NitroClip
+1. Open a TCP connection to `127.0.0.1:52132`. It's the port NitroClip
    already holds so that only one copy of it runs.
 2. Write the four bytes `ctrl`.
 3. From then on, each side writes one JSON object per line (UTF-8, ending in
@@ -144,7 +143,7 @@ From Python:
 ```python
 import json, socket
 
-s = socket.create_connection(("127.0.0.1", 52131))
+s = socket.create_connection(("127.0.0.1", 52132))
 s.sendall(b'ctrl{"hello":2,"client":"example"}\n')
 lines = s.makefile()
 print(lines.readline())  # NitroClip's hello

@@ -339,7 +339,7 @@ fn start_host(dir: &Path, no_sandbox: bool) -> Result<Arc<Conn>> {
         Some(exe) => exe.into(),
         None => std::env::current_exe().context("no path to the app")?,
     };
-    let base = web_engine::data_dir().context("no home folder")?.join("hasteclip");
+    let base = web_engine::data_dir().context("no home folder")?.join("nitroclip");
     let data = base.join("web-pages");
     let _ = std::fs::create_dir_all(&data);
     let _ = std::fs::create_dir_all(base.join("logs"));

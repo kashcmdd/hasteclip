@@ -36,10 +36,10 @@ use crate::settings::GameTitles;
 
 /// Where CS2 and Dota 2 post their state. Fixed: it's written into their
 /// config files. (Picked to be unlikely to clash; nothing special about it.)
-const GSI_PORT: u16 = 52130;
+const GSI_PORT: u16 = 52129;
 /// Sent back by the games with each post, so stray local posts are ignored.
-const GSI_TOKEN: &str = "hasteclip";
-const CFG_NAME: &str = "gamestate_integration_hasteclip.cfg";
+const GSI_TOKEN: &str = "nitroclip";
+const CFG_NAME: &str = "gamestate_integration_nitroclip.cfg";
 /// Events older than this are dropped (longer than any replay buffer; a
 /// recording's summary only needs its kills, kept up to the cap).
 const KEEP: Duration = Duration::from_secs(4 * 3600);
@@ -314,13 +314,15 @@ fn cfg_text(game: Game) -> String {
     };
     let data: String = data.iter().map(|d| format!("        \"{d}\" \"1\"\n")).collect();
     format!(
-        "\"HasteClip\"\n{{\n    \"uri\" \"http://127.0.0.1:{GSI_PORT}/{path}\"\n    \"timeout\" \"1.0\"\n    \"buffer\" \"0.1\"\n    \"throttle\" \"0.1\"\n    \"heartbeat\" \"30.0\"\n    \"auth\"\n    {{\n        \"token\" \"{GSI_TOKEN}\"\n    }}\n    \"data\"\n    {{\n{data}    }}\n}}\n"
+        "\"NitroClip\"\n{{\n    \"uri\" \"http://127.0.0.1:{GSI_PORT}/{path}\"\n    \"timeout\" \"1.0\"\n    \"buffer\" \"0.1\"\n    \"throttle\" \"0.1\"\n    \"heartbeat\" \"30.0\"\n    \"auth\"\n    {{\n        \"token\" \"{GSI_TOKEN}\"\n    }}\n    \"data\"\n    {{\n{data}    }}\n}}\n"
     )
 }
 
 /// Write (`on`) or remove our config file in a game's config folder.
 fn set_cfg(dir: &Path, game: Game, on: bool) -> std::io::Result<()> {
     let file = dir.join(CFG_NAME);
+    // Remove the old fork config if it was left behind from before the rename.
+    let _ = std::fs::remove_file(dir.join("gamestate_integration_hasteclip.cfg"));
     if !on {
         return match std::fs::remove_file(&file) {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),

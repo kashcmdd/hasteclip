@@ -831,7 +831,7 @@ pub(crate) fn download(id: &str, lib: &Path, to: &Path, recorded: Option<std::ti
 /// Where clips played from the cloud are kept, so playing one again (or
 /// scrubbing through it) is as quick as for any clip.
 fn cache_dir() -> PathBuf {
-    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("hasteclip").join("cloud")
+    dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("nitroclip").join("cloud")
 }
 
 /// Cloud clip `id`, played before: its copy here.

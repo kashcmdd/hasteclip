@@ -9,12 +9,12 @@ public sealed record SaveReply(bool Ok, string? Why);
 
 /// <summary>
 /// Minimal client for NitroClip's local control API (docs/control.md): connect
-/// to 127.0.0.1:52131, write "ctrl", say hello, ask for save_clip, and wait for
+/// to 127.0.0.1:52132, write "ctrl", say hello, ask for save_clip, and wait for
 /// the reply line. The socket is loopback-only and carries no audio.
 /// </summary>
 public static class ControlClient
 {
-    public const int DefaultPort = 52131;
+    public const int DefaultPort = 52132;
 
     public static Task<SaveReply> SaveClipAsync(int port = DefaultPort, CancellationToken ct = default)
         => RequestAsync("{\"id\":1,\"do\":\"save_clip\"}", port, ct);

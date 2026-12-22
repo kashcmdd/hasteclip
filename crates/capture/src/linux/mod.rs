@@ -107,25 +107,11 @@ use image::Canvas;
 /// Where the engine drawing web pages stands (`crate::layers::browser_engine`):
 /// fetched now if it isn't here yet.
 pub(crate) fn browser_engine() -> crate::layers::BrowserEngine {
-    use crate::layers::BrowserEngine;
-    use web_engine::Engine;
-    match web_engine::status() {
-        Engine::Missing => {
-            web_engine::ensure();
-            BrowserEngine::Fetching { got: 0, total: None }
-        }
-        Engine::Fetching { got, total } => BrowserEngine::Fetching { got, total },
-        Engine::Unpacking => BrowserEngine::Unpacking,
-        Engine::Ready(_) => BrowserEngine::Ready,
-        Engine::Failed(why) => BrowserEngine::Failed(why),
-    }
+    crate::layers::BrowserEngine::Failed("Web pages are disabled on Linux in NitroClip for now".into())
 }
 
-/// After a failure: the engine fetched again, or started again.
-pub(crate) fn retry_browser_engine() {
-    web_engine::retry();
-    web::retry_now();
-}
+/// After a failure: nothing to retry while web pages are disabled.
+pub(crate) fn retry_browser_engine() {}
 
 /// CLOCK_MONOTONIC in seconds: PipeWire's clock, and so every timestamp's.
 pub(crate) fn host_now() -> f64 {

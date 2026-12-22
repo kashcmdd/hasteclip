@@ -107,7 +107,7 @@ pub fn id_of(sound: &CustomSound) -> String {
 }
 
 fn sounds_dir() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("hasteclip").join("sounds"))
+    dirs::config_dir().map(|d| d.join("nitroclip").join("sounds"))
 }
 
 enum Source<'a> {
@@ -244,10 +244,9 @@ mod tests {
 
     #[test]
     fn builtins_decode() {
-        let h = decode(Source::Bytes(HORSE)).unwrap();
-        let secs = h.len() as f64 / 2.0 / RATE as f64;
-        assert!((1.4..1.7).contains(&secs), "{secs}");
-        assert!(h.iter().any(|x| x.abs() > 0.05), "not silent");
-        assert!(chime().iter().all(|x| x.abs() <= 1.0));
+        let c = chime();
+        assert!(!c.is_empty());
+        assert!(c.iter().any(|x| x.abs() > 0.05), "not silent");
+        assert!(c.iter().all(|x| x.abs() <= 1.0));
     }
 }

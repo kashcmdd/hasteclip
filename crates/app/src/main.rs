@@ -105,6 +105,7 @@ mod transfer;
 mod time_field;
 mod ui_kit;
 mod update;
+mod update_sign;
 #[cfg(target_os = "macos")]
 mod update_mac;
 mod upload_watch;
@@ -132,6 +133,49 @@ use handoff::Handoff;
 use service::{CaptureService, Evt};
 use settings::{RecordSettings, SourceKind, VideoCodec};
 
+fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        let target = to.join(entry.file_name());
+        if kind.is_dir() {
+            copy_dir_all(&entry.path(), &target)?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), target)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy `<base>/hasteclip` to `<base>/nitroclip` once, if the new folder
+/// doesn't exist yet. Uses a temporary folder + rename so an interrupted
+/// copy never looks complete.
+fn migrate_one_legacy_dir(base: &std::path::Path) {
+    let old = base.join("hasteclip");
+    let new = base.join("nitroclip");
+    if !old.is_dir() || new.exists() {
+        return;
+    }
+    let tmp = base.join("nitroclip.migrating");
+    let _ = std::fs::remove_dir_all(&tmp);
+    if copy_dir_all(&old, &tmp).is_ok() && std::fs::rename(&tmp, &new).is_err() {
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+}
+
+fn migrate_legacy_dirs() {
+    let mut bases: Vec<PathBuf> = Vec::new();
+    for dir in [dirs::config_dir(), dirs::cache_dir(), dirs::data_local_dir(), dirs::data_dir()].into_iter().flatten() {
+        if !bases.iter().any(|b| b == &dir) {
+            bases.push(dir);
+        }
+    }
+    for base in bases {
+        migrate_one_legacy_dir(&base);
+    }
+}
+
 fn main() -> eframe::Result<()> {
     // Started again by itself to draw web pages (the web page host, or one
     // of Chromium's own processes under it): does only that, and exits.
@@ -145,10 +189,6 @@ fn main() -> eframe::Result<()> {
     if capture::linux::kde_stream_helper() {
         return Ok(());
     }
-    // Everything logged from here on is timed and kept (see
-    // `capture::logging`): to the terminal, and once it's started, the log
-    // file. `HASTECLIP_LOG` can ask for more.
-    capture::logging::start(std::env::var("HASTECLIP_LOG").ok().as_deref());
     // A development test instance (opened on a page or clip by a dev hook)
     // runs beside the real one, and leaves its single-instance lock, its log
     // and its kept files alone.
@@ -156,6 +196,16 @@ fn main() -> eframe::Result<()> {
         let k = k.to_string_lossy();
         ["HASTECLIP_OPEN_", "HASTECLIP_DEMO_", "HASTECLIP_LIBRARY", "HASTECLIP_SETTINGS"].iter().any(|p| k.starts_with(p))
     });
+    // One-time move from the old shared `hasteclip` config/cache/local-data
+    // folders to NitroClip's own `nitroclip` folders, before settings, logs
+    // or the license key are read/written.
+    if !test_instance {
+        migrate_legacy_dirs();
+    }
+    // Everything logged from here on is timed and kept (see
+    // `capture::logging`): to the terminal, and once it's started, the log
+    // file. `HASTECLIP_LOG` can ask for more.
+    capture::logging::start(std::env::var("HASTECLIP_LOG").ok().as_deref());
     // An installed app has no console: what it logs goes to its log file
     // (`HASTECLIP_LOG` does the same in a development build, or a test
     // instance, to check it). Not yet while another HasteClip runs: a log

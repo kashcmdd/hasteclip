@@ -29,7 +29,7 @@ pub struct SavedLink {
 }
 
 fn path() -> Option<PathBuf> {
-    dirs::config_dir().map(|d| d.join("hasteclip").join("nitro_links.json"))
+    dirs::config_dir().map(|d| d.join("nitroclip").join("nitro_links.json"))
 }
 
 pub fn load() -> Vec<SavedLink> {

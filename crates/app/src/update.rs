@@ -287,8 +287,42 @@ fn run(m: velopack::UpdateManager, shared: Arc<Mutex<Shared>>, check_now: mpsc::
             }
         }
         set(Status::Checking);
+        // Authenticate the latest release before letting Velopack trust its
+        // feed: verify the signed manifest, then check the feed file's hash.
+        let signed = match crate::update_sign::latest("kashcmdd/hasteclip") {
+            Ok(m) => m,
+            Err(e) => {
+                told.now(format!("failed: {e}"), true);
+                set(Status::Failed(format!("Couldn't verify the update release: {e}")));
+                wait = RETRY_AFTER;
+                continue;
+            }
+        };
+        if let Err(e) = (|| -> Result<(), String> {
+            let nupkg = format!("NitroClip-{}-full.nupkg", signed.version);
+            crate::update_sign::expected_sha(&signed, &nupkg)?;
+            let feed_name = "releases.win.json";
+            let expected = crate::update_sign::expected_sha(&signed, feed_name)?;
+            let feed_url = format!("https://github.com/kashcmdd/hasteclip/releases/download/v{}/{feed_name}", signed.version);
+            let feed = crate::update_sign::get_bytes(&feed_url)?;
+            if !crate::update_sign::sha256_hex(&feed).eq_ignore_ascii_case(expected) {
+                return Err("the update feed doesn't match the signed release".into());
+            }
+            Ok(())
+        })() {
+            told.now(format!("failed: {e}"), true);
+            set(Status::Failed(format!("Couldn't verify the update release: {e}")));
+            wait = RETRY_AFTER;
+            continue;
+        }
         let update = match m.check_for_updates() {
             Ok(velopack::UpdateCheck::UpdateAvailable(info)) => {
+                if info.TargetFullRelease.Version != signed.version {
+                    told.now("failed: update feed doesn't match the signed release".into(), true);
+                    set(Status::Failed("The update feed doesn't match the signed release".into()));
+                    wait = RETRY_AFTER;
+                    continue;
+                }
                 log::info!("update check: {} is out, downloading it", info.TargetFullRelease.Version);
                 info
             }

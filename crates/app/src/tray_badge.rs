@@ -141,7 +141,7 @@ mod tests {
         let load = |png: &[u8]| image::load_from_memory(png).unwrap().to_rgba8();
         let glyph = load(include_bytes!("../assets/tray-mac.png"));
         let dot = load(include_bytes!("../assets/tray-mac-dot.png"));
-        assert_eq!(glyph.dimensions(), horse.dimensions());
+        assert_eq!(glyph.dimensions(), dot.dimensions());
         for dark in [false, true] {
             let pal = if dark { &crate::theme::DARK } else { &crate::theme::LIGHT };
             let fg = if dark { [255; 3] } else { [0; 3] };

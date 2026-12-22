@@ -95,6 +95,8 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
 - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
 - Dark-only Night Chart UI; custom background gets real frosted-glass panels/sidebar/titlebar/cards.
+- Updates: release assets now include a signed Ed25519 manifest (`NitroClip-release.json` + `.sig`) verified by the updater before trusting a release/feed. Windows Authenticode signing is supported via optional `VPK_SIGN_PARAMS` (no certificate bundled yet).
+- Separate NitroClip data: config/local/cache migrated once from `hasteclip` to `nitroclip`; control port 52132, GSI port 52129; default clips folder `Videos/nitroclip`; Linux web pages disabled (no upstream CEF fetch).
 - License gate: offline launch retries with backoff; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash; upstream Account/billing pane hidden for NitroClip.
 - Auto clip names: "Game - detail - length" (e.g. Counter-Strike 2 - 3 kills on Mirage - 0m 30s) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch.
 - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
@@ -104,6 +106,22 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Security: clip-import limits (including actual unpacked bytes) and media/asset allow-list; curl absolute System32 path; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
 NOTES
 git archive --format=zip --prefix="hasteclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
+
+echo "== sign release manifest =="
+python3 - "$OUT" "$VERSION" <<'PYSIGN'
+import hashlib, json, sys
+from pathlib import Path
+out, version = Path(sys.argv[1]), sys.argv[2]
+skip = {"NitroClip-release.json", "NitroClip-release.json.sig"}
+assets = {}
+for p in sorted(out.iterdir()):
+    if p.is_file() and p.name not in skip:
+        assets[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+(out / "NitroClip-release.json").write_text(json.dumps({"version": version, "assets": assets}, sort_keys=True, separators=(",", ":")))
+PYSIGN
+SIGN_KEY="${NITRO_SIGNING_KEY:-$HOME/.config/nitroclip/release-signing.pem}"
+if [ ! -f "$SIGN_KEY" ]; then echo "Missing release signing key: $SIGN_KEY" >&2; exit 1; fi
+openssl pkeyutl -sign -inkey "$SIGN_KEY" -rawin -in "$OUT/NitroClip-release.json" -out "$OUT/NitroClip-release.json.sig"
 
 echo "== publish =="
 TAG="v$VERSION"

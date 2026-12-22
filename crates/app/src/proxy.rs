@@ -851,7 +851,7 @@ mod cache {
     const FOOTER: u64 = 24;
 
     pub fn dir() -> PathBuf {
-        dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("hasteclip").join("proxy")
+        dirs::cache_dir().unwrap_or_else(std::env::temp_dir).join("nitroclip").join("proxy")
     }
 
     pub fn key(source: &Path, fps: f64, total: usize) -> Option<u64> {

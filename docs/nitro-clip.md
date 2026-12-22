@@ -57,6 +57,10 @@ used as this fork's branding.
   **off by default**, need high confidence when enabled, and play a chime.
   The old trained “HasteClip that” detector is disabled on Windows and remains
   on macOS/Linux for now.
+- **Signed release metadata.** Releases include an Ed25519-signed manifest
+  (`NitroClip-release.json` + `.sig`) whose asset hashes the updater verifies
+  with the built-in public key. Windows Authenticode signing remains optional
+  via `VPK_SIGN_PARAMS`.
 - **Release and updates.** Fork Windows releases are built by the manual
   **NitroClip Release** workflow or locally with
   `scripts/release-local.sh <version>`, publishing
@@ -96,11 +100,13 @@ yet.
 
 ## Coexistence and upstream endpoints
 
-NitroClip and upstream HasteClip cannot coexist on the same account: both use
-the platform's `hasteclip` config/local-data/cache folders and single-instance
-port `127.0.0.1:52131`. Install only one.
+NitroClip uses its own `nitroclip` config/local-data/cache folders (migrated
+once from `hasteclip` on first launch), control port `127.0.0.1:52132` and
+game-state port `127.0.0.1:52129`, so it doesn't collide with upstream
+HasteClip's folders/ports.
 
-Upstream account sign-in, cloud backup and upstream “Share with a link” still
-point at `api.hasteclip.com` / `clips.hasteclip.com`, and the Linux web-page
-engine is fetched from upstream HasteClip releases. The fork's Nitro sharing
-does not use those endpoints.
+Upstream account sign-in, plans/billing and Cloud storage panes are hidden
+and upstream account loading/cloud backup is disabled for now. Web-page
+sources are disabled on Linux for now instead of fetching an engine from
+upstream HasteClip releases. Nitro sharing uses only
+`https://clips.nitrocmd.app`.

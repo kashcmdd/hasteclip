@@ -96,37 +96,37 @@ fn signed_by_us(app: &Path) -> bool {
 pub struct Release {
     pub version: String,
     zip: String,
-    checksum: String,
+    sha256: String,
 }
 
 /// The newest release that has a macOS app, if it's newer than `current`.
 pub fn check(current: &str) -> Result<Option<Release>> {
-    #[derive(serde::Deserialize)]
-    struct Asset {
-        name: String,
-        browser_download_url: String,
-    }
-    #[derive(serde::Deserialize)]
-    struct GhRelease {
-        tag_name: String,
-        draft: bool,
-        prerelease: bool,
-        assets: Vec<Asset>,
-    }
     // `HASTECLIP_RELEASES=<url>`: another list in GitHub's form, to try an update.
     let url = std::env::var("HASTECLIP_RELEASES").unwrap_or_else(|_| RELEASES.to_owned());
-    let releases: Vec<GhRelease> = ureq::get(&url)
-        .header("User-Agent", "HasteClip-updater")
+    let value = ureq::get(&url)
+        .header("User-Agent", "NitroClip-updater")
         .header("Accept", "application/vnd.github+json")
         .call()
         .context("GitHub didn't answer")?
         .body_mut()
-        .read_json()
+        .read_json::<serde_json::Value>()
         .context("GitHub's answer didn't make sense")?;
-    let newest = releases.into_iter().filter(|r| !r.draft && !r.prerelease).find_map(|r| {
-        let url = |name: &str| r.assets.iter().find(|a| a.name == name).map(|a| a.browser_download_url.clone());
-        Some(Release { version: r.tag_name.trim_start_matches('v').to_owned(), zip: url(ZIP)?, checksum: url(&format!("{ZIP}.sha256"))? })
-    });
+    let mut newest: Option<Release> = None;
+    for r in value.as_array().cloned().unwrap_or_default() {
+        if r["draft"].as_bool() == Some(true) || r["prerelease"].as_bool() == Some(true) {
+            continue;
+        }
+        let assets = r["assets"].as_array().cloned().unwrap_or_default();
+        let url = |name: &str| assets.iter().find(|a| a["name"].as_str() == Some(name)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_owned);
+        let Some(zip) = url(ZIP) else { continue };
+        if url(crate::update_sign::MANIFEST_ASSET).is_none() {
+            continue;
+        }
+        let manifest = crate::update_sign::from_github_release(&r).map_err(|e| anyhow::anyhow!(e))?;
+        let sha256 = crate::update_sign::expected_sha(&manifest, ZIP).map_err(|e| anyhow::anyhow!(e))?.to_owned();
+        newest = Some(Release { version: manifest.version, zip, sha256 });
+        break;
+    }
     Ok(newest.filter(|r| newer(&r.version, current)))
 }
 
@@ -144,7 +144,7 @@ fn staging(app: &Path) -> Option<PathBuf> {
     if let Some(cache) = dirs::cache_dir()
         && disk(&cache).is_some_and(|d| disk(app) == Some(d))
     {
-        return Some(cache.join("hasteclip").join("update"));
+        return Some(cache.join("nitroclip").join("update"));
     }
     Some(app.parent()?.join(".hasteclip-update"))
 }
@@ -156,13 +156,12 @@ pub fn download(release: &Release, app: &Path, mut progress: impl FnMut(u8)) -> 
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).with_context(|| format!("can't write to {}", staging.display()))?;
 
-    let expected = ureq::get(&release.checksum).header("User-Agent", "HasteClip-updater").call()?.body_mut().read_to_string()?;
-    let expected = expected.split_whitespace().next().unwrap_or_default().to_ascii_lowercase();
-    if expected.len() != 64 {
-        bail!("the release's checksum file is malformed");
+    let expected = release.sha256.to_ascii_lowercase();
+    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
+        bail!("the signed release manifest's checksum is malformed");
     }
 
-    let mut response = ureq::get(&release.zip).header("User-Agent", "HasteClip-updater").call()?;
+    let mut response = ureq::get(&release.zip).header("User-Agent", "NitroClip-updater").call()?;
     let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
     let mut body = response.body_mut().with_config().limit(1 << 30).reader();
     let zip = staging.join(ZIP);

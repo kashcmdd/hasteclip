@@ -112,13 +112,15 @@ jobs:
         env:
           VERSION: ${{ inputs.version }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VPK_SIGN_PARAMS: ${{ secrets.VPK_SIGN_PARAMS }}
         run: |
           $ErrorActionPreference = 'Stop'
           if ($env:VERSION -notmatch '^[0-9]+\.[0-9]+\.[0-9]+-nitro\.[0-9]+$') {
             throw "Invalid version: $($env:VERSION) (expected X.Y.Z-nitro.N)"
           }
           $wakeExe = Join-Path $env:GITHUB_WORKSPACE 'wake-artifact\exe\NitroWake.exe'
-          pwsh -NoProfile -File scripts/release.ps1 -Version $env:VERSION -WakeExe $wakeExe
+          $sign = if ($env:VPK_SIGN_PARAMS) { $env:VPK_SIGN_PARAMS } else { '' }
+          pwsh -NoProfile -File scripts/release.ps1 -Version $env:VERSION -WakeExe $wakeExe -SignParams $sign
 
       - name: Add NitroWake release notes header
         shell: pwsh
@@ -154,6 +156,29 @@ jobs:
         with:
           path: Releases
           merge-multiple: true
+
+      - name: Sign release manifest
+        env:
+          NITRO_SIGNING_KEY: ${{ secrets.NITRO_SIGNING_KEY }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NITRO_SIGNING_KEY" ]; then
+            echo "Repository secret NITRO_SIGNING_KEY is required to sign releases" >&2
+            exit 1
+          fi
+          python3 - <<'PYSIGN'
+import hashlib, json, os
+from pathlib import Path
+out, version = Path("Releases"), os.environ["VERSION"]
+skip = {"NitroClip-release.json", "NitroClip-release.json.sig"}
+assets = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(out.iterdir()) if p.is_file() and p.name not in skip}
+(out / "NitroClip-release.json").write_text(json.dumps({"version": version, "assets": assets}, sort_keys=True, separators=(",", ":")))
+PYSIGN
+          printf '%s' "$NITRO_SIGNING_KEY" > "$RUNNER_TEMP/nitro-signing.pem"
+          chmod 600 "$RUNNER_TEMP/nitro-signing.pem"
+          openssl pkeyutl -sign -inkey "$RUNNER_TEMP/nitro-signing.pem" -rawin -in Releases/NitroClip-release.json -out Releases/NitroClip-release.json.sig
+          rm -f "$RUNNER_TEMP/nitro-signing.pem"
 
       - name: Publish GitHub release
         env:

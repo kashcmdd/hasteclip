@@ -71,6 +71,11 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   credential store where available. The gate applies only to official builds;
   the GPL source can be built and run independently. The client does not
   enforce tamper-resistant/anti-debug checks.
+- **Signed release manifest.** Each release publishes `NitroClip-release.json`
+  with SHA-256 hashes for its assets and a detached Ed25519 signature
+  (`NitroClip-release.json.sig`); updaters verify the built-in public key
+  before trusting a release/feed. Windows Authenticode signing is still
+  optional (configure `VPK_SIGN_PARAMS` with a code-signing certificate).
 - **Fork releases.** Windows installers and update packages are built locally
   by `scripts/release-local.sh` or the manual GitHub Actions **NitroClip
   Release** workflow and published on
@@ -87,15 +92,16 @@ releases. `NitroClip-win-Portable.zip` is also available.
 
 ## Coexistence and upstream endpoints
 
-- NitroClip and upstream HasteClip **cannot coexist on the same Windows
-  account**: both use `%APPDATA%\hasteclip` / `%LOCALAPPDATA%\hasteclip` (or the
-  platform equivalents) and single-instance control port `127.0.0.1:52131`.
-  Install only one.
-- Upstream account sign-in, cloud backup and the upstream “Share with a link”
-  feature still point at `api.hasteclip.com` / `clips.hasteclip.com`; the
-  Linux web-page engine is still fetched from upstream HasteClip releases.
-  NitroClip's **Share to Nitro** feature does **not** use those servers; it
-  uploads only to `https://clips.nitrocmd.app`.
+- NitroClip uses its own `%APPDATA%\nitroclip` / `%LOCALAPPDATA%\nitroclip`
+  (or platform equivalents), control port `127.0.0.1:52132` and
+  `Videos/nitroclip` default clips folder. Existing `hasteclip` config/local
+  folders are copied over once on first launch. This lets it avoid colliding
+  with upstream HasteClip's settings and single-instance port.
+- Upstream HasteClip account sign-in, plans/billing and Cloud storage are
+  hidden/disabled for now. Web-page sources are disabled on Linux for now
+  instead of fetching the engine from upstream HasteClip releases.
+  NitroClip's **Share to Nitro** feature uploads only to
+  `https://clips.nitrocmd.app`.
 - Never send upload tokens over plain HTTP to public hosts; the client allows
   `http://` only for localhost/private networks. Tokens are stored locally
   (not encrypted with the OS credential store yet).
