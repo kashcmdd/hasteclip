@@ -36,9 +36,10 @@ used as this fork's branding.
   for localhost/private addresses. Direct link pattern
   `https://clips.nitrocmd.app/<id>.mp4` serves raw MP4 to Discord/Slack/bots
   and the styled page to browsers.
-- **Auto clip names.** Saved clips become `Game - detail` when a supported
-  game reports an event (`Counter-Strike 2 - 3 kills on Mirage`, `osu! - 412pp
-  ...`) or `Game - length` otherwise (`Geometry Dash - 1m 05s`). Old
+- **Auto clip names.** Saved clips become `Game - detail - length` when a
+  supported game reports an event (`Counter-Strike 2 - 3 kills on Mirage - 0m
+  30s`, `osu! - 412pp ... - 1m 05s`) or `Game - length` otherwise
+  (`Geometry Dash - 1m 05s`). Old
   `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…` auto names are migrated once on
   launch to the new scheme; manually renamed clips stay untouched, and
   collections, moments, shared links and saved Nitro links follow renamed

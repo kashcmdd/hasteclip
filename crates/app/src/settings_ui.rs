@@ -778,7 +778,7 @@ impl App {
             }
             if f.shows(&["name clips after what happened", "game events", "osu", "names", "titles", "tosu"]) {
                 let note = if self.settings.game_details { format!("Like “{example}”") } else { "Clips are named by game and length".to_owned() };
-                l.row(Row::new("Name clips after what happened").tip("Name clips after what happened", "Clips get named “Game - what happened” like “Counter-Strike 2 - 3 kills on Mirage” or “osu! - 412pp …”. Clips without game events are named “Game - length” (for example “Geometry Dash - 1m 05s”).").note(note), |ui| {
+                l.row(Row::new("Name clips after what happened").tip("Name clips after what happened", "Clips get named “Game - what happened - length” like “Counter-Strike 2 - 3 kills on Mirage - 0m 30s”. Clips without a game event are named “Game - length” (for example “Geometry Dash - 1m 05s”).").note(note), |ui| {
                     ui_kit::switch(ui, &mut self.settings.game_details);
                     let shown = theme::toggle(ui.ctx(), egui::Id::new("names_customize"), self.settings.game_details, theme::NORMAL);
                     if shown > 0.0 {

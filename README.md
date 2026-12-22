@@ -48,11 +48,11 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   copy. The master clip stays on the PC. Set `MAX_STORAGE_MB`, `MAX_CLIPS`,
   `DEFAULT_EXPIRY_HOURS` and rate limits on the server side; see
   `docs/nitro-clip.md`.
-- **Auto clip names.** New clips are named **`Game - detail`** when a supported
-  game reports an event (`Counter-Strike 2 - 3 kills on Mirage`, `osu! - 412pp
-  ...`) or **`Game - length`** otherwise (`Geometry Dash - 1m 05s`). Existing
-  automatically named clips are migrated once on launch (custom names and
-  collections/moments/links follow).
+- **Auto clip names.** New clips are named **`Game - detail - length`** when a
+  supported game reports an event (`Counter-Strike 2 - 3 kills on Mirage - 0m
+  30s`, `osu! - 412pp ... - 1m 05s`) or **`Game - length`** otherwise
+  (`Geometry Dash - 1m 05s`). Existing automatically named clips are migrated
+  once on launch (custom names and collections/moments/links follow).
 - **NitroWake voice commands.** On Windows the bundled `NitroWake.exe` listens
   offline for `nitro clip that`, `nitro screenshot that`, `nitro mark that`,
   `nitro start/stop clipping`, `nitro start/stop recording`,
