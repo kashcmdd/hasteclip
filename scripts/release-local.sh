@@ -90,7 +90,7 @@ if [ -n "${VPK_SIGN_PARAMS:-}" ]; then
 fi
 vpk '[win]' pack "${PACK_ARGS[@]}"
 
-cat > "$OUT/NITRO_RELEASE_NOTES.txt" <<NOTES
+cat > "$OUT/NITRO_RELEASE_NOTES.txt" <<'NOTES'
 NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-21; see NOTICE.md.
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
 - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
