@@ -194,34 +194,51 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
     if let Err(err) = store_key(&key) {
         log::warn!("license: couldn't save the key: {err}");
     }
-    set(Phase::Active { expires_at: conn.1.expires_at.clone() }, &state, &ctx);
+    let mut expires_at = conn.1.expires_at.clone();
+    set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
 
     loop {
         if !sleep_interruptible(&stop, HEARTBEAT_EVERY) || stop.load(Ordering::Relaxed) {
             return;
         }
-        match conn.0.heartbeat() {
-            Ok(()) => {}
-            Err(Failure::Remote(msg)) => {
-                set(Phase::Locked { error: Some(msg) }, &state, &ctx);
-                return;
+        let failed = match conn.0.heartbeat() {
+            Ok(()) => None,
+            Err(e) => Some(e),
+        };
+        let Some(failure) = failed else { continue };
+        // A heartbeat can fail because the laptop slept past the 180 s
+        // session TTL, the connection dropped, or the Wi-Fi blipped. The
+        // saved key is still valid, so authenticate it again on a fresh
+        // connection instead of locking the user out every time they wake
+        // the computer. Revoked/invalid keys still fail authentication and
+        // lock with the server's reason.
+        log::debug!("license: heartbeat failed ({failure}); renewing session");
+        match connect_and_auth(&key) {
+            Ok(v) => {
+                conn = v;
+                expires_at = conn.1.expires_at.clone();
+                set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
+                log::info!("license: session renewed");
             }
-            Err(Failure::Transport(_)) => {
-                // One reconnect for a dropped connection or Wi-Fi blip; an
-                // invalid/revoked key will fail authentication and lock.
-                match connect_and_auth(&key) {
-                    Ok(v) => {
-                        conn = v;
-                        set(Phase::Active { expires_at: conn.1.expires_at.clone() }, &state, &ctx);
-                    }
-                    Err(err) => {
-                        set(Phase::Locked { error: Some(friendly_error(&err)) }, &state, &ctx);
-                        return;
-                    }
-                }
+            Err(err) if transport_failure(&err) => {
+                // Offline or still waking from sleep: keep the last verified
+                // state and try again on the next heartbeat.
+                log::debug!("license: renewal couldn't reach the server yet: {err}");
+                set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
+            }
+            Err(err) => {
+                set(Phase::Locked { error: Some(friendly_error(&err)) }, &state, &ctx);
+                return;
             }
         }
     }
+}
+
+fn transport_failure(err: &str) -> bool {
+    let lower = err.to_ascii_lowercase();
+    ["failed to connect", "connection", "dns", "timed out", "timeout", "tcp", "tls", "websocket", "network", "reset", "offline"]
+        .iter()
+        .any(|needle| lower.contains(needle))
 }
 
 fn sleep_interruptible(stop: &AtomicBool, dur: Duration) -> bool {
