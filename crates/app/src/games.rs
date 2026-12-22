@@ -59,6 +59,9 @@ struct State {
 /// What happened in the game in a clip, as it's saved.
 #[derive(Debug, Clone, Default)]
 pub struct Details {
+    /// The game the clip is of ("Geometry Dash", "Counter-Strike 2"), for
+    /// the first part of its automatic name.
+    pub game: Option<String>,
     /// For its name: "3 kills on Mirage".
     pub summary: Option<String>,
     /// Each kill: how long before the clip's end, and what it was.
@@ -138,7 +141,7 @@ impl Tracker {
         let Some(secs) = self.state.lock().unwrap().capturing.buffer else { return Details::default() };
         let now = std::time::Instant::now();
         let Some(since) = now.checked_sub(Duration::from_secs(secs.into())) else { return Details::default() };
-        Details { summary: self.events.summary(since), moments: self.events.moments(since, now), marks: Vec::new() }
+        Details { game: None, summary: self.events.summary(since), moments: self.events.moments(since, now), marks: Vec::new() }
     }
 
     /// What happened in the game during the recording that's being stopped,
@@ -149,7 +152,7 @@ impl Tracker {
         let now = std::time::Instant::now();
         let marks = s.marks.iter().map(|at| now.saturating_duration_since(*at)).collect();
         drop(s);
-        Details { summary: self.events.summary(started), moments: self.events.moments(started, now), marks }
+        Details { game: None, summary: self.events.summary(started), moments: self.events.moments(started, now), marks }
     }
 
     /// Mark this moment in the recording, if one runs. Whether it did.

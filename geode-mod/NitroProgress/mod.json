@@ -1,0 +1,11 @@
+{
+	"geode": "6.1.0",
+	"gd": {
+		"win": "2.2091"
+	},
+	"id": "nitro.progress",
+	"name": "Nitro Progress",
+	"version": "1.0.0",
+	"developer": "Nitro homelab",
+	"description": "Reports the current Geometry Dash level and percent to NitroClip locally so clips are named like Geometry Dash - 91% on Bloodlust."
+}

@@ -742,7 +742,7 @@ impl App {
     fn clips_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
         let p = theme::pal(ui);
         let t = &self.settings.game_titles;
-        let example = if t.cs2 { "3 kills on Mirage".to_owned() } else if t.osu { crate::osu_plays::example(t) } else if t.league { "Pentakill as Jinx".to_owned() } else { "Rampage as Juggernaut".to_owned() };
+        let example = if t.geometry_dash { "91% on Bloodlust".to_owned() } else if t.cs2 { "3 kills on Mirage".to_owned() } else if t.osu { crate::osu_plays::example(t) } else if t.league { "Pentakill as Jinx".to_owned() } else { "Rampage as Juggernaut".to_owned() };
         ui_kit::list(ui, "clips", |l| {
             if f.shows(&["clips folder", "location", "directory", "output"]) {
                 let path = self.settings.output_dir.display().to_string();
@@ -777,8 +777,8 @@ impl App {
                 l.row(Row::new("Folder per game").tip("Folder per game", "Clips go in a folder named after the game, like osu!. Clips with no game go in Desktop."), |ui| ui_kit::switch(ui, &mut self.settings.folder_per_game));
             }
             if f.shows(&["name clips after what happened", "game events", "osu", "names", "titles", "tosu"]) {
-                let note = if self.settings.game_details { format!("Like “{example}”") } else { "Clips are named by the time they were saved".to_owned() };
-                l.row(Row::new("Name clips after what happened").tip("Name clips after what happened", "Clips get names like “3 kills on Mirage” or “412pp 98.52% FC FREEDOM DiVE”. Clips where nothing happened keep their time.").note(note), |ui| {
+                let note = if self.settings.game_details { format!("Like “{example}”") } else { "Clips are named by game and length".to_owned() };
+                l.row(Row::new("Name clips after what happened").tip("Name clips after what happened", "Clips get named “Game - what happened” like “Geometry Dash - 91% on Bloodlust” or “Counter-Strike 2 - 3 kills on Mirage”. Clips without game events are named “Game - length” (for example “Geometry Dash - 1m 05s”).").note(note), |ui| {
                     ui_kit::switch(ui, &mut self.settings.game_details);
                     let shown = theme::toggle(ui.ctx(), egui::Id::new("names_customize"), self.settings.game_details, theme::NORMAL);
                     if shown > 0.0 {
@@ -1672,6 +1672,7 @@ impl App {
                 egui::Frame::new().fill(p.raise).corner_radius(8).inner_margin(egui::Margin::symmetric(0, 4)).show(ui, |ui| {
                     ui.set_width(ui.available_width());
                     let examples = [
+                        ("Geometry Dash", t.geometry_dash, "91% on Bloodlust".to_owned()),
                         ("Counter-Strike 2", t.cs2, "3 kills on Mirage".to_owned()),
                         ("Dota 2", t.dota2, "Rampage as Juggernaut".to_owned()),
                         ("League of Legends", t.league, "Pentakill as Jinx".to_owned()),
@@ -1696,6 +1697,7 @@ impl App {
                 ui.label(theme::text("Games", 13.0, W::Semibold).color(p.text2));
                 ui.add_space(6.0);
                 let tt = &mut self.settings.game_titles;
+                game_card(ui, "Geometry Dash", &mut tt.geometry_dash, "Level and best percent", Some("Needs the NitroProgress Geode mod installed in Geometry Dash; it reports the level name and percent locally to NitroClip."));
                 game_card(ui, "Counter-Strike 2", &mut tt.cs2, "Kills, headshots and aces", Some("A small file goes in the game's cfg folder. Restart the game after turning this on."));
                 game_card(ui, "Dota 2", &mut tt.dota2, "Kills and streaks", Some("Restart the game after turning this on, and add -gamestateintegration to its launch options."));
                 game_card(ui, "League of Legends", &mut tt.league, "Kills and multikills", None);

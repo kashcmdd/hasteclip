@@ -884,6 +884,9 @@ impl App {
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
         let saved_settings = settings.to_json();
+        if !test_instance() && !demo::on() && clips::migrate_auto_names(&settings.output_dir) > 0 {
+            log::info!("renamed older clips to the new Game - detail/length names");
+        }
         let mut clips = clips::scan(&settings.output_dir);
         if store::restore_edit_dates(&clips) > 0 {
             clips = clips::scan(&settings.output_dir);
@@ -3354,7 +3357,9 @@ impl App {
         // Its moment is taken at once; the Saved event lands it in the library.
         // Another can be saved while it's still being written.
         let dir = self.clip_folder();
-        self.service.save_clip(dir, self.games.clip_details(), secs);
+        let mut details = self.games.clip_details();
+        details.game = self.games.clip_game();
+        self.service.save_clip(dir, details, secs);
         sound::play_saved(&self.settings.save_sound);
         self.voice.saved_by_hand();
         self.clip_saving();
@@ -3414,6 +3419,7 @@ impl App {
             self.saving += 1; // finishing the file
             dir = Some(self.recording_folder());
             details = self.games.recording_details();
+            details.game = self.games.recording_game();
             self.sessions.let_go();
         }
         self.service.stop(mode, dir, details);

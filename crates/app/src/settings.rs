@@ -1435,6 +1435,8 @@ pub struct GameTitles {
     pub dota2: bool,
     pub league: bool,
     pub osu: bool,
+    /// Geometry Dash level and percent (reported by the NitroProgress Geode mod).
+    pub geometry_dash: bool,
     /// Accuracy and FC (and the combo mid-play).
     pub osu_accuracy: bool,
     pub osu_misses: bool,
@@ -1454,6 +1456,7 @@ impl Default for GameTitles {
             dota2: true,
             league: true,
             osu: true,
+            geometry_dash: true,
             osu_accuracy: true,
             osu_misses: true,
             osu_pp: true,

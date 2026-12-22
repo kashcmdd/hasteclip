@@ -166,8 +166,11 @@ impl QuickSave {
             self.mark(true);
             return false;
         };
-        let dir = crate::games::folder_for(&a.library, a.folder_per_game, &a.game_folders, self.games.clip_game().as_deref());
-        if self.tx.send(Cmd::SaveClip(dir, self.games.clip_details(), secs)).is_err() {
+        let game = self.games.clip_game();
+        let dir = crate::games::folder_for(&a.library, a.folder_per_game, &a.game_folders, game.as_deref());
+        let mut details = self.games.clip_details();
+        details.game = game;
+        if self.tx.send(Cmd::SaveClip(dir, details, secs)).is_err() {
             return false;
         }
         crate::sound::play_saved(&a.sound);
@@ -437,20 +440,25 @@ fn send(tx: &Sender<Evt>, evt: Evt) {
     let _ = tx.send(evt);
 }
 
-/// A just-saved clip: named after what happened in the game, its moments
-/// kept with it.
+/// A just-saved clip: named after its game and what happened in it (or, with
+/// no event, the game and the clip's length), its moments kept with it.
 pub(crate) fn landed(path: PathBuf, details: Details) -> PathBuf {
-    let path = named(path, details.summary);
+    let info = media::probe(&path).ok();
+    let duration = info.as_ref().map(|i| i.duration);
+    let path = named(path, &details, duration);
     // Marks are known from the end: where they are takes the file's length.
     let markers = if details.marks.is_empty() {
         Vec::new()
     } else {
-        match media::probe(&path) {
-            Ok(info) => crate::moments::marks_at(info.duration, &details.marks),
-            Err(e) => {
-                log::warn!("couldn't place the marks in {}: {e:#}", path.display());
-                Vec::new()
-            }
+        match info {
+            Some(info) => crate::moments::marks_at(info.duration, &details.marks),
+            None => match media::probe(&path) {
+                Ok(info) => crate::moments::marks_at(info.duration, &details.marks),
+                Err(e) => {
+                    log::warn!("couldn't place the marks in {}: {e:#}", path.display());
+                    Vec::new()
+                }
+            },
         }
     };
     if !details.moments.is_empty() || !markers.is_empty() {
@@ -459,14 +467,24 @@ pub(crate) fn landed(path: PathBuf, details: Details) -> PathBuf {
     path
 }
 
-/// A just-saved clip, renamed to end in what happened in the game:
-/// `clip_<time> - 3 kills on Mirage.mp4` (shown as "3 kills on Mirage ·
-/// 18:40:02"). Keeps its name if that can't be done.
-fn named(path: PathBuf, details: Option<String>) -> PathBuf {
-    let Some(details) = details.map(|d| crate::clips::sanitize_name(&d)).filter(|d| !d.is_empty()) else { return path };
-    let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else { return path };
-    let to = path.with_file_name(format!("{} - {details}.{}", stem.to_string_lossy(), ext.to_string_lossy()));
-    if to.exists() {
+/// Rename a just-saved clip to its automatic name ("Geometry Dash - 91% on
+/// Bloodlust", or "Geometry Dash - 0m 42s"). Keeps its timestamp name if
+/// there's nothing to name it after or the rename can't be done.
+fn named(path: PathBuf, details: &Details, duration: Option<f64>) -> PathBuf {
+    let game = details.game.clone().or_else(|| {
+        let lib = crate::store::library_of(&path);
+        let dir = path.parent()?;
+        if dir == lib {
+            Some("Desktop".to_owned())
+        } else {
+            dir.file_name().map(|n| n.to_string_lossy().into_owned())
+        }
+    });
+    let Some(stem) = crate::clips::auto_stem(game.as_deref(), details.summary.as_deref(), duration) else { return path };
+    let Some(ext) = path.extension().map(|e| e.to_string_lossy().into_owned()) else { return path };
+    let Some(dir) = path.parent() else { return path };
+    let to = crate::clips::free_path(dir, &format!("{stem}.{ext}"));
+    if to == path {
         return path;
     }
     // An antivirus scan can hold a new file open for a moment.

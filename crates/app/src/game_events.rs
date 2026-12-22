@@ -10,6 +10,8 @@
 //! - **League of Legends**: its Live Client Data API, a local web server the
 //!   game runs during a match, polled once a second.
 //! - **osu!**: through tosu or gosumemory (`osu_plays`).
+//! - **Geometry Dash**: the small NitroProgress Geode mod posts the current
+//!   level and percent (`91% on Bloodlust`) to `/gd` on the local server.
 //!
 //! Each kill becomes an event with the moment it happened; a clip's name sums
 //! up the events inside it (osu!: the play on screen longest in it). A clip
@@ -84,9 +86,17 @@ struct Event {
     context: Option<String>,
 }
 
+#[derive(Debug, Clone)]
+struct GdEvent {
+    at: Instant,
+    level: String,
+    percent: u32,
+}
+
 #[derive(Default)]
 struct State {
     events: VecDeque<Event>,
+    gd: VecDeque<GdEvent>,
     cs2: Cs2Tracker,
     dota: DotaTracker,
     league: LeagueTracker,
@@ -163,6 +173,11 @@ impl Events {
         {
             return Some(title);
         }
+        if options.geometry_dash
+            && let Some(title) = gd_summary(&s.gd, since)
+        {
+            return Some(title);
+        }
         let on = |g: Game| match g {
             Game::Cs2 => options.cs2,
             Game::Dota2 => options.dota2,
@@ -223,6 +238,16 @@ fn poll_osu(events: &Events) {
         let reading = reader.read();
         events.state.lock().unwrap().osu.update(Instant::now(), reading);
     }
+}
+
+/// The best Geometry Dash percent in the clip for its level, e.g.
+/// "91% on Bloodlust".
+fn gd_summary(events: &VecDeque<GdEvent>, since: Instant) -> Option<String> {
+    let best = events
+        .iter()
+        .filter(|e| e.at >= since)
+        .max_by_key(|e| (e.percent, e.at))?;
+    Some(format!("{}% on {}", best.percent, best.level))
 }
 
 /// The name for a clip with these events: the game with the most of them.
@@ -445,7 +470,35 @@ fn serve_connection(stream: TcpStream, events: &Events) -> std::io::Result<()> {
 
 /// Note the kills in one posted game state (`request`: its request line).
 fn record_post(events: &Events, request: &str, body: &[u8]) {
-    let cs2 = request.split_whitespace().nth(1).unwrap_or("").starts_with("/cs2");
+    let path = request.split_whitespace().nth(1).unwrap_or("");
+    if path.starts_with("/gd") {
+        if !events.on(|o| o.geometry_dash) {
+            return;
+        }
+        let Ok(state) = serde_json::from_slice::<Value>(body) else { return };
+        let token = state["token"].as_str().or_else(|| state["auth"]["token"].as_str());
+        if token != Some(GSI_TOKEN) {
+            return;
+        }
+        let level = state["level"].as_str().unwrap_or("").trim();
+        let Some(percent) = state["percent"].as_u64().map(|p| p.min(100) as u32) else { return };
+        if level.is_empty() {
+            return;
+        }
+        let level = level.chars().take(120).collect::<String>();
+        let mut s = events.state.lock().unwrap();
+        let s = &mut *s;
+        let now = Instant::now();
+        if s.gd.back().is_some_and(|e| e.level == level && e.percent == percent) {
+            return;
+        }
+        s.gd.push_back(GdEvent { at: now, level, percent });
+        while s.gd.len() > MAX_EVENTS || s.gd.front().is_some_and(|e| now.saturating_duration_since(e.at) > KEEP) {
+            s.gd.pop_front();
+        }
+        return;
+    }
+    let cs2 = path.starts_with("/cs2");
     if !events.on(|o| if cs2 { o.cs2 } else { o.dota2 }) {
         return;
     }
@@ -1001,6 +1054,28 @@ mod tests {
             vdf_paths("\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Program Files (x86)\\\\Steam\"\n"),
             vec![PathBuf::from(r"C:\Program Files (x86)\Steam")]
         );
+    }
+
+    #[test]
+    fn geometry_dash_progress_post() {
+        let events = Events { state: Default::default(), options: Arc::new(Mutex::new(Some(GameTitles::default()))), installed: Default::default() };
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let e = events.clone();
+        std::thread::spawn(move || serve_connection(listener.accept().unwrap().0, &e));
+        let mut client = TcpStream::connect(addr).unwrap();
+        for (level, percent) in [("Bloodlust", 42), ("Bloodlust", 91), ("Bloodlust", 15)] {
+            let body = json!({"token": GSI_TOKEN, "level": level, "percent": percent}).to_string();
+            write!(client, "POST /gd HTTP/1.1\r\nHost: 127.0.0.1\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}", body.len()).unwrap();
+            let mut reply = [0u8; 64];
+            let n = client.read(&mut reply).unwrap();
+            assert!(reply[..n].starts_with(b"HTTP/1.1 200"));
+        }
+        let since = Instant::now() - Duration::from_secs(5);
+        assert_eq!(events.summary(since).as_deref(), Some("91% on Bloodlust"));
+        // Wrong token ignored.
+        record_post(&events, "POST /gd HTTP/1.1", br#"{"token":"wrong","level":"Bloodlust","percent":100}"#);
+        assert_eq!(events.summary(since).as_deref(), Some("91% on Bloodlust"));
     }
 
     /// The server takes a post the way CS2 sends it and records the kill.
