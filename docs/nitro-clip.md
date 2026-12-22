@@ -36,15 +36,13 @@ used as this fork's branding.
   for localhost/private addresses. Direct link pattern
   `https://clips.nitrocmd.app/<id>.mp4` serves raw MP4 to Discord/Slack/bots
   and the styled page to browsers.
-- **Auto clip names.** Saved clips become `Game - detail` when a game event
-  applies (`Geometry Dash - 91% on Bloodlust`, `Counter-Strike 2 - 3 kills on
-  Mirage`) or `Game - length` otherwise (`Geometry Dash - 1m 05s`). Old
+- **Auto clip names.** Saved clips become `Game - detail` when a supported
+  game reports an event (`Counter-Strike 2 - 3 kills on Mirage`, `osu! - 412pp
+  ...`) or `Game - length` otherwise (`Geometry Dash - 1m 05s`). Old
   `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…` auto names are migrated once on
   launch to the new scheme; manually renamed clips stay untouched, and
   collections, moments, shared links and saved Nitro links follow renamed
-  files. Geometry Dash events come from the optional local Geode mod in
-  `geode-mod/NitroProgress/`, which posts the level name and percent to the
-  local game-event endpoint (`127.0.0.1:52130/gd`).
+  files.
 - **NitroWake.** Bundled Windows-only listener (`wake/`, .NET 9
   System.Speech, offline) bundled in the installer/portable zip and started
   hidden by NitroClip while the app is open (no Run key is registered by the

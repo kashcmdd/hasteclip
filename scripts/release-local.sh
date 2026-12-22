@@ -95,7 +95,7 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
 - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
 - Dark-only Night Chart UI; custom background gets real frosted-glass panels/sidebar/titlebar/cards.
-- Auto clip names: "Game - detail" (e.g. Geometry Dash - 91% on Bloodlust, Counter-Strike 2 - 3 kills on Mirage) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch. Geometry Dash needs the optional NitroProgress Geode mod.
+- Auto clip names: "Game - detail" (e.g. Counter-Strike 2 - 3 kills on Mirage, osu! - 412pp ...) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch.
 - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
 - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
 - Share to Nitro uploads a browser copy to https://clips.nitrocmd.app with zero setup, progress/Cancel, optional expiry (30 days default), vertical 9:16 copy, saved links and revoke. Upload tokens only go over HTTPS or private-network HTTP; temp curl configs are cleaned up on every path.
