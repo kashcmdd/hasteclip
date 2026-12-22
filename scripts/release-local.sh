@@ -95,12 +95,12 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
 - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
 - Dark-only Night Chart UI; custom background gets real frosted-glass panels/sidebar/titlebar/cards.
-- License gate auto-renews its OpelaAuth session with the saved key after PC sleep/network drops instead of locking the app.
+- License gate: offline launch retries with backoff; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash; upstream Account/billing pane hidden for NitroClip.
 - Auto clip names: "Game - detail - length" (e.g. Counter-Strike 2 - 3 kills on Mirage - 0m 30s) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch.
 - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
 - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
 - Share to Nitro uploads a browser copy to https://clips.nitrocmd.app with zero setup, progress/Cancel, optional expiry (30 days default), vertical 9:16 copy, saved links and revoke. Upload tokens only go over HTTPS or private-network HTTP; temp curl configs are cleaned up on every path.
-- Security: clip-import limits and media/asset allow-list; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
+- Security: clip-import limits (including actual unpacked bytes) and media/asset allow-list; curl absolute System32 path; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
 NOTES
 git archive --format=zip --prefix="hasteclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
 

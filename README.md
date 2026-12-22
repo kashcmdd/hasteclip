@@ -61,6 +61,12 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   clipping/recording and mute mic are opt-in** (off by default), require high
   recognizer confidence, and play a confirmation chime. Wake sensitivity is
   adjustable in Settings → Clipping → Voice.
+- **License gate (official builds).** Official NitroClip builds check a
+  license key against `opela.nitrocmd.app` using a hashed machine binding
+  (salted device hash; no raw MachineGuid is sent) and keep the key in the OS
+  credential store where available. The gate applies only to official builds;
+  the GPL source can be built and run independently. The client does not
+  enforce tamper-resistant/anti-debug checks.
 - **Fork releases.** Windows installers and update packages are built locally
   by `scripts/release-local.sh` or the manual GitHub Actions **NitroClip
   Release** workflow and published on

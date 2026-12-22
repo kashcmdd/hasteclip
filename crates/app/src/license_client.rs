@@ -60,43 +60,39 @@ impl std::fmt::Display for Failure {
     }
 }
 
-pub(crate) fn connect_and_auth(key: &str) -> Result<(OnpClient, AuthInfo), String> {
-    let mut client = OnpClient::connect()?;
+pub(crate) fn connect_and_auth(key: &str) -> Result<(OnpClient, AuthInfo), Failure> {
+    let mut client = OnpClient::connect().map_err(Failure::Transport)?;
     let device_id = device_id();
     let hwid = hwid(&device_id);
     client.hwid = hwid.clone();
     client.device_id = device_id.clone();
-    let init = client
-        .rpc("Init", serde_json::json!({ "version": CLIENT_VERSION }))
-        .map_err(|e| e.to_string())?;
+    let init = client.rpc("Init", serde_json::json!({ "version": CLIENT_VERSION }))?;
     if !init.get("success").and_then(serde_json::Value::as_bool).unwrap_or(false) {
-        return Err("The license server refused this application.".into());
+        return Err(Failure::Remote("The license server refused this application.".into()));
     }
-    let auth = client
-        .rpc(
-            "AuthenticateKey",
-            serde_json::json!({
-                "key": key.trim(),
-                "ownerId": OWNER_ID,
-                "appId": APP_ID,
-                "hwid": hwid,
-                "deviceId": device_id,
-                "isClean": true,
-                "flags": 0,
-                "checksum": "",
-                "checksumHex": "",
-            }),
-        )
-        .map_err(|e| e.to_string())?;
+    let auth = client.rpc(
+        "AuthenticateKey",
+        serde_json::json!({
+            "key": key.trim(),
+            "ownerId": OWNER_ID,
+            "appId": APP_ID,
+            "hwid": hwid,
+            "deviceId": device_id,
+            "isClean": true,
+            "flags": 0,
+            "checksum": "",
+            "checksumHex": "",
+        }),
+    )?;
     if !auth.get("success").and_then(serde_json::Value::as_bool).unwrap_or(true) {
-        return Err("License authentication failed.".into());
+        return Err(Failure::Remote("License authentication failed.".into()));
     }
     let session_token = auth
         .get("sessionToken")
         .or_else(|| auth.get("token"))
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| "License server did not return a session.".to_string())?
+        .ok_or_else(|| Failure::Remote("License server did not return a session.".into()))?
         .to_owned();
     let expires_at = match auth.get("expiresAt") {
         Some(serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
@@ -111,11 +107,18 @@ pub(crate) fn connect_and_auth(key: &str) -> Result<(OnpClient, AuthInfo), Strin
 // Key persistence
 // ---------------------------------------------------------------------------
 
+const KEYCHAIN_NAME: &str = "license-key";
+
 fn key_path() -> Option<std::path::PathBuf> {
     dirs::config_dir().map(|d| d.join("hasteclip").join("license.json"))
 }
 
 pub(crate) fn load_key() -> Option<String> {
+    if let Some(key) = crate::account::secret::load(KEYCHAIN_NAME).filter(|k| !k.trim().is_empty()) {
+        return Some(key);
+    }
+    // Older versions kept it in a 0600 file; read it once so it can migrate
+    // to the OS credential store on the next successful authentication.
     let path = key_path()?;
     let bytes = std::fs::read(path).ok()?;
     #[derive(serde::Deserialize)]
@@ -126,16 +129,35 @@ pub(crate) fn load_key() -> Option<String> {
 }
 
 pub(crate) fn store_key(key: &str) -> Result<(), String> {
+    let key = key.trim();
+    if crate::account::secret::save(KEYCHAIN_NAME, key) {
+        // Don't leave the old plaintext copy behind once it's in the keychain.
+        if let Some(path) = key_path() {
+            let _ = std::fs::remove_file(path);
+        }
+        return Ok(());
+    }
     let path = key_path().ok_or_else(|| "no config directory".to_string())?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     }
-    let body = serde_json::json!({ "key": key.trim() }).to_string();
-    std::fs::write(&path, body).map_err(|e| e.to_string())?;
+    let body = serde_json::json!({ "key": key }).to_string();
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt as _;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600));
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        f.write_all(body.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&path, body).map_err(|e| e.to_string())?;
     }
     Ok(())
 }
@@ -149,7 +171,10 @@ fn machine_guid() -> String {
     {
         use std::os::windows::process::CommandExt as _;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-        if let Ok(out) = std::process::Command::new("reg")
+        let reg = std::env::var_os("SystemRoot")
+            .map(|r| std::path::PathBuf::from(r).join("System32").join("reg.exe"))
+            .unwrap_or_else(|| std::path::PathBuf::from(r"C:\Windows\System32\reg.exe"));
+        if let Ok(out) = std::process::Command::new(reg)
             .args(["query", r"HKLM\SOFTWARE\Microsoft\Cryptography", "/v", "MachineGuid"])
             .creation_flags(CREATE_NO_WINDOW)
             .output()
@@ -177,7 +202,20 @@ fn machine_guid() -> String {
 
 fn device_id() -> String {
     static CACHE: std::sync::OnceLock<String> = std::sync::OnceLock::new();
-    CACHE.get_or_init(machine_guid).clone()
+    CACHE
+        .get_or_init(|| {
+            // Don't send the raw MachineGuid: send a salted, app-specific hash.
+            use sha2::{Digest as _, Sha256};
+            let raw = format!("nitroclip-device|{}", machine_guid());
+            let digest = Sha256::digest(raw.as_bytes());
+            let mut out = String::with_capacity(32);
+            for b in &digest[..16] {
+                use std::fmt::Write as _;
+                let _ = write!(out, "{b:02x}");
+            }
+            out
+        })
+        .clone()
 }
 
 fn hwid(device_id: &str) -> String {

@@ -50,9 +50,9 @@ pub(crate) enum Pane {
 
 impl Pane {
     #[cfg(target_os = "macos")]
-    pub(crate) const ALL: [Pane; 9] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::Permissions, Pane::App, Pane::Account, Pane::Cloud];
+    pub(crate) const ALL: [Pane; 8] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::Permissions, Pane::App, Pane::Cloud];
     #[cfg(not(target_os = "macos"))]
-    pub(crate) const ALL: [Pane; 8] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::App, Pane::Account, Pane::Cloud];
+    pub(crate) const ALL: [Pane; 7] = [Pane::Clipping, Pane::Video, Pane::Streaming, Pane::Clips, Pane::Shortcuts, Pane::App, Pane::Cloud];
 
     /// The panes there are here (Streaming only where it streams).
     pub(crate) fn here() -> impl Iterator<Item = Pane> {

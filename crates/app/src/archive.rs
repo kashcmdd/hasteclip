@@ -204,6 +204,7 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
 
     let have_ids: HashSet<String> = files_in(&lib.join(crate::store::DIR)).iter().filter_map(|p| p.parent()?.file_name()?.to_str().map(str::to_owned)).collect();
     let mut done = Imported::default();
+    let mut unpacked_total = 0u64;
     for e in &manifest.clips {
         let folder = e.folder.as_deref().map(safe_name).filter(|f| !f.is_empty());
         let dir = folder.as_ref().map_or_else(|| lib.to_path_buf(), |f| lib.join(f));
@@ -223,7 +224,7 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
         }
         std::fs::create_dir_all(&dir).map_err(|err| format!("Couldn't make {}: {err}", dir.display()))?;
         let to = free_name(&dir, &name);
-        extract(&mut zip, &format!("{}/{}", e.dir, e.name), &to, progress)?;
+        extract(&mut zip, &format!("{}/{}", e.dir, e.name), &to, progress, &mut unpacked_total)?;
         set_modified(&to, e.modified);
         // Its edit folder.
         if let Some(id) = &id {
@@ -240,7 +241,7 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
                         continue;
                     }
                     let Some(dest) = inside(&assets, rel) else { continue };
-                    extract(&mut zip, &n, &dest, progress)?;
+                    extract(&mut zip, &n, &dest, progress, &mut unpacked_total)?;
                 }
             }
         }
@@ -282,7 +283,13 @@ fn allowed_asset(rel: &str) -> bool {
     matches!(stem, "original" | "trimmed") && allowed_video_ext(ext)
 }
 
-fn extract<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str, to: &Path, progress: &Progress) -> Result<(), String> {
+fn extract<R: Read + std::io::Seek>(
+    zip: &mut zip::ZipArchive<R>,
+    name: &str,
+    to: &Path,
+    progress: &Progress,
+    unpacked_total: &mut u64,
+) -> Result<(), String> {
     let mut entry = zip.by_name(name).map_err(|_| format!("{name} is missing from the file"))?;
     if entry.size() > MAX_ENTRY_BYTES {
         return Err(format!("{name} is too large to import safely"));
@@ -297,6 +304,10 @@ fn extract<R: Read + std::io::Seek>(zip: &mut zip::ZipArchive<R>, name: &str, to
         let written = copy(&mut entry, &mut out, progress)?;
         if written > MAX_ENTRY_BYTES {
             return Err(std::io::Error::other("entry too large to import safely"));
+        }
+        *unpacked_total = unpacked_total.saturating_add(written);
+        if *unpacked_total > MAX_TOTAL_BYTES {
+            return Err(std::io::Error::other("archive is too large to import safely"));
         }
         out.flush()?;
         std::fs::rename(&partial, to)

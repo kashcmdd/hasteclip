@@ -284,6 +284,27 @@ impl Account {
         }
     }
 
+    /// Account/billing is hidden in NitroClip: never load a saved upstream
+    /// HasteClip account or talk to its API.
+    pub(crate) fn disabled() -> Self {
+        Self {
+            me: None,
+            session: None,
+            plans: None,
+            signing_in: None,
+            buying: None,
+            wants: None,
+            offline: false,
+            me_job: None,
+            plans_job: None,
+            page_job: None,
+            keep_job: None,
+            looked: None,
+            events: Vec::new(),
+            focused: true,
+        }
+    }
+
     pub(crate) fn signed_in(&self) -> bool {
         self.session.is_some()
     }
@@ -984,9 +1005,9 @@ pub(crate) fn storage(bytes: i64) -> String {
 
 /// The token in the system's keychain. Each says whether it worked; where
 /// it doesn't (or there's none), the token goes in the file instead.
-mod secret {
+pub(crate) mod secret {
     #[cfg(any(target_os = "macos", windows))]
-    const SERVICE: &str = "HasteClip";
+    const SERVICE: &str = "NitroClip";
 
     /// Development builds use the file: a new build is a new app to the
     /// keychain, which would ask to let it in after every build.
@@ -1028,7 +1049,7 @@ mod secret {
             return false;
         }
         let mut target = target(name);
-        let mut user: Vec<u16> = "HasteClip".encode_utf16().chain(Some(0)).collect();
+        let mut user: Vec<u16> = "NitroClip".encode_utf16().chain(Some(0)).collect();
         let mut blob = token.as_bytes().to_vec();
         let cred = CREDENTIALW {
             Type: CRED_TYPE_GENERIC,

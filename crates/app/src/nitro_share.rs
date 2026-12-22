@@ -206,7 +206,16 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
     let size = std::fs::metadata(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?.len();
     progress.total.store(size, Ordering::Relaxed);
     progress.sent.store(0, Ordering::Relaxed);
-    let curl = if cfg!(windows) { "curl.exe" } else { "curl" };
+    let curl: PathBuf = if cfg!(windows) {
+        // Absolute path: don't search PATH for a binary that receives the token.
+        std::env::var_os("SystemRoot")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from(r"C:\Windows"))
+            .join("System32")
+            .join("curl.exe")
+    } else {
+        PathBuf::from("curl")
+    };
     let id = uuid::Uuid::new_v4();
     let cfg_path = std::env::temp_dir().join(format!("hasteclip-curl-{id}.cfg"));
     let resp_path = std::env::temp_dir().join(format!("hasteclip-share-resp-{id}.json"));

@@ -181,11 +181,29 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
             ctx.request_repaint();
         }
     };
-    let mut conn = match connect_and_auth(&key) {
-        Ok(v) => v,
-        Err(err) => {
-            set(Phase::Locked { error: Some(friendly_error(&err)) }, &state, &ctx);
+    // Offline at launch shouldn't lock the app until someone clicks
+    // Activate: retry transport failures with backoff while showing
+    // "Checking your license…". Only a real server refusal (invalid key,
+    // device limit, revoked…) locks.
+    let mut attempt = 0usize;
+    let mut conn = loop {
+        if stop.load(Ordering::Relaxed) {
             return;
+        }
+        match connect_and_auth(&key) {
+            Ok(v) => break v,
+            Err(Failure::Remote(msg)) => {
+                set(Phase::Locked { error: Some(friendly_error(&msg)) }, &state, &ctx);
+                return;
+            }
+            Err(Failure::Transport(err)) => {
+                log::debug!("license: couldn't reach server ({err}); retrying");
+                let wait = [2u64, 4, 8, 15, 30][attempt.min(4)];
+                attempt += 1;
+                if !sleep_interruptible(&stop, Duration::from_secs(wait)) {
+                    return;
+                }
+            }
         }
     };
     if stop.load(Ordering::Relaxed) {
@@ -220,25 +238,18 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
                 set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
                 log::info!("license: session renewed");
             }
-            Err(err) if transport_failure(&err) => {
+            Err(Failure::Transport(err)) => {
                 // Offline or still waking from sleep: keep the last verified
                 // state and try again on the next heartbeat.
                 log::debug!("license: renewal couldn't reach the server yet: {err}");
                 set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
             }
-            Err(err) => {
-                set(Phase::Locked { error: Some(friendly_error(&err)) }, &state, &ctx);
+            Err(Failure::Remote(msg)) => {
+                set(Phase::Locked { error: Some(friendly_error(&msg)) }, &state, &ctx);
                 return;
             }
         }
     }
-}
-
-fn transport_failure(err: &str) -> bool {
-    let lower = err.to_ascii_lowercase();
-    ["failed to connect", "connection", "dns", "timed out", "timeout", "tcp", "tls", "websocket", "network", "reset", "offline"]
-        .iter()
-        .any(|needle| lower.contains(needle))
 }
 
 fn sleep_interruptible(stop: &AtomicBool, dur: Duration) -> bool {

@@ -1030,7 +1030,7 @@ impl App {
             link_jobs: Vec::new(),
             link_checks: Vec::new(),
             link_dialog: None,
-            account: account::Account::load(),
+            account: account::Account::disabled(),
             plans_dialog: None,
             cloud,
             next_render_id: 0,
@@ -1870,11 +1870,8 @@ impl eframe::App for App {
     /// and once a second the library, the game, Discord and the settings.
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if !self.license.active() {
-            if self.license_started {
-                self.license_started = false;
-                self.stop_clipping();
-                self.stop_recording();
-            }
+            // Keep an already-running buffer/recording alive while the gate
+            // rechecks; don't throw away what's in memory mid-game.
             ctx.request_repaint_after(Duration::from_millis(150));
             return;
         }
@@ -2224,7 +2221,6 @@ impl App {
         self.pump_transfer();
         self.pump_links();
         self.pump_nitro();
-        self.pump_account(ctx);
         let t0 = Instant::now();
         self.pump_cloud(ctx);
         player::slow("cloud work", t0);
