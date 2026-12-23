@@ -2838,7 +2838,11 @@ impl App {
             self.clipped_game = None;
             return;
         }
-        if let Some((id, game)) = self.games.focused() {
+        if let Some((id, game)) = self.games.foreground() {
+            self.clipped_game = Some((id, game, Instant::now()));
+        } else if self.clipped_game.is_none()
+            && let Some((id, game)) = self.games.background_game()
+        {
             self.clipped_game = Some((id, game, Instant::now()));
         }
         // Not in focus for a while: is it still open?

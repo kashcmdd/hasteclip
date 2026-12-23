@@ -143,11 +143,12 @@ fn activity(status: &Status) -> Activity<'_> {
         Some(g) => {
             let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
             // Like Medal's card: the app's own mark, "Clipping Dispatch", then
-            // "with NitroClip". Don't use the game's Discord CDN icon as a
-            // small image here: external URLs with query strings can be
-            // rejected by RPC, which would break the whole activity.
+            // "with NitroClip", and the game's icon as the small badge.
             let details = format!("{doing} {}", g.name);
-            let assets = Assets::new().large_image(LOGO).large_text("NitroClip");
+            let assets = match g.icon.as_deref() {
+                Some(icon) => Assets::new().large_image(LOGO).large_text("NitroClip").small_image(icon).small_text(g.name.as_str()),
+                None => Assets::new().large_image(LOGO).large_text("NitroClip"),
+            };
             (details, assets)
         }
         None => {

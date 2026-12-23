@@ -179,8 +179,8 @@ impl Tracker {
         self.state.lock().unwrap().listed_open
     }
 
-    /// The app in focus now and the game it is, if it's one.
-    pub fn focused(&self) -> Option<(String, Game)> {
+    /// The app in focus now and the game it is, if the focused app is one.
+    pub fn foreground(&self) -> Option<(String, Game)> {
         let apps = self.state.lock().unwrap().apps.clone();
         if let Some((id, path)) = capture::foreground_app_path() {
             if let Some(game) = identify(&id, &path, self.installed(&path), &apps) {
@@ -200,12 +200,20 @@ impl Tracker {
         {
             return Some((format!("title:{title}"), game));
         }
-        // No game in focus: still count a game that's open in the background
-        // (alt-tabbed to Discord, or NitroClip restarted with the game paused).
-        if let Some(found) = open_game(&apps) {
-            return Some(found);
-        }
         None
+    }
+
+    /// A game open in another window or still running in the background
+    /// (alt-tabbed to Discord, or NitroClip restarted with the game paused).
+    pub fn background_game(&self) -> Option<(String, Game)> {
+        let apps = self.state.lock().unwrap().apps.clone();
+        background_game(&apps)
+    }
+
+    /// The app in focus now and the game it is: the focused game, else a game
+    /// open in another window or still running in the background.
+    pub fn focused(&self) -> Option<(String, Game)> {
+        self.foreground().or_else(|| self.background_game())
     }
 
     /// [`installed_game`], read once per app.
@@ -278,6 +286,9 @@ fn look(tracker: &Tracker) {
 /// folder's (`by_place`), else the executable's version description, else an
 /// Unreal `*-Shipping.exe` game, else its name on the games and apps list.
 fn identify(id: &str, path: &Path, by_place: Option<String>, apps: &[(String, String)]) -> Option<Game> {
+    if ordinary_app(id) {
+        return None;
+    }
     if let Some(game) = crate::discord::known_game(id, path) {
         return Some(game);
     }
@@ -312,6 +323,9 @@ fn identify(id: &str, path: &Path, by_place: Option<String>, apps: &[(String, St
 /// The game an executable name is, without its path: Discord's list, an
 /// Unreal shipping executable, or the games and apps list.
 fn identify_exe_only(id: &str, apps: &[(String, String)]) -> Option<Game> {
+    if ordinary_app(id) {
+        return None;
+    }
     if let Some(game) = crate::discord::known_game(id, Path::new("")) {
         return Some(game);
     }
@@ -328,6 +342,19 @@ fn identify_exe_only(id: &str, apps: &[(String, String)]) -> Option<Game> {
     apps.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(_, name)| named(name))
 }
 
+/// Desktop/chat/browser apps that are never games, even if they're in the
+/// games and apps list or have a game-like title (e.g. Discord clients).
+fn ordinary_app(exe: &str) -> bool {
+    const ORDINARY: [&str; 30] = [
+        "explorer", "discord", "rustcord", "chrome", "msedge", "firefox", "brave", "opera", "steam", "steamwebhelper", "obs64", "obs32", "code",
+        "t3", "t3-code", "opencode", "notepad", "cmd", "powershell", "pwsh", "windowsterminal", "conhost", "searchhost", "applicationframehost",
+        "spotify", "vlc", "devenv", "sublime_text", "idea64", "nitroclip",
+    ];
+    let lower = exe.to_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    ORDINARY.iter().any(|b| b.eq_ignore_ascii_case(stem))
+}
+
 /// The game an executable name is, without its path, also trying the
 /// focused window's title.
 fn identify_without_path(id: &str, apps: &[(String, String)]) -> Option<Game> {
@@ -341,7 +368,7 @@ fn identify_without_path(id: &str, apps: &[(String, String)]) -> Option<Game> {
 }
 
 /// A game open in another window or still running in the background.
-fn open_game(apps: &[(String, String)]) -> Option<(String, Game)> {
+fn background_game(apps: &[(String, String)]) -> Option<(String, Game)> {
     for app in capture::list_windowed_apps() {
         if let Some(game) = identify_exe_only(&app.id, apps) {
             return Some((app.id, game));
@@ -459,6 +486,15 @@ mod tests {
         assert_eq!(unreal_game_name("My_Game-Win64-Shipping.exe").as_deref(), Some("My Game"));
         assert_eq!(unreal_game_name("explorer.exe"), None);
         assert_eq!(unreal_game_name("-win64-shipping.exe"), None);
+    }
+
+    #[test]
+    fn ordinary_apps_are_not_games() {
+        assert!(ordinary_app("RustCord.exe"));
+        assert!(ordinary_app("Discord.exe"));
+        assert!(ordinary_app("T3-Code.exe"));
+        assert!(!ordinary_app("Dispatch-Win64-Shipping.exe"));
+        assert!(!ordinary_app("cs2.exe"));
     }
 
     #[test]
