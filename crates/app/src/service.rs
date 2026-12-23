@@ -220,7 +220,7 @@ impl InFlight {
     /// An answer came: whether it's to the last one sent.
     fn replied(&self) -> bool {
         use std::sync::atomic::Ordering::Relaxed;
-        let was = self.0.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1))).unwrap_or(0);
+        let was = self.0.try_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1))).unwrap_or(0);
         was <= 1
     }
 }

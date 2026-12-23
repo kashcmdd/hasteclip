@@ -6,11 +6,13 @@
 
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui;
 
-use crate::license_client::{Failure, connect_and_auth, load_key, store_key};
+use crate::license_client::{
+    Failure, clear_verified, connect_and_auth, has_verification_stamp, load_key, offline_grace_remaining, record_verified, store_key,
+};
 use crate::theme::{self, W};
 use crate::ui_kit::{self, Btn};
 
@@ -46,7 +48,15 @@ impl License {
     /// Load a saved key (if any) and start verifying it in the background.
     pub fn new(ctx: &egui::Context) -> Self {
         let key = load_key().unwrap_or_default();
-        let phase = if key.is_empty() { Phase::Locked { error: None } } else { Phase::Checking };
+        let phase = if key.is_empty() {
+            Phase::Locked { error: None }
+        } else if offline_grace_remaining(&key).is_some() {
+            // Offline at launch: a recently verified key may start at once;
+            // the worker still checks in and locks on a terminal refusal.
+            Phase::Active { expires_at: String::new() }
+        } else {
+            Phase::Checking
+        };
         let mut lic = Self {
             state: Arc::new(Mutex::new(phase)),
             input: key.clone(),
@@ -181,27 +191,55 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
             ctx.request_repaint();
         }
     };
-    // Offline at launch shouldn't lock the app until someone clicks
-    // Activate: retry transport failures with backoff while showing
-    // "Checking your license…". Only a real server refusal (invalid key,
-    // device limit, revoked…) locks.
+    let grace_start = offline_grace_remaining(&key).is_some();
+    let expired_stamp = has_verification_stamp(&key) && !grace_start;
+    let grace = grace_start;
+    if grace {
+        set(Phase::Active { expires_at: String::new() }, &state, &ctx);
+    }
+    // Offline at launch shouldn't lock the app while a recently verified key
+    // still has offline grace, or while a first check is retrying. Only a
+    // real terminal refusal (invalid key, device limit, revoked, expired…)
+    // locks; unknown/gateway/rate-limit errors stay transient.
     let mut attempt = 0usize;
     let mut conn = loop {
         if stop.load(Ordering::Relaxed) {
             return;
         }
         match connect_and_auth(&key) {
-            Ok(v) => break v,
+            Ok(v) => {
+                if let Err(err) = record_verified(&key) {
+                    log::warn!("license: couldn't save verification time: {err}");
+                }
+                break v;
+            }
             Err(Failure::Remote(msg)) => {
+                clear_verified();
                 set(Phase::Locked { error: Some(friendly_error(&msg)) }, &state, &ctx);
                 return;
             }
             Err(Failure::Transport(err)) => {
                 log::debug!("license: couldn't reach server ({err}); retrying");
-                let wait = [2u64, 4, 8, 15, 30][attempt.min(4)];
-                attempt += 1;
-                if !sleep_interruptible(&stop, Duration::from_secs(wait)) {
+                if grace {
+                    // Keep running offline and keep trying in the background.
+                    if !sleep_interruptible(&stop, Duration::from_secs(30)) {
+                        return;
+                    }
+                } else if expired_stamp {
+                    set(
+                        Phase::Locked {
+                            error: Some("Couldn't reach the license server and the 7-day offline grace has ended. Connect to the internet and press Activate license.".into()),
+                        },
+                        &state,
+                        &ctx,
+                    );
                     return;
+                } else {
+                    let wait = [2u64, 4, 8, 15, 30][attempt.min(4)];
+                    attempt += 1;
+                    if !sleep_interruptible(&stop, Duration::from_secs(wait)) {
+                        return;
+                    }
                 }
             }
         }
@@ -213,6 +251,7 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
         log::warn!("license: couldn't save the key: {err}");
     }
     let mut expires_at = conn.1.expires_at.clone();
+    let mut last_refresh = Instant::now();
     set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
 
     loop {
@@ -223,28 +262,53 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
             Ok(()) => None,
             Err(e) => Some(e),
         };
-        let Some(failure) = failed else { continue };
+        let Some(failure) = failed else {
+            if last_refresh.elapsed() >= Duration::from_secs(3600) {
+                if let Err(err) = record_verified(&key) {
+                    log::debug!("license: couldn't refresh verification time: {err}");
+                }
+                last_refresh = Instant::now();
+            }
+            continue;
+        };
         // A heartbeat can fail because the laptop slept past the 180 s
-        // session TTL, the connection dropped, or the Wi-Fi blipped. The
-        // saved key is still valid, so authenticate it again on a fresh
-        // connection instead of locking the user out every time they wake
-        // the computer. Revoked/invalid keys still fail authentication and
-        // lock with the server's reason.
+        // session TTL, the connection dropped, a rate limit hit, or the
+        // Wi-Fi blipped. The saved key is still valid, so authenticate it
+        // again on a fresh connection instead of locking the user out every
+        // time they wake the computer. Revoked/invalid keys still fail
+        // authentication and lock with the server's reason.
         log::debug!("license: heartbeat failed ({failure}); renewing session");
         match connect_and_auth(&key) {
             Ok(v) => {
                 conn = v;
                 expires_at = conn.1.expires_at.clone();
+                if let Err(err) = record_verified(&key) {
+                    log::debug!("license: couldn't refresh verification time: {err}");
+                }
+                last_refresh = Instant::now();
                 set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
                 log::info!("license: session renewed");
             }
             Err(Failure::Transport(err)) => {
-                // Offline or still waking from sleep: keep the last verified
-                // state and try again on the next heartbeat.
-                log::debug!("license: renewal couldn't reach the server yet: {err}");
-                set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
+                if offline_grace_remaining(&key).is_some() {
+                    // Offline, rate-limited or still waking from sleep: keep
+                    // the last verified state and try again on the next
+                    // heartbeat while the offline grace lasts.
+                    log::debug!("license: renewal couldn't reach the server yet: {err}");
+                    set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
+                } else {
+                    set(
+                        Phase::Locked {
+                            error: Some("Couldn't reach the license server and the 7-day offline grace has ended. Connect to the internet and press Activate license.".into()),
+                        },
+                        &state,
+                        &ctx,
+                    );
+                    return;
+                }
             }
             Err(Failure::Remote(msg)) => {
+                clear_verified();
                 set(Phase::Locked { error: Some(friendly_error(&msg)) }, &state, &ctx);
                 return;
             }
@@ -267,10 +331,14 @@ fn sleep_interruptible(stop: &AtomicBool, dur: Duration) -> bool {
 
 fn friendly_error(err: &str) -> String {
     let lower = err.to_ascii_lowercase();
-    if lower.contains("invalid license key") {
+    if lower.contains("invalid license key") || lower.contains("license key is required") || lower.contains("license key contains invalid") {
         "That license key isn't valid for NitroClip.".into()
     } else if lower.contains("device_limit") {
-        "This key is already bound to another PC. Reset its devices in the Opela panel first.".into()
+        "This key is already bound to another PC's device limit. Reset its devices in the Opela panel first.".into()
+    } else if lower.contains("device_mismatch") || lower.contains("does not match key binding") {
+        "This key is bound to a different PC. Reset its devices in the Opela panel first.".into()
+    } else if lower.contains("blacklisted") {
+        "This PC or network is blocked from using NitroClip licenses.".into()
     } else if lower.contains("revoked") || lower.contains("suspended") || lower.contains("expired") {
         format!("License unavailable: {err}")
     } else if lower.contains("failed to connect")

@@ -1,3 +1,4 @@
+#![allow(dead_code)] // upstream account/cloud paths kept compiled but hidden for now
 //! A HasteClip account: for a plan, and links that follow you to every
 //! computer. Nothing else needs one: recording, clipping and sharing a clip
 //! with a link all work signed out.

@@ -181,7 +181,7 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
         return Err(format!("This clips file has too many files to import safely ({} > {MAX_ENTRIES}).", zip.len()));
     }
     let manifest: Manifest = {
-        let mut m = zip.by_name("manifest.json").map_err(|_| "This isn't a NitroClip (HasteClip) clips file (it has no list of clips).".to_owned())?;
+        let m = zip.by_name("manifest.json").map_err(|_| "This isn't a NitroClip (HasteClip) clips file (it has no list of clips).".to_owned())?;
         if m.size() > MAX_MANIFEST_BYTES {
             return Err("The list of clips in it is too large to read safely.".into());
         }

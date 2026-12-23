@@ -1020,7 +1020,7 @@ impl IMFAsyncCallback_Impl for Release_Impl {
         HELD_MAX_US.fetch_max(us, Relaxed);
         HELD_SUM_US.fetch_add(us, Relaxed);
         HELD_N.fetch_add(1, Relaxed);
-        let _ = HELD_NOW.fetch_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1)));
+        let _ = HELD_NOW.try_update(Relaxed, Relaxed, |n| Some(n.saturating_sub(1)));
         self.pool.give(self.slot);
         Ok(())
     }

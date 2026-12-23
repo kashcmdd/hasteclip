@@ -1,3 +1,4 @@
+#![allow(dead_code)] // upstream account/cloud paths kept compiled but hidden for now
 //! Share links: a clip uploaded to HasteClip's server, with a link that plays
 //! it in any browser and right in chats (the server is
 //! <https://github.com/hasteclip/api>).

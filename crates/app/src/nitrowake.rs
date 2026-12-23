@@ -362,6 +362,7 @@ mod imp {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 mod imp {
     #[allow(dead_code)]
     pub fn wake_disabled() -> bool {
@@ -393,4 +394,5 @@ mod imp {
     pub fn status_word(enabled: bool) -> &'static str { if enabled { "Failed" } else { "Off" } }
 }
 
+#[allow(unused_imports)]
 pub use imp::{ensure_installed, ensure_running, set_wake_disabled, uninstall, wake_disabled, diagnostics, restart, open_log_dir, sync, stop, status_word};

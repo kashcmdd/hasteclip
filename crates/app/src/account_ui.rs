@@ -1,3 +1,4 @@
+#![allow(dead_code)] // upstream account/cloud paths kept compiled but hidden for now
 //! The account in the app: Settings' Account pane, the Plans dialog, and
 //! what signing in and buying a plan say as they go (see `account.rs`).
 //!

@@ -5,7 +5,7 @@
 `nitro` homelab and maintained at
 [github.com/kashcmdd/hasteclip](https://github.com/kashcmdd/hasteclip).
 
-> **Modified version notice (GPL-3.0-or-later §5a):** modified 2026-12-21 by
+> **Modified version notice (GPL-3.0-or-later §5a):** modified 2026-12-23 by
 > the Nitro homelab fork. The original HasteClip copyright notices and licence
 > remain; see [NOTICE.md](NOTICE.md). NitroClip is not affiliated with or
 > endorsed by HasteClip. The HasteClip name and original horse/clapperboard
@@ -33,12 +33,16 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   glass aligned with that picture.
 - **License gate.** The whole app is behind a NitroClip license key checked
   against `https://opela.nitrocmd.app` (product `nitroclip`, OpelaAuth ONP
-  protocol over WSS). The key is bound to this PC (Windows MachineGuid +
-  computer/user/OS), stored in `%APPDATA%\hasteclip\license.json`, and kept
-  alive with a 20-second heartbeat; revoking or expiring the key locks the app
-  and stops clipping. A native Rust ONP client is in
-  `crates/app/src/license_client.rs`; the gate screen is `license.rs`.
-  The key is not logged. Manage keys in the panel at
+  protocol over WSS). The key is bound to this PC, stored in the OS credential
+  store where available (Windows Credential Manager / macOS Keychain, else
+  `%APPDATA%\nitroclip\license.json` mode 0600), and kept alive with a
+  20-second heartbeat. Only terminal server refusals (invalid/revoked/expired
+  key, device limit/mismatch, blacklist) lock the app; rate limits, gateway/5xx
+  and malformed replies retry. A successfully checked key gets a **7-day
+  offline grace** (a stamp tied to the key hash, never the key itself), so an
+  offline launch still works while the client keeps trying. A native Rust ONP
+  client is in `crates/app/src/license_client.rs`; the gate screen is
+  `license.rs`. The key is not logged. Manage keys in the panel at
   `https://opela.nitrocmd.app`.
 - **Cloud storage and upstream account hidden for now.** The Settings Account
   and Cloud storage panes are removed; automatic cloud backup is disabled and
@@ -94,9 +98,13 @@ releases. `NitroClip-win-Portable.zip` is also available.
 
 - NitroClip uses its own `%APPDATA%\nitroclip` / `%LOCALAPPDATA%\nitroclip`
   (or platform equivalents), control port `127.0.0.1:52132` and
-  `Videos/nitroclip` default clips folder. Existing `hasteclip` config/local
-  folders are copied over once on first launch. This lets it avoid colliding
-  with upstream HasteClip's settings and single-instance port.
+  `Videos/nitroclip` default clips folder. On first launch it migrates only
+  `settings.json` (rewriting old config paths), the background picture and
+  license key state; sounds, saved links and voice samples copy in the
+  background. Caches, thumbnails, proxies, updates and old account/share token
+  files are skipped, and the old plaintext `hasteclip/license.json` is removed.
+  This lets it avoid colliding with upstream HasteClip's settings and
+  single-instance port.
 - Upstream HasteClip account sign-in, plans/billing and Cloud storage are
   hidden/disabled for now. Web-page sources are disabled on Linux for now
   instead of fetching the engine from upstream HasteClip releases.
@@ -105,6 +113,33 @@ releases. `NitroClip-win-Portable.zip` is also available.
 - Never send upload tokens over plain HTTP to public hosts; the client allows
   `http://` only for localhost/private networks. Tokens are stored locally
   (not encrypted with the OS credential store yet).
+
+## Privacy: what NitroClip sends
+
+No telemetry or analytics. Network requests happen only for these features:
+
+- **License check** (`wss://opela.nitrocmd.app`, official builds): sends the
+  license key, a `deviceId` that is a salted SHA-256 hash of the Windows
+  MachineGuid/`/etc/machine-id` (never the raw ID), an `hwid` that is a
+  SHA-256 hash of `deviceId|computer name|username|OS|arch`, and the app
+  version/owner/product IDs. A heartbeat goes every 20 seconds while running;
+  after one successful check the client may run offline for up to 7 days and
+  retry in the background. The original computer name/username are hashed
+  before leaving the PC and never sent in clear.
+- **Update checks** (`api.github.com` / `github.com`, repo
+  `kashcmdd/hasteclip`): fetches the latest release JSON, the signed
+  `NitroClip-release.json` + signature, and update assets from this fork's
+  releases only.
+- **Share to Nitro** (`https://clips.nitrocmd.app`, only when you share a
+  clip): uploads the browser copy, thumbnail, title/game metadata and an
+  anonymous or saved uploader token; the returned link and token stay in local
+  settings.
+- **Legacy Share with a link** (upstream `https://api.hasteclip.com`, only if
+  you choose that menu item): uploads a shared copy to upstream HasteClip's
+  link service and stores its token/link locally; NitroClip share does not use
+  it.
+- **NitroWake** runs locally and offline (Windows speech recognition); it
+  sends no audio anywhere.
 
 ## Build and test
 

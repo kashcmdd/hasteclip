@@ -318,16 +318,6 @@ fn look_after() {
     }
 }
 
-/// Try starting the host again now (the engine's Try again), not after the
-/// wait its failures made.
-pub(crate) fn retry_now() {
-    pages(|p| {
-        p.failures = 0;
-        p.retry_at = None;
-    });
-    WAKE.notify_all();
-}
-
 /// Start the host on the engine in `dir`, and read what it says.
 fn start_host(dir: &Path, no_sandbox: bool) -> Result<Arc<Conn>> {
     let (ours, theirs) = Wire::pair().context("can't make a socket for the web page host")?;

@@ -133,14 +133,39 @@ use handoff::Handoff;
 use service::{CaptureService, Evt};
 use settings::{RecordSettings, SourceKind, VideoCodec};
 
-fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+/// Copy a small regular file only when the destination isn't there yet.
+fn copy_file_if_absent(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if !from.is_file() || to.exists() {
+        return Ok(());
+    }
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = to.with_extension("migrating");
+    let _ = std::fs::remove_file(&tmp);
+    std::fs::copy(from, &tmp)?;
+    if to.exists() {
+        let _ = std::fs::remove_file(&tmp);
+    } else {
+        std::fs::rename(&tmp, to)?;
+    }
+    Ok(())
+}
+
+/// Copy a tree of small user files (background, sounds, voice samples) only
+/// when the destination folder isn't there yet. Skips symlinks and other
+/// non-regular files.
+fn copy_small_tree(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
+    if !from.is_dir() || to.exists() {
+        return Ok(());
+    }
     std::fs::create_dir_all(to)?;
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
-        let kind = entry.file_type()?;
         let target = to.join(entry.file_name());
+        let kind = entry.file_type()?;
         if kind.is_dir() {
-            copy_dir_all(&entry.path(), &target)?;
+            copy_small_tree(&entry.path(), &target)?;
         } else if kind.is_file() {
             std::fs::copy(entry.path(), target)?;
         }
@@ -148,31 +173,131 @@ fn copy_dir_all(from: &std::path::Path, to: &std::path::Path) -> std::io::Result
     Ok(())
 }
 
-/// Copy `<base>/hasteclip` to `<base>/nitroclip` once, if the new folder
-/// doesn't exist yet. Uses a temporary folder + rename so an interrupted
-/// copy never looks complete.
-fn migrate_one_legacy_dir(base: &std::path::Path) {
-    let old = base.join("hasteclip");
-    let new = base.join("nitroclip");
-    if !old.is_dir() || new.exists() {
-        return;
+fn replace_config_path(s: &str, old: &str, new: &str) -> Option<String> {
+    let rest = s.strip_prefix(old)?;
+    // Only a whole path component: `.../hasteclip` or `.../hasteclip/...`,
+    // not a sibling like `.../hasteclip2`.
+    if !rest.is_empty() && !rest.starts_with(['/', '\\']) {
+        return None;
     }
-    let tmp = base.join("nitroclip.migrating");
-    let _ = std::fs::remove_dir_all(&tmp);
-    if copy_dir_all(&old, &tmp).is_ok() && std::fs::rename(&tmp, &new).is_err() {
-        let _ = std::fs::remove_dir_all(&tmp);
+    Some(format!("{new}{rest}"))
+}
+
+fn rewrite_path_prefix(value: &mut serde_json::Value, old: &str, new: &str) {
+    match value {
+        serde_json::Value::String(s) => {
+            if let Some(path) = s.strip_prefix("file:") {
+                if let Some(rewritten) = replace_config_path(path, old, new) {
+                    *s = format!("file:{rewritten}");
+                }
+            } else if let Some(rewritten) = replace_config_path(s, old, new) {
+                *s = rewritten;
+            }
+        }
+        serde_json::Value::Array(items) => {
+            for item in items {
+                rewrite_path_prefix(item, old, new);
+            }
+        }
+        serde_json::Value::Object(map) => {
+            for item in map.values_mut() {
+                rewrite_path_prefix(item, old, new);
+            }
+        }
+        _ => {}
     }
 }
 
-fn migrate_legacy_dirs() {
-    let mut bases: Vec<PathBuf> = Vec::new();
-    for dir in [dirs::config_dir(), dirs::cache_dir(), dirs::data_local_dir(), dirs::data_dir()].into_iter().flatten() {
-        if !bases.iter().any(|b| b == &dir) {
-            bases.push(dir);
+/// Migrate settings/background/license (and, in the background, sounds and
+/// saved links) from `hasteclip` to `nitroclip` once. Caches, thumbnails,
+/// proxies, updates and upstream account token files are never copied.
+fn migrate_config_dir(old_cfg: &std::path::Path, new_cfg: &std::path::Path, local_old: Option<&std::path::Path>, local_new: Option<&std::path::Path>) {
+    if !old_cfg.is_dir() {
+        return;
+    }
+    let _ = std::fs::create_dir_all(new_cfg);
+
+    // Settings: copy with old config paths rewritten to the new folder.
+    let old_settings = old_cfg.join("settings.json");
+    let new_settings = new_cfg.join("settings.json");
+    if old_settings.is_file() && !new_settings.exists() {
+        match std::fs::read(&old_settings) {
+            Ok(bytes) => {
+                let old_prefix = old_cfg.to_string_lossy().into_owned();
+                let new_prefix = new_cfg.to_string_lossy().into_owned();
+                let out = match serde_json::from_slice::<serde_json::Value>(&bytes) {
+                    Ok(mut value) => {
+                        rewrite_path_prefix(&mut value, &old_prefix, &new_prefix);
+                        serde_json::to_vec(&value).unwrap_or(bytes.clone())
+                    }
+                    Err(_) => bytes.clone(),
+                };
+                let tmp = new_settings.with_extension("json.migrating");
+                if std::fs::write(&tmp, out).is_ok() && std::fs::rename(&tmp, &new_settings).is_err() {
+                    let _ = std::fs::remove_file(&tmp);
+                }
+            }
+            Err(e) => log::warn!("migration: couldn't read old settings: {e}"),
         }
     }
-    for base in bases {
-        migrate_one_legacy_dir(&base);
+
+    // License key: move out of the legacy plaintext file (into the keychain
+    // or new 0600 license.json) and remove the old file.
+    crate::license_client::migrate_legacy_key(&old_cfg.join("license.json"));
+
+    // Background is needed on the first paint, so copy just that folder now.
+    let _ = copy_small_tree(&old_cfg.join("background"), &new_cfg.join("background"));
+
+    // Small optional user files go in the background on a best-effort basis.
+    let sounds_old = old_cfg.join("sounds");
+    let sounds_new = new_cfg.join("sounds");
+    let links_old = old_cfg.join("nitro_links.json");
+    let links_new = new_cfg.join("nitro_links.json");
+    let voice_old = local_old.map(|p| p.join("voice-samples"));
+    let voice_new = local_new.map(|p| p.join("voice-samples"));
+    let copy_sounds = sounds_old.is_dir() && !sounds_new.exists();
+    let copy_links = links_old.is_file() && !links_new.exists();
+    let copy_voice = voice_old.as_ref().is_some_and(|p| p.is_dir())
+        && voice_new.as_ref().is_some_and(|p| !p.exists());
+    if copy_sounds || copy_links || copy_voice {
+        let thread = std::thread::Builder::new().name("data migration".into()).spawn(move || {
+            if copy_sounds {
+                let _ = copy_small_tree(&sounds_old, &sounds_new);
+            }
+            if copy_links {
+                let _ = copy_file_if_absent(&links_old, &links_new);
+            }
+            if copy_voice && let (Some(old), Some(new)) = (voice_old, voice_new) {
+                let _ = copy_small_tree(&old, &new);
+            }
+        });
+        if let Err(e) = thread {
+            log::debug!("migration: couldn't start background copy: {e}");
+        }
+    }
+}
+
+/// One-time move from the old shared `hasteclip` config/local-data folders to
+/// NitroClip's own `nitroclip` folders. Only settings, background, key state
+/// and small user assets move; caches, thumbnails, proxies, updates and
+/// upstream account tokens are left out. Called before settings/license load
+/// only for those files needed at launch; optional assets copy in background.
+fn migrate_legacy_dirs() {
+    let Some(cfg) = dirs::config_dir() else { return };
+    let (old_cfg, new_cfg) = (cfg.join("hasteclip"), cfg.join("nitroclip"));
+    let local = dirs::data_local_dir();
+    let (old_local, new_local) = match &local {
+        Some(l) => (l.join("hasteclip"), l.join("nitroclip")),
+        None => (PathBuf::new(), PathBuf::new()),
+    };
+    let old_local_exists = old_local.is_dir();
+    if old_cfg.is_dir() || old_local_exists {
+        migrate_config_dir(
+            &old_cfg,
+            &new_cfg,
+            old_local_exists.then_some(old_local.as_path()),
+            old_local_exists.then_some(new_local.as_path()),
+        );
     }
 }
 
@@ -3839,5 +3964,98 @@ mod state_tests {
         let recorded = s.recorded_visual("D1");
         assert_eq!(capture_layer(0, recorded), LayerKey::Screen);
         assert_eq!(s.layer_title(capture_layer(0, recorded)), "Screen");
+    }
+}
+
+#[cfg(test)]
+mod migration_tests {
+    use super::*;
+
+    #[test]
+    fn rewrite_old_config_prefix_in_settings() {
+        let mut value = serde_json::json!({
+            "save_sound": {"sound": "file:C:/Users/me/AppData/Roaming/hasteclip/sounds/a.mp3"},
+            "other": "C:/Users/me/AppData/Roaming/hasteclip2/keep",
+            "nested": ["x", "C:/Users/me/AppData/Roaming/hasteclip/license.json"]
+        });
+        super::rewrite_path_prefix(&mut value, "C:/Users/me/AppData/Roaming/hasteclip", "C:/Users/me/AppData/Roaming/nitroclip");
+        assert_eq!(
+            value["save_sound"]["sound"],
+            "file:C:/Users/me/AppData/Roaming/nitroclip/sounds/a.mp3"
+        );
+        assert_eq!(value["other"], "C:/Users/me/AppData/Roaming/hasteclip2/keep");
+        assert_eq!(value["nested"][1], "C:/Users/me/AppData/Roaming/nitroclip/license.json");
+    }
+
+    #[test]
+    fn migration_copies_only_small_user_data_and_removes_old_key() {
+        let root = std::env::temp_dir().join(format!("nitroclip-migration-test-{}", uuid::Uuid::new_v4()));
+        let old = root.join("hasteclip");
+        let new = root.join("nitroclip");
+        let old_local = root.join("local-hasteclip");
+        let new_local = root.join("local-nitroclip");
+        std::fs::create_dir_all(old.join("background")).unwrap();
+        std::fs::create_dir_all(old.join("sounds")).unwrap();
+        std::fs::create_dir_all(old.join("cache")).unwrap();
+        std::fs::create_dir_all(old_local.join("voice-samples")).unwrap();
+        let old_prefix = old.to_string_lossy().into_owned();
+        let settings = serde_json::json!({
+            "output_dir": "D:/Hasteclip",
+            "save_sound": {"sound": format!("file:{old_prefix}/sounds/custom.mp3")}
+        });
+        std::fs::write(old.join("settings.json"), settings.to_string()).unwrap();
+        std::fs::write(old.join("background").join("bg.png"), b"png").unwrap();
+        std::fs::write(old.join("sounds").join("custom.mp3"), b"mp3").unwrap();
+        std::fs::write(old.join("nitro_links.json"), b"{}").unwrap();
+        std::fs::write(old.join("cache").join("big.bin"), b"cache").unwrap();
+        std::fs::write(old.join("account.json"), b"{}").unwrap();
+        std::fs::write(old.join("share.json"), b"{}").unwrap();
+        std::fs::write(old.join("license.json"), br#"{"key":"   "}"#).unwrap();
+        std::fs::write(old_local.join("voice-samples").join("1.wav"), b"wav").unwrap();
+        std::fs::write(old_local.join("other.bin"), b"skip").unwrap();
+
+        super::migrate_config_dir(&old, &new, Some(&old_local), Some(&new_local));
+
+        let new_settings: serde_json::Value = serde_json::from_slice(&std::fs::read(new.join("settings.json")).unwrap()).unwrap();
+        assert_eq!(
+            new_settings["save_sound"]["sound"],
+            format!("file:{}/sounds/custom.mp3", new.to_string_lossy())
+        );
+        assert_eq!(std::fs::read(new.join("background").join("bg.png")).unwrap(), b"png");
+        assert!(!old.join("license.json").exists(), "legacy plaintext key must be removed");
+        assert!(!new.join("cache").exists());
+        assert!(!new.join("account.json").exists());
+        assert!(!new.join("share.json").exists());
+        assert!(!new_local.join("other.bin").exists());
+        // Background copy runs on its own thread.
+        for _ in 0..100 {
+            if new.join("sounds").join("custom.mp3").exists()
+                && new_local.join("voice-samples").join("1.wav").exists()
+                && new.join("nitro_links.json").exists()
+            {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        assert!(new.join("sounds").join("custom.mp3").exists());
+        assert!(new.join("nitro_links.json").exists());
+        assert!(new_local.join("voice-samples").join("1.wav").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn migration_does_not_overwrite_new_settings_and_still_removes_old_license() {
+        let root = std::env::temp_dir().join(format!("nitroclip-migration-keep-{}", uuid::Uuid::new_v4()));
+        let old = root.join("hasteclip");
+        let new = root.join("nitroclip");
+        std::fs::create_dir_all(&old).unwrap();
+        std::fs::create_dir_all(&new).unwrap();
+        std::fs::write(old.join("settings.json"), b"{\"old\":true}").unwrap();
+        std::fs::write(old.join("license.json"), br#"{"key":"  "}"#).unwrap();
+        std::fs::write(new.join("settings.json"), b"{\"new\":true}").unwrap();
+        super::migrate_config_dir(&old, &new, None, None);
+        assert_eq!(std::fs::read(new.join("settings.json")).unwrap(), b"{\"new\":true}");
+        assert!(!old.join("license.json").exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 }

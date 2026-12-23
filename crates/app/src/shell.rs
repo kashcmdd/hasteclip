@@ -1163,7 +1163,7 @@ pub fn window_titlebar(ui: &mut egui::Ui) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Maximized(!maxed));
     }
 
-    let mut button = |ui: &mut egui::Ui, r: Rect, color: Color32, kind: u8| -> bool {
+    let button = |ui: &mut egui::Ui, r: Rect, color: Color32, kind: u8| -> bool {
         let resp = ui.interact(r, egui::Id::new(("titlebar_button", kind)), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand);
         let c = r.center();
         let hov = resp.hovered();

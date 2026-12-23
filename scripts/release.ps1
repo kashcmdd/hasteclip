@@ -84,6 +84,9 @@ if ($env:GITHUB_TOKEN) {
     }
 }
 
+if (-not $SignParams) {
+    Write-Warning "VPK_SIGN_PARAMS is empty: the Windows installer and exes will be UNSIGNED (SmartScreen will warn)."
+}
 $packArgs = @(
     'pack',
     '--packId', 'NitroClip',
@@ -99,15 +102,4 @@ $packArgs = @(
 if ($SignParams) { $packArgs += @('--signParams', $SignParams) }
 & vpk @packArgs
 if ($LASTEXITCODE -ne 0) { throw "vpk pack failed with exit code $LASTEXITCODE" }
-<# old pack command
-vpk pack `
-    --packId NitroClip `
-    --packVersion $Version `
-    --packDir $stage `
-    --mainExe hasteclip.exe `
-    --runtime win-x64 `
-    --packTitle NitroClip `
-    --packAuthors "Nitro homelab (HasteClip by Kaillr)" `
-    --icon crates\app\assets\icon.ico `
-    --outputDir $out
-#>
+

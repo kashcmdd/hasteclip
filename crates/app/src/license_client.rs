@@ -6,7 +6,8 @@
 //! `AuthenticateKey` and `Heartbeat`.
 
 use std::net::ToSocketAddrs as _;
-use std::time::Duration;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use ring::rand::SecureRandom as _;
 
@@ -19,6 +20,9 @@ const CLIENT_VERSION: &str = "1.0.0";
 const HOST_PUBLIC_KEY_HEX: &str = "331e02bf2de995ae46b5b847511cf5a27d3547cb2595754241f32209c4ff9d70";
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 const IO_TIMEOUT: Duration = Duration::from_secs(20);
+/// How long a key that has authenticated once may run without reaching the
+/// license server again. After this, a connection is required at launch.
+pub(crate) const OFFLINE_GRACE: Duration = Duration::from_secs(7 * 24 * 3600);
 
 const OP_SYS_PING: u16 = 0x0001;
 const OP_SYS_PONG: u16 = 0x0002;
@@ -67,8 +71,13 @@ pub(crate) fn connect_and_auth(key: &str) -> Result<(OnpClient, AuthInfo), Failu
     client.hwid = hwid.clone();
     client.device_id = device_id.clone();
     let init = client.rpc("Init", serde_json::json!({ "version": CLIENT_VERSION }))?;
-    if !init.get("success").and_then(serde_json::Value::as_bool).unwrap_or(false) {
-        return Err(Failure::Remote("The license server refused this application.".into()));
+    match init.get("success").and_then(serde_json::Value::as_bool) {
+        Some(true) => {}
+        Some(false) => {
+            let msg = reply_error_message(&init);
+            return Err(classify_remote(&msg, value_code(&init).as_deref()));
+        }
+        None => return Err(Failure::Transport("The license server sent an incomplete initialization reply.".into())),
     }
     let auth = client.rpc(
         "AuthenticateKey",
@@ -84,15 +93,20 @@ pub(crate) fn connect_and_auth(key: &str) -> Result<(OnpClient, AuthInfo), Failu
             "checksumHex": "",
         }),
     )?;
-    if !auth.get("success").and_then(serde_json::Value::as_bool).unwrap_or(true) {
-        return Err(Failure::Remote("License authentication failed.".into()));
+    match auth.get("success").and_then(serde_json::Value::as_bool) {
+        Some(true) => {}
+        Some(false) => {
+            let msg = reply_error_message(&auth);
+            return Err(classify_remote(&msg, value_code(&auth).as_deref()));
+        }
+        None => return Err(Failure::Transport("The license server sent an incomplete authentication reply.".into())),
     }
     let session_token = auth
         .get("sessionToken")
         .or_else(|| auth.get("token"))
         .and_then(serde_json::Value::as_str)
         .filter(|s| !s.is_empty())
-        .ok_or_else(|| Failure::Remote("License server did not return a session.".into()))?
+        .ok_or_else(|| Failure::Transport("License server did not return a session.".into()))?
         .to_owned();
     let expires_at = match auth.get("expiresAt") {
         Some(serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
@@ -160,6 +174,245 @@ pub(crate) fn store_key(key: &str) -> Result<(), String> {
         std::fs::write(&path, body).map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+/// Move an older plaintext `hasteclip/license.json` key into NitroClip's
+/// keychain/file, and remove the legacy file. Does nothing when it's absent.
+pub(crate) fn migrate_legacy_key(old_path: &Path) {
+    if !old_path.is_file() {
+        return;
+    }
+    // If the key is already in the credential store, only remove the old file.
+    if crate::account::secret::load(KEYCHAIN_NAME).is_some_and(|k| !k.trim().is_empty()) {
+        let _ = std::fs::remove_file(old_path);
+        return;
+    }
+    #[derive(serde::Deserialize)]
+    struct Saved {
+        key: String,
+    }
+    let Ok(bytes) = std::fs::read(old_path) else { return };
+    let Ok(saved) = serde_json::from_slice::<Saved>(&bytes) else { return };
+    let key = saved.key.trim();
+    if key.is_empty() {
+        let _ = std::fs::remove_file(old_path);
+        return;
+    }
+    if store_key(key).is_ok() {
+        let _ = std::fs::remove_file(old_path);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Offline grace stamp
+// ---------------------------------------------------------------------------
+//
+// After a successful authentication, keep a small stamp tied to the key's
+// hash (never the key itself). If the network is down at launch, a key with
+// a stamp younger than OFFLINE_GRACE can still start the app while the
+// worker keeps retrying. Terminal server refusals delete the stamp.
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct VerificationStamp {
+    key_hash: String,
+    verified_at: u64,
+}
+
+fn grace_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("nitroclip").join("license-verified.json"))
+}
+
+fn key_hash(key: &str) -> String {
+    use sha2::{Digest as _, Sha256};
+    let mut h = Sha256::new();
+    h.update(key.trim().to_ascii_uppercase().as_bytes());
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+fn read_stamp(path: &Path) -> Option<VerificationStamp> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let tmp = path.with_extension("json.tmp");
+    #[cfg(unix)]
+    {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(&tmp)?;
+        f.write_all(body)?;
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(&tmp, body)?;
+    }
+    if std::fs::rename(&tmp, path).is_err() {
+        // Windows won't rename over an existing file.
+        let _ = std::fs::remove_file(path);
+        std::fs::rename(&tmp, path)?;
+    }
+    Ok(())
+}
+
+pub(crate) fn record_verified(key: &str) -> Result<(), String> {
+    let path = grace_path().ok_or_else(|| "no config directory".to_string())?;
+    let bytes = serde_json::to_vec(&VerificationStamp { key_hash: key_hash(key), verified_at: unix_now() }).map_err(|e| e.to_string())?;
+    write_private(&path, &bytes).map_err(|e| e.to_string())
+}
+
+pub(crate) fn clear_verified() {
+    if let Some(path) = grace_path() {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
+fn has_stamp_for(key: &str) -> bool {
+    grace_path().and_then(|p| read_stamp(&p)).is_some_and(|s| s.key_hash == key_hash(key))
+}
+
+fn grace_remaining_at(path: &Path, key: &str, now: u64) -> Option<Duration> {
+    let stamp = read_stamp(path)?;
+    if stamp.key_hash != key_hash(key) {
+        return None;
+    }
+    // A clock rolled back well before the last check doesn't get extra time.
+    if now.saturating_add(300) < stamp.verified_at {
+        return None;
+    }
+    let elapsed = now.saturating_sub(stamp.verified_at);
+    let grace = OFFLINE_GRACE.as_secs();
+    (elapsed < grace).then(|| Duration::from_secs(grace - elapsed))
+}
+
+/// How much offline grace this key still has, if any.
+pub(crate) fn offline_grace_remaining(key: &str) -> Option<Duration> {
+    grace_path().and_then(|p| grace_remaining_at(&p, key, unix_now()))
+}
+
+/// Whether a stamp for this key exists (even if expired).
+pub(crate) fn has_verification_stamp(key: &str) -> bool {
+    has_stamp_for(key)
+}
+
+// ---------------------------------------------------------------------------
+// Terminal vs transient server failures
+// ---------------------------------------------------------------------------
+
+fn value_code(value: &serde_json::Value) -> Option<String> {
+    value
+        .pointer("/error/code")
+        .or_else(|| value.get("code"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_owned)
+}
+
+fn reply_error_message(value: &serde_json::Value) -> String {
+    value
+        .pointer("/error/message")
+        .or_else(|| value.pointer("/error"))
+        .or_else(|| value.get("message"))
+        .and_then(serde_json::Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("License server error")
+        .to_owned()
+}
+
+fn terminal_code(code: &str) -> bool {
+    let c = code.trim().to_ascii_lowercase();
+    matches!(
+        c.as_str(),
+        "invalid_license"
+            | "invalid_license_key"
+            | "invalid_key"
+            | "license_not_found"
+            | "revoked"
+            | "session_revoked"
+            | "suspended"
+            | "expired"
+            | "device_limit_reached"
+            | "device_limit"
+            | "device_mismatch"
+            | "device_blacklisted"
+            | "blacklisted"
+            | "security_breach"
+            | "update_required"
+    ) || c.contains("revoked")
+        || c.contains("suspended")
+        || c.contains("expired")
+        || c.contains("device_limit")
+        || c.contains("device_mismatch")
+        || c.contains("blacklist")
+}
+
+/// A server error message/code is terminal when retrying will not change the
+/// answer (bad/revoked/expired key, device binding, ban). Rate limits,
+/// gateway errors, missing fields and unknown server errors are transient.
+fn terminal_message(message: &str) -> bool {
+    let m = message.trim().to_ascii_lowercase();
+    if m.contains("rate_limit")
+        || m.contains("too many")
+        || m.contains("slow down")
+        || m.contains("temporarily unavailable")
+        || m.contains("try again")
+        || m.contains("internal server")
+        || m.contains("timeout")
+        || m.contains("timed out")
+        || m.contains("cloudflare")
+    {
+        return false;
+    }
+    m.contains("invalid license key")
+        || m.contains("license key is required")
+        || m.contains("license key contains invalid")
+        || m.contains("revoked")
+        || m.contains("suspended")
+        || m.contains("expired")
+        || m.contains("device_limit")
+        || m.contains("device_mismatch")
+        || m.contains("hwid does not match")
+        || m.contains("does not match key binding")
+        || m.contains("blacklisted")
+        || m.contains("security_breach")
+        || m.contains("update_required")
+        || m.contains("license key does not belong")
+        || m.contains("product associated with this key was not found")
+        || m.contains("ownerid does not match")
+        || m.contains("unknown application")
+}
+
+fn classify_remote(message: &str, code: Option<&str>) -> Failure {
+    let terminal = code.is_some_and(terminal_code) || terminal_message(message);
+    if terminal {
+        Failure::Remote(message.to_owned())
+    } else {
+        Failure::Transport(format!("license server answered: {message}"))
+    }
+}
+
+/// Parse one RPC reply payload. `Ok(None)` means it was for another request.
+fn parse_rpc_reply(expected_id: &str, payload: &[u8]) -> Result<Option<serde_json::Value>, Failure> {
+    let reply: serde_json::Value =
+        serde_json::from_slice(payload).map_err(|e| Failure::Transport(format!("bad license reply: {e}")))?;
+    if reply.get("id").and_then(serde_json::Value::as_str) != Some(expected_id) {
+        return Ok(None);
+    }
+    match reply.get("ok").and_then(serde_json::Value::as_bool) {
+        Some(true) => Ok(Some(reply.get("data").cloned().unwrap_or(serde_json::Value::Null))),
+        Some(false) => {
+            let msg = reply_error_message(&reply);
+            let code = value_code(&reply);
+            Err(classify_remote(&msg, code.as_deref()))
+        }
+        None => Err(Failure::Transport("license reply didn't say ok".into())),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -611,17 +864,10 @@ impl OnpClient {
                 Err(e) => return Err(Failure::Transport(e)),
             };
             match opcode {
-                OP_RPC_REPLY => {
-                    let reply: serde_json::Value = serde_json::from_slice(&payload).map_err(|e| Failure::Remote(format!("bad license reply: {e}")))?;
-                    if reply.get("id").and_then(serde_json::Value::as_str) != Some(id.as_str()) {
-                        continue;
-                    }
-                    if reply.get("ok").and_then(serde_json::Value::as_bool) == Some(true) {
-                        return Ok(reply.get("data").cloned().unwrap_or(serde_json::Value::Null));
-                    }
-                    let msg = reply.pointer("/error/message").and_then(serde_json::Value::as_str).unwrap_or("License server error").to_owned();
-                    return Err(Failure::Remote(msg));
-                }
+                OP_RPC_REPLY => match parse_rpc_reply(&id, &payload)? {
+                    Some(data) => return Ok(data),
+                    None => continue,
+                },
                 OP_SYS_PONG | OP_SYS_PING => continue,
                 OP_SYS_DISCONNECT => return Err(Failure::Transport("connection closed by server".into())),
                 _ => continue,
@@ -648,6 +894,94 @@ impl OnpClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn terminal_messages_become_remote_and_transient_become_transport() {
+        for (message, code) in [
+            ("Invalid license key.", None),
+            ("Invalid license key format.", None),
+            ("License key contains invalid characters.", None),
+            ("This license key has been revoked.", None),
+            ("This license key is temporarily suspended.", None),
+            ("This license key has expired.", None),
+            ("DEVICE_LIMIT_REACHED: Key is already bound to maximum allowed devices (1).", None),
+            ("DEVICE_MISMATCH: HWID does not match key binding.", None),
+            ("DEVICE_BLACKLISTED: Access denied.", None),
+            ("License key does not belong to this application.", None),
+            ("Any server wording", Some("revoked")),
+            ("Any server wording", Some("device_limit_reached")),
+        ] {
+            assert!(matches!(classify_remote(message, code), Failure::Remote(_)), "{message} / {code:?}");
+        }
+        for (message, code) in [
+            ("RATE_LIMIT_EXCEEDED: RPC request threshold exceeded (30 req/min).", Some("rate_limit_exceeded")),
+            ("Too many requests. Slow down.", None),
+            ("Internal Server Error", None),
+            ("Application is temporarily unavailable, try again", None),
+            ("Cloudflare 520 error", None),
+            ("Something unexpected happened", None),
+            ("Application is paused.", None),
+        ] {
+            assert!(matches!(classify_remote(message, code), Failure::Transport(_)), "{message} / {code:?}");
+        }
+    }
+
+    #[test]
+    fn rpc_reply_parsing_handles_ok_errors_and_garbage() {
+        assert!(matches!(parse_rpc_reply("id1", b"not json"), Err(Failure::Transport(_))));
+        assert!(parse_rpc_reply("id2", br#"{"id":"id1","ok":true,"data":{}}"#).unwrap().is_none());
+        assert_eq!(parse_rpc_reply("id3", br#"{"id":"id3","ok":true,"data":{"success":true}}"#).unwrap().unwrap()["success"], true);
+        assert!(matches!(
+            parse_rpc_reply("id4", br#"{"id":"id4","ok":false,"error":{"message":"This license key has been revoked."}}"#),
+            Err(Failure::Remote(_))
+        ));
+        assert!(matches!(
+            parse_rpc_reply("id5", br#"{"id":"id5","ok":false,"error":{"message":"RATE_LIMIT_EXCEEDED: slow down"}}"#),
+            Err(Failure::Transport(_))
+        ));
+        assert!(matches!(
+            parse_rpc_reply("id6", br#"{"id":"id6","ok":false,"error":{"message":"License key has expired."}}"#),
+            Err(Failure::Remote(_))
+        ));
+        assert!(matches!(parse_rpc_reply("id7", br#"{"id":"id7"}"#), Err(Failure::Transport(_))));
+        assert!(matches!(
+            parse_rpc_reply("id8", br#"{"id":"id8","ok":false,"error":{"code":"device_limit","message":"limit"}}"#),
+            Err(Failure::Remote(_))
+        ));
+    }
+
+    #[test]
+    fn offline_grace_stamp_is_tied_to_key_and_expires() {
+        let dir = std::env::temp_dir().join(format!("nitroclip-license-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("license-verified.json");
+        let now = 1_800_000_000u64;
+        let stamp = VerificationStamp { key_hash: key_hash("abcd-efgh"), verified_at: now };
+        write_private(&path, &serde_json::to_vec(&stamp).unwrap()).unwrap();
+        assert_eq!(grace_remaining_at(&path, "abcd-efgh", now + 10), Some(OFFLINE_GRACE - Duration::from_secs(10)));
+        assert_eq!(grace_remaining_at(&path, "ABCD-EFGH", now + 10), Some(OFFLINE_GRACE - Duration::from_secs(10)));
+        assert!(grace_remaining_at(&path, "other-key", now + 10).is_none());
+        assert!(grace_remaining_at(&path, "abcd-efgh", now + OFFLINE_GRACE.as_secs()).is_none());
+        assert!(grace_remaining_at(&path, "abcd-efgh", now + OFFLINE_GRACE.as_secs() + 1).is_none());
+        assert!(grace_remaining_at(&path, "abcd-efgh", now.saturating_sub(301)).is_none());
+        // Clock moved back a little is tolerated.
+        assert!(grace_remaining_at(&path, "abcd-efgh", now.saturating_sub(60)).is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn migrated_legacy_key_file_is_removed_after_store_attempt() {
+        let dir = std::env::temp_dir().join(format!("nitroclip-license-migrate-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let old = dir.join("license.json");
+        std::fs::write(&old, br#"{"key":"AAAA-BBBB-CCCC-DDDD"}"#).unwrap();
+        // This only exercises the absent-key path safely; a valid key would
+        // touch the real config/keychain, so check the empty-key cleanup.
+        std::fs::write(&old, br#"{"key":"   "}"#).unwrap();
+        migrate_legacy_key(&old);
+        assert!(!old.exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     #[test]
     #[ignore = "live license check; set NITROCLIP_LICENSE_TEST_KEY"]

@@ -3,7 +3,7 @@
 NitroClip is an unofficial fork of
 [HasteClip](https://github.com/hasteclip/hasteclip) by Kaillr, for the `nitro`
 homelab. It remains public under **GPL-3.0-or-later** with its source here.
-Modified 2026-12-21 (see [NOTICE.md](../NOTICE.md)); upstream copyright notices
+Modified 2026-12-23 (see [NOTICE.md](../NOTICE.md)); upstream copyright notices
 are kept. The HasteClip name and original horse/clapperboard artwork are not
 used as this fork's branding.
 
@@ -47,6 +47,14 @@ used as this fork's branding.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.
+- **License gate robustness.** Terminal license refusals (invalid/revoked/
+  expired key, device limit/mismatch, blacklist, security/update refusal) lock
+  the app; rate limits, gateway/5xx, malformed/undecodable replies and unknown
+  errors retry as transport failures. A successful check writes a key-hash-only
+  offline grace stamp valid for 7 days, so offline launches keep working while
+  retrying; a terminal refusal clears it. The legacy plaintext license file is
+  removed during migration. See the privacy note in
+  [README.md](../README.md#privacy-what-nitroclip-sends).
 - **NitroWake.** Bundled Windows-only listener (`wake/`, .NET 9
   System.Speech, offline) bundled in the installer/portable zip and started
   hidden by NitroClip while the app is open (no Run key is registered by the
@@ -58,16 +66,22 @@ used as this fork's branding.
   The old trained “HasteClip that” detector is disabled on Windows and remains
   on macOS/Linux for now.
 - **Signed release metadata.** Releases include an Ed25519-signed manifest
-  (`NitroClip-release.json` + `.sig`) whose asset hashes the updater verifies
-  with the built-in public key. Windows Authenticode signing remains optional
-  via `VPK_SIGN_PARAMS`.
+  (`NitroClip-release.json` + `.sig`) with a signed `created_at` UTC
+  timestamp and asset hashes the updater verifies with the built-in current
+  and next Ed25519 public keys (allowing key rotation). Windows Authenticode
+  signing remains optional via `VPK_SIGN_PARAMS`; CI warns loudly when it's
+  empty, and published releases are never overwritten (`--clobber` removed).
+  The CI signing key lives in the protected GitHub `release` environment
+  (required reviewer), not a repository-wide secret. Local signing supports
+  `NITRO_SIGNING_KEY_PASSPHRASE` for an encrypted PEM.
 - **Release and updates.** Fork Windows releases are built by the manual
   **NitroClip Release** workflow or locally with
   `scripts/release-local.sh <version>`, publishing
   `NitroClip-win-Setup.exe`, `NitroClip-win-Portable.zip`, Velopack update
-  packages, `releases.win.json`/`assets.win.json`, and source zip. Installers
-  are currently unsigned; update assets are checksum-verified but not
-  cryptographically signed by the fork yet.
+  packages, `releases.win.json`/`assets.win.json`, signed manifest, and source
+  zip. Installers are currently unsigned (Authenticode optional via
+  `VPK_SIGN_PARAMS`), while release metadata and asset hashes are signed with
+  the fork's Ed25519 release key and verified by the updater.
 - **Hardening.** Clip-archive import enforces entry/count/size limits, allows
   only media extensions and known edit-asset names, and blocks path traversal.
   Updates workflows are pinned to action commit SHAs, permissions are scoped to
@@ -100,10 +114,12 @@ yet.
 
 ## Coexistence and upstream endpoints
 
-NitroClip uses its own `nitroclip` config/local-data/cache folders (migrated
-once from `hasteclip` on first launch), control port `127.0.0.1:52132` and
-game-state port `127.0.0.1:52129`, so it doesn't collide with upstream
-HasteClip's folders/ports.
+NitroClip uses its own `nitroclip` config/local-data/cache folders (settings,
+background and key state migrate once from `hasteclip`; sounds/links/voice
+samples copy in the background; caches/thumbs/proxies/old account tokens are
+skipped; the old plaintext license file is deleted), control port
+`127.0.0.1:52132` and game-state port `127.0.0.1:52129`, so it doesn't collide
+with upstream HasteClip's folders/ports.
 
 Upstream account sign-in, plans/billing and Cloud storage panes are hidden
 and upstream account loading/cloud backup is disabled for now. Web-page

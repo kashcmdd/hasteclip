@@ -2,17 +2,27 @@
 //! every update asset's SHA-256, signed by the fork's Ed25519 release key.
 //! Updaters verify that signature with the public key built into the app
 //! before trusting a download version/checksum/feed entry.
+//!
+//! Two public keys are trusted at once so the release key can be rotated:
+//! a manifest is accepted if either the current or the next key signed it.
 
 use std::collections::BTreeMap;
 use std::time::Duration;
 
+/// Current release key. The matching private key stays off the repo.
 pub const PUBLIC_KEY_HEX: &str = "f5e0a3f070fc0ffe292cd3cc23ab089a243afe80d57e9a5ef4cbe9634d574e48";
+/// Next release key, accepted ahead of a rotation.
+pub const NEXT_PUBLIC_KEY_HEX: &str = "f59af384760a056a40b95f87dbf59f7392808cde36f1aa0b68b3c99268af75ce";
+/// Keys that may sign a release manifest.
+const TRUSTED_KEYS: [&str; 2] = [PUBLIC_KEY_HEX, NEXT_PUBLIC_KEY_HEX];
 pub const MANIFEST_ASSET: &str = "NitroClip-release.json";
 pub const SIGNATURE_ASSET: &str = "NitroClip-release.json.sig";
 
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Manifest {
     pub version: String,
+    /// Signed UTC timestamp (RFC 3339) of when the manifest was made.
+    pub created_at: String,
     pub assets: BTreeMap<String, String>,
 }
 
@@ -29,8 +39,8 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
-pub fn verify(manifest_bytes: &[u8], signature: &[u8]) -> Result<Manifest, String> {
-    // The release script writes raw 64-byte signatures; accept hex too.
+/// Decode a detached signature: raw 64 bytes from `openssl pkeyutl`, or hex.
+fn signature_bytes(signature: &[u8]) -> Result<Vec<u8>, String> {
     let sig = if signature.len() == 64 {
         signature.to_vec()
     } else {
@@ -40,14 +50,64 @@ pub fn verify(manifest_bytes: &[u8], signature: &[u8]) -> Result<Manifest, Strin
     if sig.len() != 64 {
         return Err("release signature has the wrong length".into());
     }
-    let key = hex_bytes(PUBLIC_KEY_HEX).ok_or_else(|| "built-in update key is malformed".to_string())?;
+    Ok(sig)
+}
+
+fn verify_signature(manifest_bytes: &[u8], signature: &[u8], public_key_hex: &str) -> Result<(), String> {
+    let sig = signature_bytes(signature)?;
+    let key = hex_bytes(public_key_hex).ok_or_else(|| "built-in update key is malformed".to_string())?;
+    if key.len() != 32 {
+        return Err("built-in update key has the wrong length".into());
+    }
     let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key);
-    verifier.verify(manifest_bytes, &sig).map_err(|_| "release manifest signature is invalid".to_string())?;
+    verifier.verify(manifest_bytes, &sig).map_err(|_| "release manifest signature is invalid".to_string())
+}
+
+fn parse_manifest(manifest_bytes: &[u8]) -> Result<Manifest, String> {
     let manifest: Manifest = serde_json::from_slice(manifest_bytes).map_err(|e| format!("release manifest is malformed: {e}"))?;
     if manifest.version.trim().is_empty() || manifest.assets.is_empty() {
         return Err("release manifest is incomplete".into());
     }
+    if manifest.created_at.trim().is_empty() {
+        return Err("release manifest has no signed timestamp".into());
+    }
+    chrono::DateTime::parse_from_rfc3339(&manifest.created_at).map_err(|_| "release manifest's timestamp is malformed".to_string())?;
     Ok(manifest)
+}
+
+/// Verify a manifest against one public key (hex). For tests and rotation.
+#[allow(dead_code)]
+pub(crate) fn verify_with_key(manifest_bytes: &[u8], signature: &[u8], public_key_hex: &str) -> Result<Manifest, String> {
+    verify_signature(manifest_bytes, signature, public_key_hex)?;
+    parse_manifest(manifest_bytes)
+}
+
+/// Verify a manifest against any of `keys` (hex). At least one must match.
+pub(crate) fn verify_with_keys(manifest_bytes: &[u8], signature: &[u8], keys: &[&str]) -> Result<Manifest, String> {
+    let sig = signature_bytes(signature)?;
+    let mut matched = false;
+    for key_hex in keys {
+        if verify_signature(manifest_bytes, &sig, key_hex).is_ok() {
+            matched = true;
+            break;
+        }
+    }
+    if !matched {
+        return Err("release manifest signature is invalid".into());
+    }
+    parse_manifest(manifest_bytes)
+}
+
+/// Verify a release manifest with the app's built-in current/next keys.
+pub fn verify(manifest_bytes: &[u8], signature: &[u8]) -> Result<Manifest, String> {
+    verify_with_keys(manifest_bytes, signature, &TRUSTED_KEYS)
+}
+
+fn check_version(manifest: &Manifest, tag_version: &str) -> Result<(), String> {
+    if manifest.version != tag_version {
+        return Err(format!("release manifest is for {} but the release is v{tag_version}", manifest.version));
+    }
+    Ok(())
 }
 
 fn agent() -> ureq::Agent {
@@ -81,13 +141,12 @@ pub fn from_github_release(release: &serde_json::Value) -> Result<Manifest, Stri
     let manifest_bytes = get_bytes(&manifest_url)?;
     let sig = get_bytes(&sig_url)?;
     let manifest = verify(&manifest_bytes, &sig)?;
-    if manifest.version != version {
-        return Err(format!("release manifest is for {} but the release is v{version}", manifest.version));
-    }
+    check_version(&manifest, &version)?;
     Ok(manifest)
 }
 
 /// Verify that the newest GitHub release is signed and return its manifest.
+#[allow(dead_code)]
 pub fn latest(repo: &str) -> Result<Manifest, String> {
     let url = format!("https://api.github.com/repos/{repo}/releases/latest");
     let release: serde_json::Value = agent()
@@ -106,6 +165,7 @@ pub fn expected_sha<'a>(manifest: &'a Manifest, asset: &str) -> Result<&'a str, 
     manifest.assets.get(asset).map(String::as_str).ok_or_else(|| format!("release manifest doesn't list {asset}"))
 }
 
+#[allow(dead_code)]
 pub fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest as _, Sha256};
     Sha256::digest(bytes).iter().map(|b| format!("{b:02x}")).collect()
@@ -113,8 +173,116 @@ pub fn sha256_hex(bytes: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests {
+    use ring::signature::{Ed25519KeyPair, KeyPair as _};
+
+    fn keypair() -> (Ed25519KeyPair, String) {
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let pair = Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_hex: String = pair.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        (pair, pub_hex)
+    }
+
+    fn manifest(version: &str) -> Vec<u8> {
+        serde_json::json!({
+            "version": version,
+            "created_at": "2026-12-23T12:00:00Z",
+            "assets": {"NitroClip-win-Setup.exe": "00"}
+        })
+        .to_string()
+        .into_bytes()
+    }
+
+    #[test]
+    fn built_in_keys_are_valid_and_distinct() {
+        for key in super::TRUSTED_KEYS {
+            assert_eq!(super::hex_bytes(key).unwrap().len(), 32, "{key}");
+        }
+        assert_ne!(super::PUBLIC_KEY_HEX, super::NEXT_PUBLIC_KEY_HEX);
+    }
+
+    #[test]
+    fn accepts_valid_signature_raw_and_hex() {
+        let (pair, pub_hex) = keypair();
+        let bytes = manifest("1.2.3");
+        let sig = pair.sign(&bytes);
+        let parsed = super::verify_with_key(&bytes, sig.as_ref(), &pub_hex).unwrap();
+        assert_eq!(parsed.version, "1.2.3");
+        assert_eq!(parsed.created_at, "2026-12-23T12:00:00Z");
+        let hex_sig: String = sig.as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        assert!(super::verify_with_key(&bytes, hex_sig.as_bytes(), &pub_hex).is_ok());
+    }
+
+    #[test]
+    fn accepts_signature_from_either_trusted_key() {
+        let (current, current_hex) = keypair();
+        let (next, next_hex) = keypair();
+        let bytes = manifest("1.2.3");
+        let keys = [current_hex.as_str(), next_hex.as_str()];
+        let sig_current = current.sign(&bytes);
+        assert!(super::verify_with_keys(&bytes, sig_current.as_ref(), &keys).is_ok());
+        let sig_next = next.sign(&bytes);
+        assert!(super::verify_with_keys(&bytes, sig_next.as_ref(), &keys).is_ok());
+    }
+
+    #[test]
+    fn rejects_wrong_key_and_tampered_manifest() {
+        let (pair, _) = keypair();
+        let (_, other_hex) = keypair();
+        let bytes = manifest("1.2.3");
+        let sig = pair.sign(&bytes);
+        assert!(super::verify_with_key(&bytes, sig.as_ref(), &other_hex).is_err());
+        let mut tampered = bytes.clone();
+        tampered.extend_from_slice(b" ");
+        assert!(super::verify_with_key(&tampered, sig.as_ref(), &pair.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect::<String>()).is_err());
+    }
+
+    #[test]
+    fn rejects_truncated_and_malformed_signatures() {
+        let (pair, pub_hex) = keypair();
+        let bytes = manifest("1.2.3");
+        let sig = pair.sign(&bytes);
+        assert!(super::verify_with_key(&bytes, &sig.as_ref()[..32], &pub_hex).is_err());
+        assert!(super::verify_with_key(&bytes, b"not hex", &pub_hex).is_err());
+        assert!(super::verify_with_key(&bytes, &[0x41; 63], &pub_hex).is_err());
+    }
+
+    #[test]
+    fn rejects_wrong_release_version() {
+        let (pair, pub_hex) = keypair();
+        let bytes = manifest("1.2.3");
+        let sig = pair.sign(&bytes);
+        let parsed = super::verify_with_key(&bytes, sig.as_ref(), &pub_hex).unwrap();
+        assert!(super::check_version(&parsed, "1.2.3").is_ok());
+        assert!(super::check_version(&parsed, "1.2.4").is_err());
+    }
+
+    #[test]
+    fn rejects_missing_asset() {
+        let (pair, pub_hex) = keypair();
+        let bytes = manifest("1.2.3");
+        let sig = pair.sign(&bytes);
+        let parsed = super::verify_with_key(&bytes, sig.as_ref(), &pub_hex).unwrap();
+        assert_eq!(super::expected_sha(&parsed, "NitroClip-win-Setup.exe").unwrap(), "00");
+        assert!(super::expected_sha(&parsed, "releases.win.json").is_err());
+    }
+
+    #[test]
+    fn rejects_missing_or_invalid_timestamp() {
+        let (pair, pub_hex) = keypair();
+        for (label, body) in [
+            ("missing", serde_json::json!({"version":"1.2.3","assets":{"a":"b"}})),
+            ("empty", serde_json::json!({"version":"1.2.3","created_at":"","assets":{"a":"b"}})),
+            ("bad", serde_json::json!({"version":"1.2.3","created_at":"yesterday","assets":{"a":"b"}})),
+        ] {
+            let bytes = body.to_string().into_bytes();
+            let sig = pair.sign(&bytes);
+            assert!(super::verify_with_key(&bytes, sig.as_ref(), &pub_hex).is_err(), "{label}");
+        }
+    }
+
     #[test]
     fn rejects_unsigned_or_wrong_length() {
-        assert!(super::verify(b"{\"version\":\"1\",\"assets\":{\"a\":\"b\"}}", b"bad").is_err());
+        assert!(super::verify(b"{\"version\":\"1\",\"created_at\":\"2026-12-23T12:00:00Z\",\"assets\":{\"a\":\"b\"}}", b"bad").is_err());
     }
 }

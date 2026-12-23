@@ -4,7 +4,7 @@ NitroClip is a modified version of **HasteClip** by Kaillr
 (<https://github.com/hasteclip/hasteclip>), licensed under the GNU General
 Public License, version 3 or later (GPL-3.0-or-later).
 
-**Modified:** 2026-12-21, by the Nitro homelab fork
+**Modified:** 2026-12-23, by the Nitro homelab fork
 (<https://github.com/kashcmdd/hasteclip>).
 
 The fork changes branding to **NitroClip**, the Nitro Night Chart dark UI,

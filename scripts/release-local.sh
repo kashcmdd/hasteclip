@@ -8,6 +8,14 @@ VERSION="${1:?usage: scripts/release-local.sh <version>}"
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 REPO="kashcmdd/hasteclip"
+TAG="v$VERSION"
+if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
+  echo "Release $TAG already exists; refusing to overwrite a published release. Bump the version." >&2
+  exit 1
+fi
+if [ -z "${VPK_SIGN_PARAMS:-}" ]; then
+  echo "WARNING: VPK_SIGN_PARAMS is empty; the Windows installer/exes will be UNSIGNED (SmartScreen will warn)." >&2
+fi
 export DOTNET_ROOT="${DOTNET_ROOT:-$HOME/.dotnet}"
 export PATH="$HOME/.local/bin:$DOTNET_ROOT:$PATH"
 export CARGO_TARGET_DIR="$ROOT/target-win"
@@ -91,13 +99,14 @@ fi
 vpk '[win]' pack "${PACK_ARGS[@]}"
 
 cat > "$OUT/NITRO_RELEASE_NOTES.txt" <<'NOTES'
-NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-21; see NOTICE.md.
+NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-23; see NOTICE.md.
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
 - Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
 - Dark-only Night Chart UI; custom background gets real frosted-glass panels/sidebar/titlebar/cards.
-- Updates: release assets now include a signed Ed25519 manifest (`NitroClip-release.json` + `.sig`) verified by the updater before trusting a release/feed. Windows Authenticode signing is supported via optional `VPK_SIGN_PARAMS` (no certificate bundled yet).
-- Separate NitroClip data: config/local/cache migrated once from `hasteclip` to `nitroclip`; control port 52132, GSI port 52129; default clips folder `Videos/nitroclip`; Linux web pages disabled (no upstream CEF fetch).
-- License gate: offline launch retries with backoff; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash; upstream Account/billing pane hidden for NitroClip.
+- Updates: release assets include a signed Ed25519 manifest (`NitroClip-release.json` + `.sig`) with a signed `created_at` timestamp and asset hashes; the updater trusts the built-in current/next keys (rotation) and verifies before trusting a release/feed. Windows Authenticode signing is supported via optional `VPK_SIGN_PARAMS` (no certificate bundled yet; unsigned builds warn). Existing releases are never overwritten.
+- Separate NitroClip data: settings/background/key state migrated once from `hasteclip` to `nitroclip` (caches/thumbnails/proxies skipped); control port 52132, GSI port 52129; default clips folder `Videos/nitroclip`; Linux web pages disabled (no upstream CEF fetch).
+- License gate: only terminal server refusals (invalid/revoked/expired key, device limit/mismatch, blacklist) lock; rate limits, gateway/5xx and malformed replies retry; 7-day offline grace after a successful check; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash.
+- Upgrade migration: copies only settings (with paths rewritten), background, sounds/links/voice samples in the background, and removes the old plaintext `hasteclip/license.json`; caches, thumbnails, proxies, updates and old account/share token files are skipped.
 - Auto clip names: "Game - detail - length" (e.g. Counter-Strike 2 - 3 kills on Mirage - 0m 30s) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch.
 - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
 - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
@@ -109,7 +118,7 @@ git archive --format=zip --prefix="hasteclip-$VERSION/" HEAD -o "$OUT/NitroClip-
 
 echo "== sign release manifest =="
 python3 - "$OUT" "$VERSION" <<'PYSIGN'
-import hashlib, json, sys
+import datetime, hashlib, json, sys
 from pathlib import Path
 out, version = Path(sys.argv[1]), sys.argv[2]
 skip = {"NitroClip-release.json", "NitroClip-release.json.sig"}
@@ -117,17 +126,21 @@ assets = {}
 for p in sorted(out.iterdir()):
     if p.is_file() and p.name not in skip:
         assets[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
-(out / "NitroClip-release.json").write_text(json.dumps({"version": version, "assets": assets}, sort_keys=True, separators=(",", ":")))
+created_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+(out / "NitroClip-release.json").write_text(json.dumps({"version": version, "created_at": created_at, "assets": assets}, sort_keys=True, separators=(",", ":")))
 PYSIGN
 SIGN_KEY="${NITRO_SIGNING_KEY:-$HOME/.config/nitroclip/release-signing.pem}"
 if [ ! -f "$SIGN_KEY" ]; then echo "Missing release signing key: $SIGN_KEY" >&2; exit 1; fi
-openssl pkeyutl -sign -inkey "$SIGN_KEY" -rawin -in "$OUT/NitroClip-release.json" -out "$OUT/NitroClip-release.json.sig"
+OPENSSL_ARGS=(-sign -inkey "$SIGN_KEY" -rawin -in "$OUT/NitroClip-release.json" -out "$OUT/NitroClip-release.json.sig")
+if [ -n "${NITRO_SIGNING_KEY_PASSPHRASE:-}" ]; then
+  OPENSSL_ARGS+=(-passin env:NITRO_SIGNING_KEY_PASSPHRASE)
+fi
+openssl pkeyutl "${OPENSSL_ARGS[@]}"
 
 echo "== publish =="
-TAG="v$VERSION"
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
-  gh release upload "$TAG" --repo "$REPO" "$OUT"/* --clobber
-else
-  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" "$OUT"/*
+  echo "Release $TAG already exists; refusing to overwrite a published release." >&2
+  exit 1
 fi
-gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}'
+gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" "$OUT"/*
+gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}' 

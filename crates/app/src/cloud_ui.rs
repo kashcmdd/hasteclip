@@ -1,3 +1,4 @@
+#![allow(dead_code)] // upstream account/cloud paths kept compiled but hidden for now
 //! Cloud storage in the app (see `cloud.rs`): one library that lives in the
 //! cloud, on every computer you sign in on.
 //!

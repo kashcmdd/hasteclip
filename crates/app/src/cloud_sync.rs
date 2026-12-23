@@ -1,3 +1,4 @@
+#![allow(dead_code)] // upstream account/cloud paths kept compiled but hidden for now
 //! Clips' details between computers (see `cloud_ui.rs`): a name, folder,
 //! markers or collections changed on another computer apply here, and one
 //! changed here goes up ([`App::push_details`]).

@@ -1,3 +1,4 @@
+#![allow(dead_code)] // upstream account/cloud paths kept compiled but hidden for now
 //! Cloud storage (with a plan): clips kept online, to free up room here and
 //! have them on every computer signed in to the account.
 //!

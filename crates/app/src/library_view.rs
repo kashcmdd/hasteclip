@@ -1629,7 +1629,7 @@ impl App {
             }
             Action::SelectAll => self.selection.paths = shown.iter().map(|c| c.path.clone()).collect(),
             Action::Deselect => self.selection.clear(),
-            Action::CloudSettings => self.open_settings(crate::settings_ui::Pane::Cloud),
+            Action::CloudSettings => {} // Cloud storage pane is hidden for now.
             Action::TrashSelected => {
                 let paths: Vec<PathBuf> = self.clips.iter().filter(|c| self.selection.paths.contains(&c.path)).map(|c| c.path.clone()).collect();
                 self.delete_clips(&paths);

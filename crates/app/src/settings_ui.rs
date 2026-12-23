@@ -41,11 +41,6 @@ pub(crate) enum Pane {
     #[cfg(target_os = "macos")]
     Permissions,
     App,
-    /// Signing in, the plan (see `account_ui.rs`).
-    Account,
-    /// The library in the cloud: its room, backing up, what stays on this
-    /// computer (see `cloud_ui.rs`).
-    Cloud,
 }
 
 impl Pane {
@@ -69,8 +64,6 @@ impl Pane {
             #[cfg(target_os = "macos")]
             Pane::Permissions => "Permissions",
             Pane::App => "App",
-            Pane::Account => "Account",
-            Pane::Cloud => "Cloud storage",
         }
     }
 
@@ -86,8 +79,6 @@ impl Pane {
             #[cfg(target_os = "macos")]
             Pane::Permissions => f::SHIELD_CHECK,
             Pane::App => f::APP_WINDOW,
-            Pane::Account => f::USER_CIRCLE,
-            Pane::Cloud => f::CLOUD,
         }
     }
 
@@ -103,8 +94,6 @@ impl Pane {
             #[cfg(target_os = "macos")]
             Pane::Permissions => &["Permissions"],
             Pane::App => &["App", "About"],
-            Pane::Account => &["Account"],
-            Pane::Cloud => &["Cloud storage"],
         }
     }
 }
@@ -140,8 +129,6 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
         "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
-        "Account" => f.shows(crate::account_ui::ACCOUNT_WORDS),
-        "Cloud storage" => f.shows(crate::cloud_ui::CLOUD_WORDS),
         _ => false,
     }
 }
@@ -1049,8 +1036,11 @@ impl App {
     }
 
     fn voice_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
+        // Cloned before the list borrows `ui`; used by the Windows wake panel.
+        #[cfg_attr(not(windows), allow(unused_variables))]
         let wake_ctx = ui.ctx().clone();
         let problem = self.voice.problem.lock().unwrap().clone();
+        #[cfg_attr(windows, allow(unused_variables))]
         let note = if self.settings.voice_clip {
             match (problem, self.voice_mic().is_none()) {
                 (Some(p), _) => format!("Can't listen: {p}"),
