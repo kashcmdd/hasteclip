@@ -2880,21 +2880,32 @@ impl App {
         games::folder_for(&self.settings.output_dir, self.settings.folder_per_game, &self.settings.game_folders, self.games.recording_game().as_deref())
     }
 
-    /// Discord shows the game being clipped while capture runs (when turned
-    /// on), and nothing without a game (see `discord.rs`).
+    /// Discord shows NitroClip (or the game being clipped while capture runs)
+    /// whenever activity is on, with the library's clip count (see
+    /// `discord.rs`).
     fn update_presence(&mut self) {
-        let game = self.clipped_game.as_ref().map(|(_, g, _)| g.clone()).filter(|_| self.settings.discord_presence && !self.rec_state.idle());
-        let Some(game) = game else {
+        if !self.settings.discord_presence {
             self.presence_since = None;
             self.presence.set(None);
             return;
-        };
-        // Timed from when this game showed up: another game starts again.
-        if self.presence_since.as_ref().is_none_or(|(name, _)| *name != game.name) {
-            self.presence_since = Some((game.name.clone(), SystemTime::now()));
+        }
+        let game = self.clipped_game.as_ref().map(|(_, g, _)| g.clone());
+        // Timed from when this game showed up, or from when NitroClip settled
+        // on its own activity: another game or state starts the timer again.
+        let key = game.as_ref().map(|g| g.name.clone()).unwrap_or_else(|| "NitroClip".to_owned());
+        if self.presence_since.as_ref().is_none_or(|(name, _)| *name != key) {
+            self.presence_since = Some((key, SystemTime::now()));
         }
         let since = self.presence_since.as_ref().map_or_else(SystemTime::now, |(_, at)| *at);
-        self.presence.set(Some(discord::Status { recording: self.rec_state.recording, streaming: self.rec_state.streaming, game, since }));
+        let clips = self.clips.iter().filter(|c| !c.is_image()).count();
+        self.presence.set(Some(discord::Status {
+            recording: self.rec_state.recording,
+            streaming: self.rec_state.streaming,
+            clipping: self.rec_state.clipping,
+            game,
+            since,
+            clips,
+        }));
     }
 
     /// "Update ready", once a new version is downloaded: restarts into it. It

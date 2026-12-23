@@ -1171,22 +1171,20 @@ impl App {
                 });
             }
             if f.shows(&["discord", "activity", "rich presence"]) {
-                let clipping_a_game = !self.rec_state.idle() && self.clipped_game.is_some();
-                let note = match (self.settings.discord_presence, clipping_a_game) {
+                let note = match (self.settings.discord_presence, self.presence.connected()) {
                     (false, _) => "",
-                    (true, false) => "Shows while you clip a game",
-                    (true, true) if self.presence.connected() => "Showing on Discord",
-                    (true, true) => "Discord isn't running",
+                    (true, true) => "Showing on Discord",
+                    (true, false) => "Discord isn't running",
                 };
-                let tip = "While NitroClip clips a game, your Discord profile shows “Clipping osu! with NitroClip”, with a button for others to get NitroClip. Needs Discord running.";
+                let tip = "While NitroClip runs, your Discord profile shows NitroClip with your clip count, or “Clipping Dispatch with NitroClip” while you clip or record a game, plus a button for others to get NitroClip. Needs Discord running.";
                 l.row(Row::new("Discord activity").tip("Discord activity", tip).note(note), |ui| ui_kit::switch(ui, &mut self.settings.discord_presence));
             }
             if f.shows(&["notifications", "overlay", "on-screen", "indicator", "toast"]) {
                 if crate::overlay::supported() {
                     l.row(
                         Row::new("On-screen notifications")
-                            .tip("On-screen notifications", "Shows a small always-on-top indicator at the top-left for clip saved, clipping/recording started or stopped, and Nitro share uploads — including in fullscreen games. Also toggle it from the tray menu.")
-                            .note("Top-left indicator for saves, clipping/recording and share uploads (also in the tray menu)"),
+                            .tip("On-screen notifications", "Shows a small always-on-top indicator at the top-left for clip saved and clipping/recording started or stopped — including in fullscreen games. Also toggle it from the tray menu.")
+                            .note("Top-left indicator for saves and clipping/recording (also in the tray menu)"),
                         |ui| ui_kit::switch(ui, &mut self.settings.overlay_enabled),
                     );
                 } else {

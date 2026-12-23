@@ -1,9 +1,8 @@
-//! "Clipping osu! with HasteClip" on your Discord profile while HasteClip
-//! clips or records a game (on unless turned off in Settings → Sharing), with
-//! a Get HasteClip button that others see (Discord doesn't show you your own
-//! activity's buttons). Nothing without a game: clipping runs all day in the
-//! tray, and "Clipping" alone on a profile for hours says nothing (and is what
-//! would make someone turn it off).
+//! "NitroClip" on your Discord profile while NitroClip runs (on unless turned
+//! off in Settings → App), showing your clip count, or "Clipping Dispatch with
+//! NitroClip" while a game is being clipped or recorded, with a Get NitroClip
+//! button that others see (Discord doesn't show you your own activity's
+//! buttons).
 //!
 //! Discord Rich Presence: the Discord app on this computer takes an activity
 //! from us over its local pipe. The activity belongs to the "HasteClip"
@@ -39,9 +38,15 @@ pub struct Status {
     pub recording: bool,
     /// Live.
     pub streaming: bool,
-    pub game: Game,
-    /// Since when, for Discord's "elapsed" timer: when the game showed up.
+    /// Replay buffer running (even on the desktop or an unrecognised game).
+    pub clipping: bool,
+    /// The game being clipped, when there is one.
+    pub game: Option<Game>,
+    /// Since when, for Discord's "elapsed" timer: when the game or NitroClip
+    /// activity showed up.
     pub since: SystemTime,
+    /// How many clips are in the library (shown as the second line).
+    pub clips: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -124,21 +129,45 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
 }
 
 fn activity(status: &Status) -> Activity<'_> {
-    let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
-    // As Medal does it: the activity is named after the game ("osu! with
-    // HasteClip") instead of the app, so it reads like the game itself.
-    let g = &status.game;
-    let (name, details) = (format!("{} with NitroClip", g.name), format!("{doing} {} with NitroClip", g.name));
-    let assets = match g.icon.as_deref() {
-        // The game's picture, with HasteClip as the badge in its corner.
-        Some(icon) => Assets::new().large_image(icon).large_text(g.name.as_str()).small_image(LOGO).small_text("NitroClip"),
-        None => Assets::new().large_image(LOGO).large_text("NitroClip"),
+    let clips = match status.clips {
+        0 => "No clips yet".to_owned(),
+        1 => "1 clip in library".to_owned(),
+        n => format!("{n} clips in library"),
+    };
+    let (name, details, assets) = match &status.game {
+        Some(g) => {
+            let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
+            // As Medal does it: the activity is named after the game ("osu!
+            // with NitroClip") instead of the app, so it reads like the game
+            // itself.
+            let name = format!("{} with NitroClip", g.name);
+            let details = format!("{doing} {} with NitroClip", g.name);
+            // The game's picture, with NitroClip as the badge in its corner.
+            let assets = match g.icon.as_deref() {
+                Some(icon) => Assets::new().large_image(icon).large_text(g.name.as_str()).small_image(LOGO).small_text("NitroClip"),
+                None => Assets::new().large_image(LOGO).large_text("NitroClip"),
+            };
+            (name, details, assets)
+        }
+        None => {
+            let details = if status.streaming {
+                "Streaming with NitroClip".to_owned()
+            } else if status.recording {
+                "Recording with NitroClip".to_owned()
+            } else if status.clipping {
+                "Clipping with NitroClip".to_owned()
+            } else {
+                "Ready to clip".to_owned()
+            };
+            ("NitroClip".to_owned(), details, Assets::new().large_image(LOGO).large_text("NitroClip"))
+        }
     };
     // In seconds: Discord takes milliseconds as seconds (whatever the crate
     // says), and a start that far ahead shows a timer stuck at 0:00.
     let since = status.since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    Activity::new().name(name).details(details).assets(assets).timestamps(Timestamps::new().start(since)).buttons(vec![Button::new(GET.0, GET.1)])
+    Activity::new().name(name).details(details).state(clips).assets(assets).timestamps(Timestamps::new().start(since)).buttons(vec![Button::new(GET.0, GET.1)])
 }
+
 
 /// A game Discord knows, by the app's id (`capture::foreground_exe`) and
 /// where its program is: an executable on Windows (`osu!.exe`), a bundle id
@@ -339,6 +368,27 @@ mod tests {
         assert_eq!(name("krita", "/app/bin/krita"), None, "a Flatpak");
         assert_eq!(name("java", "/home/me/.local/share/PrismLauncher/java/bin/java"), None, "a runtime");
         assert_eq!(name("game.exe", "/home/me/Games/wine/game.exe"), None, "already a Windows name");
+    }
+
+    #[test]
+    fn activity_shows_nitroclip_or_the_clipped_game() {
+        use std::time::{Duration, SystemTime};
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+        let game = super::Status { recording: false, streaming: false, clipping: true, game: Some(super::Game { name: "osu!".into(), icon: None }), since: at, clips: 3 };
+        let json = serde_json::to_value(super::activity(&game)).unwrap();
+        assert_eq!(json["name"], "osu! with NitroClip");
+        assert_eq!(json["details"], "Clipping osu! with NitroClip");
+        assert_eq!(json["state"], "3 clips in library");
+        assert_eq!(json["buttons"][0]["label"], "Get NitroClip");
+        let idle = super::Status { recording: false, streaming: false, clipping: false, game: None, since: at, clips: 1 };
+        let json = serde_json::to_value(super::activity(&idle)).unwrap();
+        assert_eq!(json["name"], "NitroClip");
+        assert_eq!(json["details"], "Ready to clip");
+        assert_eq!(json["state"], "1 clip in library");
+        assert_eq!(json["assets"]["large_image"], "logo");
+        let recording = super::Status { recording: true, ..idle.clone() };
+        let json = serde_json::to_value(super::activity(&recording)).unwrap();
+        assert_eq!(json["details"], "Recording with NitroClip");
     }
 
     /// Downloads Discord's real list: `cargo test -p nitroclip discord -- --ignored`.

@@ -37,17 +37,22 @@ used as this fork's branding.
   or revoke without the app. The dialog supports expiry (default 30 days;
   24h/7d/30d or Never) and an optional vertical 9:16 copy. Uploads use `curl`
   with the token only in a 0600 temp config file that is removed on every exit
-  path; `http://` is accepted only for localhost/private addresses. Direct link
-  pattern `https://clips.nitrocmd.app/<id>.mp4` serves raw MP4 to
-  Discord/Slack/bots and the styled page to browsers.
+  path; `http://` is accepted only for localhost/private addresses. The
+  default shared link is the page `https://clips.nitrocmd.app/<id>` (Discord
+  embeds it with title/player and browsers get the styled page); the direct
+  `/<id>.mp4` link, Markdown and HTML embed remain copy variants.
 - **Library, tray and overlay.** Favorites and tags are stored in
   `.hasteclip/tags.json` (trimmed, case-insensitive), filter the grid from the
   sidebar, and travel with archive export/import. Selection bar supports bulk
   delete/move/export. The tray menu adds Share last clip and Mute mic (all
   sources + capture sync). An optional top-left always-on-top click-through
-  indicator card shows "Clip saved" with the clip's name (plus capture/share
-  states) on Windows/macOS/X11; toggle it in Settings → App or the tray menu.
-  Wayland says it is unavailable.
+  indicator card shows "Clip saved" with the clip's name and capture
+  start/stop states on Windows/macOS/X11; toggle it in Settings → App or the
+  tray menu. Wayland says it is unavailable.
+- **Discord activity.** With Settings → App → Discord activity on, the profile
+  shows NitroClip with the library's clip count, or “Clipping Dispatch with
+  NitroClip” (Recording/Streaming while those run) with a Get NitroClip
+  button.
 - **Built-in clip names.** Saved clips are automatically named
   `Game - detail - length` (`Counter-Strike 2 - 3 kills on Mirage - 0m 30s`,
   `osu! - 412pp ... - 1m 05s`) or `Game - length` (`Geometry Dash - 1m 05s`,

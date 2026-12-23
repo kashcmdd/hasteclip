@@ -809,7 +809,7 @@ impl App {
         let expiry_hours = self.settings.nitro_share_expiry_hours;
         let vertical = self.settings.nitro_share_vertical;
         if let Some(link) = crate::nitro_links::find_for_clip(&clip, expiry_hours, vertical) {
-            self.ctx().copy_text(link.url.clone());
+            self.ctx().copy_text(link.page_url());
             self.toast_icon(icon::LINK, "Already shared — link copied");
             let page_url = link.page_url();
             let manage_url = link.manage_url.clone();
@@ -838,8 +838,6 @@ impl App {
         if queued.token.trim().is_empty() {
             queued.token = token_of(&self.settings.nitro_share_token).unwrap_or_default();
         }
-        let title = queued.named.title.trim().to_owned();
-        self.overlay_note_detail(egui_phosphor::regular::CLOUD_ARROW_UP, "Uploading clip…", (!title.is_empty()).then_some(title));
         let phase = Arc::new(AtomicU8::new(PHASE_PREPARE));
         let size = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let progress = Arc::new(crate::links::Progress::default());
@@ -932,8 +930,7 @@ impl App {
                     if let Some(t) = &shared.new_token {
                         self.settings.nitro_share_token = t.clone();
                     }
-                    self.ctx().copy_text(shared.url.clone());
-                    self.overlay_note_detail(egui_phosphor::regular::LINK, "Share link ready", Some("Copied to clipboard".into()));
+                    self.ctx().copy_text(shared.page_url.clone());
                     self.toast_icon(icon::LINK, format!("Link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
                     if let Some(clip) = clip {
                         let still_shown = self.nitro.dialog.as_ref().is_some_and(|d| d.clip == clip);
@@ -944,7 +941,6 @@ impl App {
                     }
                 }
                 Err(e) => {
-                    self.overlay_note(egui_phosphor::regular::WARNING, "Share upload failed");
                     match clip.and_then(|clip| self.nitro.dialog.as_mut().filter(|d| d.clip == clip)) {
                         Some(d) => d.view = View::Error(e),
                         None => self.toast_error(format!("Couldn't share to Nitro: {e}")),
@@ -1062,8 +1058,8 @@ impl App {
                 }
                 View::Shared { url, page_url, manage_url, copied, .. } => {
                     let copied_now = copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
-                    if crate::links::link_row(ui, url, copied_now) {
-                        action = Some(Action::Copy(url.clone()));
+                    if crate::links::link_row(ui, page_url, copied_now) {
+                        action = Some(Action::Copy(page_url.clone()));
                     }
                     ui.add_space(8.0);
                     ui.horizontal_wrapped(|ui| {
@@ -1244,7 +1240,7 @@ impl App {
                                     }
                                 });
                                 if Btn::ghost("Open").small().show(ui).clicked() { act = Some(Act::Open(e.page_url())); }
-                                if Btn::ghost("Copy").small().show(ui).clicked() { act = Some(Act::Copy(e.video_url())); }
+                                if Btn::ghost("Copy").small().show(ui).clicked() { act = Some(Act::Copy(e.page_url())); }
                             });
                         });
                         ui.add_space(8.0);

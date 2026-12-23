@@ -49,15 +49,16 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   no upstream account is loaded. Official-build license gating is separate
   from the fork's Nitro sharing.
 - **Share to Nitro.** Uploads a browser-playable MP4 copy to the private share
-  service at `https://clips.nitrocmd.app` with zero setup. Links play inline in
-  Discord (`/<id>.mp4`) and show a styled page in browsers; the upload dialog
-  has progress and Cancel, a queue with retry and resumable chunked uploads
-  (falling back to single POST on older servers), copy variants (direct MP4,
-  page, Markdown), and a server-side manage link/dashboard to extend or revoke
-  a share. Saved links can be copied or revoked, and share links default to a
-  30-day expiry with optional 24h/7d/30d and vertical 9:16 copy. The master
-  clip stays on the PC. Set `MAX_STORAGE_MB`, `MAX_CLIPS`,
-  `DEFAULT_EXPIRY_HOURS` and rate limits on the server side; see
+  service at `https://clips.nitrocmd.app` with zero setup. The copied/shown
+  link is the share page `https://clips.nitrocmd.app/<id>` (Discord embeds it
+  with title and player; browsers get the styled page); the direct `/<id>.mp4`
+  link, Markdown and HTML embed remain copy variants. The upload dialog has
+  progress and Cancel, a queue with retry and resumable chunked uploads
+  (falling back to single POST on older servers), and a server-side manage
+  link/dashboard to extend or revoke a share. Saved links can be copied or
+  revoked, and share links default to a 30-day expiry with optional 24h/7d/30d
+  and vertical 9:16 copy. The master clip stays on the PC. Set `MAX_STORAGE_MB`,
+  `MAX_CLIPS`, `DEFAULT_EXPIRY_HOURS` and rate limits on the server side; see
   `docs/nitro-clip.md`.
 - **Built-in clip names.** Every clip is automatically named
   **`Game - detail - length`** when a supported game reports an event
@@ -69,8 +70,12 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
   filters; bulk delete, move and export; tray menu entries for Share last clip,
   Mute mic and On-screen notifications; an optional top-left always-on-top
-  indicator card for capture/save/share events (toggle in Settings → App or
-  the tray menu; unavailable on Wayland).
+  indicator card for clip saved and capture start/stop events (toggle in
+  Settings → App or the tray menu; unavailable on Wayland).
+- **Discord activity.** When Settings → App → Discord activity is on, your
+  Discord profile shows NitroClip and your library's clip count, and switches
+  to “Clipping Dispatch with NitroClip” (or Recording/Streaming) while
+  capturing a game, with a Get NitroClip button for others.
 - **NitroWake voice commands.** On Windows the bundled `NitroWake.exe` listens
   offline for `nitro clip that`, `nitro screenshot that`, `nitro mark that`,
   `nitro start/stop clipping`, `nitro start/stop recording`,

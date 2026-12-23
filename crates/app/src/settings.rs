@@ -1669,10 +1669,16 @@ pub struct RecordSettings {
     /// Stable or beta releases (beta includes GitHub prereleases).
     #[serde(default)]
     pub update_channel: UpdateChannel,
-    /// Show what you're clipping on your Discord profile (Rich Presence).
+    /// Show NitroClip (or what you're clipping) on your Discord profile
+    /// (Rich Presence).
     pub discord_presence: bool,
-    /// Show a small always-on-top indicator for saves, clipping/recording and
-    /// share uploads (not on Wayland).
+    /// One-time migration marker: the first NitroClip release with the
+    /// always-on Discord activity turns it on for settings carried over from
+    /// before (where it defaulted off). After that the toggle is respected.
+    #[serde(default)]
+    pub discord_presence_rev: u8,
+    /// Show a small always-on-top indicator for saves and clipping/recording
+    /// start/stop (not on Wayland).
     #[serde(default = "yes")]
     pub overlay_enabled: bool,
     /// Going live: where to, and how.
@@ -1829,9 +1835,8 @@ impl Default for RecordSettings {
             pause_for_steam: false,
             auto_update: true,
             update_channel: UpdateChannel::Stable,
-            // On to begin with: friends see what you clip, and where to get
-            // HasteClip. Settings saved before keep theirs (off).
             discord_presence: true,
+            discord_presence_rev: 1,
             overlay_enabled: true,
             stream: StreamCfg::default(),
             voice_clip: false,
@@ -2232,6 +2237,12 @@ impl RecordSettings {
         }
         // Cloud storage is removed for now: don't keep backing up to upstream.
         s.cloud_backup = false;
+        // Discord activity was opt-in (off) before NitroClip: turn it on once
+        // for upgraded settings; turning it off in Settings sticks after that.
+        if s.discord_presence_rev < 1 {
+            s.discord_presence = true;
+            s.discord_presence_rev = 1;
+        }
         s.upgrade_capture();
         s.upgrade_webcams();
         s.upgrade_scenes();

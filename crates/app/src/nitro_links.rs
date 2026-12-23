@@ -39,14 +39,15 @@ pub fn page_url_from_video(url: &str) -> String {
     url.strip_suffix(".mp4").unwrap_or(url).to_owned()
 }
 
-/// Copyable forms of a shared clip: direct video, page, Markdown and an HTML
-/// video embed. The title is only used in the Markdown snippet.
+/// Copyable forms of a shared clip: page (the default shared link), direct
+/// video, Markdown and an HTML video embed. The title is only used in the
+/// Markdown snippet.
 pub fn copy_variants(title: &str, video_url: &str, page_url: &str) -> [(&'static str, String); 4] {
     let title = if title.trim().is_empty() { "Clip" } else { title.trim() };
     let md_title = title.replace('[', "\\[").replace(']', "\\]");
     [
-        ("Direct .mp4", video_url.to_owned()),
         ("Share page", page_url.to_owned()),
+        ("Direct .mp4", video_url.to_owned()),
         ("Markdown", format!("[{md_title}]({page_url})")),
         ("HTML embed", format!("<video controls preload=\"metadata\" src=\"{video_url}\"></video>")),
     ]
@@ -188,8 +189,8 @@ mod tests {
     #[test]
     fn copy_variants_include_all_forms() {
         let v = copy_variants("Ace [clutch]", "https://clips.test/abc.mp4", "https://clips.test/abc");
-        assert_eq!(v[0], ("Direct .mp4", "https://clips.test/abc.mp4".into()));
-        assert_eq!(v[1], ("Share page", "https://clips.test/abc".into()));
+        assert_eq!(v[0], ("Share page", "https://clips.test/abc".into()));
+        assert_eq!(v[1], ("Direct .mp4", "https://clips.test/abc.mp4".into()));
         assert!(v[2].1.contains("[Ace \\[clutch\\]]") || v[2].1.contains("Ace \\[clutch\\]"), "{}", v[2].1);
         assert!(v[3].1.contains("src=\"https://clips.test/abc.mp4\""));
         let blank = copy_variants("  ", "https://x/y.mp4", "https://x/y");
