@@ -2055,7 +2055,7 @@ impl App {
                     ui.spacing_mut().item_spacing.x = 10.0;
                     // The game's picture, when it's one Discord knows.
                     let (lead, _) = ui.allocate_exact_size(egui::vec2(18.0, 18.0), Sense::hover());
-                    let tex = crate::discord::game_for_folder(&crate::clips::folder_name(&app.name)).and_then(|g| g.icon).and_then(|url| self.web_images.icon(ui.ctx(), &url));
+                    let tex = crate::discord::icon_for_folder(&crate::clips::folder_name(&app.name)).and_then(|url| self.web_images.icon(ui.ctx(), url));
                     match tex {
                         Some(t) => {
                             egui::Image::from_texture((t.id(), lead.size())).corner_radius(4).paint_at(ui, lead);

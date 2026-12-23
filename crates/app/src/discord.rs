@@ -241,30 +241,43 @@ fn windows_name(exe: &str, path: &Path) -> Option<String> {
     (!name.is_empty() && !RUNTIMES.contains(&name.as_str())).then(|| format!("{name}.exe"))
 }
 
-/// A game Discord knows, by the library folder its clips go in
-/// (`clips::folder_name` of its name, any case). `None` until the list has loaded.
-pub fn game_for_folder(folder: &str) -> Option<Game> {
-    static BY_FOLDER: OnceLock<HashMap<String, Game>> = OnceLock::new();
+/// A game icon's URL Discord knows, by the library folder its clips go in
+/// (`clips::folder_name` of its name, any case). `None` until the list has
+/// loaded. Borrowed from the cached list so drawing a card allocates nothing.
+pub fn icon_for_folder(folder: &str) -> Option<&'static str> {
+    static BY_FOLDER: OnceLock<HashMap<String, Option<String>>> = OnceLock::new();
     let by_folder = match BY_FOLDER.get() {
         Some(map) => map,
         None => {
             let games = games()?;
-            BY_FOLDER.get_or_init(|| games.by_name.iter().map(|(folder, g)| (folder.clone(), g.game())).collect())
+            BY_FOLDER.get_or_init(|| games.by_name.iter().map(|(folder, g)| (folder.clone(), g.game().icon)).collect())
         }
     };
-    by_folder.get(&folder.to_lowercase()).cloned()
+    let key = crate::clips::folder_name(folder).to_lowercase();
+    by_folder.get(&key)?.as_deref()
 }
 
 /// An executable name Discord's list has for the game whose library folder
-/// is `folder` (for pulling its icon from the program itself).
-pub fn exe_for_folder(folder: &str) -> Option<String> {
-    let games = games()?;
+/// is `folder` (for pulling its icon from the program itself). Indexed once:
+/// this is called for every visible card each frame, so scanning the whole
+/// games map here made window moves stutter.
+pub fn exe_for_folder(folder: &str) -> Option<&'static str> {
+    static BY_FOLDER_EXE: OnceLock<HashMap<String, String>> = OnceLock::new();
+    let map = match BY_FOLDER_EXE.get() {
+        Some(map) => map,
+        None => {
+            let games = games()?;
+            BY_FOLDER_EXE.get_or_init(|| {
+                let mut map: HashMap<String, String> = HashMap::new();
+                for (exe, g) in &games.by_exe {
+                    map.entry(crate::clips::folder_name(&g.name).to_lowercase()).or_insert_with(|| exe.clone());
+                }
+                map
+            })
+        }
+    };
     let key = crate::clips::folder_name(folder).to_lowercase();
-    games
-        .by_exe
-        .iter()
-        .find(|(_, g)| crate::clips::folder_name(&g.name).to_lowercase() == key || g.name.eq_ignore_ascii_case(folder.trim()))
-        .map(|(exe, _)| exe.clone())
+    map.get(&key).map(String::as_str)
 }
 
 /// Discord's games by executable, once loaded: the first ask starts loading

@@ -978,16 +978,21 @@ impl App {
     /// knows the game (also after the folder's been renamed).
     pub(crate) fn folder_icon(&mut self, ctx: &egui::Context, folder: &str) -> Option<egui::TextureHandle> {
         let game = self.settings.game_folders.iter().find(|(_, f)| *f == folder).map_or(folder, |(game, _)| game.as_str());
+        // Desktop has its own monitor glyph; there's no game executable to
+        // look up for every Desktop card.
+        if game == clips::DESKTOP {
+            return None;
+        }
         if let Some(exe) = crate::discord::exe_for_folder(game)
-            && let Some(tex) = self.app_icons.get(ctx, &exe)
+            && let Some(tex) = self.app_icons.get(ctx, exe)
         {
             return Some(tex);
         }
         if let Some(tex) = self.app_icons.get_for_folder(ctx, game) {
             return Some(tex);
         }
-        let url = crate::discord::game_for_folder(game)?.icon?;
-        self.web_images.icon(ctx, &url)
+        let url = crate::discord::icon_for_folder(game)?;
+        self.web_images.icon(ctx, url)
     }
 
     /// Move clips to another folder of the library (`None`: the library
