@@ -922,15 +922,14 @@ impl App {
     pub(crate) fn page_head_folding(&mut self, ui: &mut egui::Ui, title: &str, left: impl FnOnce(&mut Self, &mut egui::Ui, bool)) {
         let p = theme::pal(ui);
         let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HEAD_H));
-        // The heading strip sits above scrolling content: a blurred/solid
-        // band with a hairline keeps text from colliding with what scrolls
-        // underneath it.
+        // The heading strip sits above scrolling content: a solid band with
+        // a hairline normally. With a custom background it stays transparent
+        // so the picture shows straight through instead of a tinted strip.
         let showing_bg = crate::background::shown(ui.ctx());
-        let strip = if showing_bg { theme::fade(p.raise, 0.96) } else { p.base };
-        if !crate::background::paint_surface(ui.ctx(), ui.painter(), rect, 0.0, strip) {
-            ui.painter().rect_filled(rect, 0, strip);
+        if !showing_bg {
+            ui.painter().rect_filled(rect, 0, p.base);
+            ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, p.line));
         }
-        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, if showing_bg { p.line2 } else { p.line }));
         drag_window_area(ui, rect, "page_head");
         ui.allocate_ui_with_layout(rect.size(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_height(HEAD_H);

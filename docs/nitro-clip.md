@@ -77,7 +77,8 @@ used as this fork's branding.
   tests, and Settings → App adds interface scale 90–125%, text size,
   high contrast and reduced motion. Selected options get an accent fill and
   outline (red for destructive "Delete for good", with a first-time warning);
-  warnings use amber/icon/action styling; sticky headers have a backdrop;
+  warnings use amber/icon/action styling; page headings stay transparent over
+  custom backgrounds;
   library sort/collapse are filled controls and cards show favorite, tag and
   Nitro-share badges with expiry. Stopping clipping with buffered footage asks
   first; voice samples are off by default, show their location and have Delete

@@ -82,8 +82,8 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   tests. Settings → App adds interface scale (90–125%),
   text size, high contrast and reduced motion. Selected options use an accent
   fill and outline (red for "Delete for good", which warns first), warnings
-  are amber with an icon and action where one helps, sticky page headers have
-  a backdrop and divider, library sort/collapse are real controls, and card
+  are amber with an icon and action where one helps, page headings stay
+  transparent over custom backgrounds, library sort/collapse are real controls, and card
   badges show favorite, tags, Nitro share + expiry. Long buffer stop-clipping
   asks before discarding unsaved footage; "Keep voice samples" is off by
   default with its location and Delete all; a one-time offer moves clips out
