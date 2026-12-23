@@ -2881,8 +2881,7 @@ impl App {
     }
 
     /// Discord shows NitroClip (or the game being clipped while capture runs)
-    /// whenever activity is on, with the library's clip count (see
-    /// `discord.rs`).
+    /// whenever activity is on (see `discord.rs`).
     fn update_presence(&mut self) {
         if !self.settings.discord_presence {
             self.presence_since = None;
@@ -2897,14 +2896,12 @@ impl App {
             self.presence_since = Some((key, SystemTime::now()));
         }
         let since = self.presence_since.as_ref().map_or_else(SystemTime::now, |(_, at)| *at);
-        let clips = self.clips.iter().filter(|c| !c.is_image()).count();
         self.presence.set(Some(discord::Status {
             recording: self.rec_state.recording,
             streaming: self.rec_state.streaming,
             clipping: self.rec_state.clipping,
             game,
             since,
-            clips,
         }));
     }
 

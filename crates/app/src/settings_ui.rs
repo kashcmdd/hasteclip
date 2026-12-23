@@ -1176,7 +1176,7 @@ impl App {
                     (true, true) => "Showing on Discord",
                     (true, false) => "Discord isn't running",
                 };
-                let tip = "While NitroClip runs, your Discord profile shows NitroClip with your clip count, or “Clipping Dispatch with NitroClip” while you clip or record a game, plus a button for others to get NitroClip. Needs Discord running.";
+                let tip = "While NitroClip runs, your Discord profile shows NitroClip, or “Clipping Dispatch with NitroClip” while you clip or record a game, plus a button for others to get NitroClip. Needs Discord running.";
                 l.row(Row::new("Discord activity").tip("Discord activity", tip).note(note), |ui| ui_kit::switch(ui, &mut self.settings.discord_presence));
             }
             if f.shows(&["notifications", "overlay", "on-screen", "indicator", "toast"]) {

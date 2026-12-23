@@ -50,9 +50,8 @@ used as this fork's branding.
   start/stop states on Windows/macOS/X11; toggle it in Settings → App or the
   tray menu. Wayland says it is unavailable.
 - **Discord activity.** With Settings → App → Discord activity on, the profile
-  shows NitroClip with the library's clip count, or “Clipping Dispatch with
-  NitroClip” (Recording/Streaming while those run) with a Get NitroClip
-  button.
+  shows NitroClip, or “Clipping Dispatch with NitroClip” (Recording/Streaming
+  while those run) with a Get NitroClip button.
 - **Built-in clip names.** Saved clips are automatically named
   `Game - detail - length` (`Counter-Strike 2 - 3 kills on Mirage - 0m 30s`,
   `osu! - 412pp ... - 1m 05s`) or `Game - length` (`Geometry Dash - 1m 05s`,

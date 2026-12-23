@@ -73,9 +73,9 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   indicator card for clip saved and capture start/stop events (toggle in
   Settings → App or the tray menu; unavailable on Wayland).
 - **Discord activity.** When Settings → App → Discord activity is on, your
-  Discord profile shows NitroClip and your library's clip count, and switches
-  to “Clipping Dispatch with NitroClip” (or Recording/Streaming) while
-  capturing a game, with a Get NitroClip button for others.
+  Discord profile shows NitroClip, and switches to “Clipping Dispatch with
+  NitroClip” (or Recording/Streaming) while capturing a game, with a Get
+  NitroClip button for others.
 - **NitroWake voice commands.** On Windows the bundled `NitroWake.exe` listens
   offline for `nitro clip that`, `nitro screenshot that`, `nitro mark that`,
   `nitro start/stop clipping`, `nitro start/stop recording`,

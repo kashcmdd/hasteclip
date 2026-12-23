@@ -1,8 +1,7 @@
 //! "NitroClip" on your Discord profile while NitroClip runs (on unless turned
-//! off in Settings → App), showing your clip count, or "Clipping Dispatch with
-//! NitroClip" while a game is being clipped or recorded, with a Get NitroClip
-//! button that others see (Discord doesn't show you your own activity's
-//! buttons).
+//! off in Settings → App), or "Clipping Dispatch with NitroClip" while a game
+//! is being clipped or recorded, with a Get NitroClip button that others see
+//! (Discord doesn't show you your own activity's buttons).
 //!
 //! Discord Rich Presence: the Discord app on this computer takes an activity
 //! from us over its local pipe. The activity belongs to the "HasteClip"
@@ -45,8 +44,6 @@ pub struct Status {
     /// Since when, for Discord's "elapsed" timer: when the game or NitroClip
     /// activity showed up.
     pub since: SystemTime,
-    /// How many clips are in the library (shown as the second line).
-    pub clips: usize,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -129,11 +126,6 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
 }
 
 fn activity(status: &Status) -> Activity<'_> {
-    let clips = match status.clips {
-        0 => "No clips yet".to_owned(),
-        1 => "1 clip in library".to_owned(),
-        n => format!("{n} clips in library"),
-    };
     let (name, details, assets) = match &status.game {
         Some(g) => {
             let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
@@ -165,7 +157,7 @@ fn activity(status: &Status) -> Activity<'_> {
     // In seconds: Discord takes milliseconds as seconds (whatever the crate
     // says), and a start that far ahead shows a timer stuck at 0:00.
     let since = status.since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    Activity::new().name(name).details(details).state(clips).assets(assets).timestamps(Timestamps::new().start(since)).buttons(vec![Button::new(GET.0, GET.1)])
+    Activity::new().name(name).details(details).assets(assets).timestamps(Timestamps::new().start(since)).buttons(vec![Button::new(GET.0, GET.1)])
 }
 
 
@@ -374,17 +366,17 @@ mod tests {
     fn activity_shows_nitroclip_or_the_clipped_game() {
         use std::time::{Duration, SystemTime};
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let game = super::Status { recording: false, streaming: false, clipping: true, game: Some(super::Game { name: "osu!".into(), icon: None }), since: at, clips: 3 };
+        let game = super::Status { recording: false, streaming: false, clipping: true, game: Some(super::Game { name: "osu!".into(), icon: None }), since: at };
         let json = serde_json::to_value(super::activity(&game)).unwrap();
         assert_eq!(json["name"], "osu! with NitroClip");
         assert_eq!(json["details"], "Clipping osu! with NitroClip");
-        assert_eq!(json["state"], "3 clips in library");
+        assert!(json.get("state").is_none());
         assert_eq!(json["buttons"][0]["label"], "Get NitroClip");
-        let idle = super::Status { recording: false, streaming: false, clipping: false, game: None, since: at, clips: 1 };
+        let idle = super::Status { recording: false, streaming: false, clipping: false, game: None, since: at };
         let json = serde_json::to_value(super::activity(&idle)).unwrap();
         assert_eq!(json["name"], "NitroClip");
         assert_eq!(json["details"], "Ready to clip");
-        assert_eq!(json["state"], "1 clip in library");
+        assert!(json.get("state").is_none());
         assert_eq!(json["assets"]["large_image"], "logo");
         let recording = super::Status { recording: true, ..idle.clone() };
         let json = serde_json::to_value(super::activity(&recording)).unwrap();
