@@ -21,6 +21,7 @@ use egui::{Pos2, Vec2, vec2};
 
 use crate::clips::Clip;
 use crate::collections::Collections;
+use crate::tags::Tags;
 use crate::library::{Filter, ShowKind, View};
 use crate::settings::LibrarySort;
 use crate::theme;
@@ -78,6 +79,10 @@ pub struct Shown {
     pub any_shots: bool,
     /// How many of the library's clips are shared with a link.
     pub shared: usize,
+    /// How many clips are favorites.
+    pub favorites: usize,
+    /// The library's tags with how many clips have each.
+    pub tags: Vec<View>,
     /// How many are only in the cloud (the rest are on this computer).
     pub cloud_only: usize,
     /// The clips shown, in order (indices into the library's list).
@@ -99,6 +104,7 @@ pub struct Shown {
 struct ShownKey {
     library: u64,
     collections: u64,
+    tags: u64,
     filter: Filter,
     kind: ShowKind,
     links: u64,
@@ -116,6 +122,7 @@ pub struct Inputs<'a> {
     /// Goes up whenever the library's list changes.
     pub library_version: u64,
     pub collections: &'a Collections,
+    pub tags: &'a Tags,
     pub filter: &'a Filter,
     pub kind: ShowKind,
     pub links: &'a crate::links::Links,
@@ -138,6 +145,7 @@ impl Shown {
         let key = ShownKey {
             library: inp.library_version,
             collections: inp.collections.version(),
+            tags: inp.tags.version(),
             filter: inp.filter.clone(),
             kind: inp.kind,
             links: inp.links.changes,
@@ -155,10 +163,15 @@ impl Shown {
         let sets = inp.collections.sets();
         let in_place = |c: &Clip| match inp.filter {
             Filter::Collection(id) => sets.get(id).is_some_and(|s| s.contains(&c.path)),
-            f => f.matches(c, inp.collections, inp.links),
+            f => f.matches(c, inp.collections, inp.tags, inp.links),
         };
         let in_filter = |c: &Clip| inp.kind.matches(c) && in_place(c);
-        let matches = |c: &Clip| query.is_empty() || c.title().to_lowercase().contains(&query) || c.folder.as_ref().is_some_and(|f| f.to_lowercase().contains(&query));
+        let matches = |c: &Clip| {
+            query.is_empty()
+                || c.title().to_lowercase().contains(&query)
+                || c.folder.as_ref().is_some_and(|f| f.to_lowercase().contains(&query))
+                || inp.tags.tags_of(&c.path).iter().any(|t| t.to_lowercase().contains(&query))
+        };
         // Here and found by the search, of each kind, whichever kind is shown.
         let (mut found_clips, mut found_shots) = (0, 0);
         for c in clips.iter().filter(|c| in_place(c) && matches(c)) {
@@ -180,6 +193,19 @@ impl Shown {
         self.found = (found_clips, found_shots);
         self.any_shots = clips.iter().any(Clip::is_image);
         self.shared = clips.iter().filter(|c| inp.links.get(&c.path).is_some()).count();
+        self.favorites = clips.iter().filter(|c| inp.tags.is_favorite(&c.path)).count();
+        let mut tag_counts: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+        for c in clips {
+            for tag in inp.tags.tags_of(&c.path) {
+                *tag_counts.entry(tag.clone()).or_default() += 1;
+            }
+        }
+        let mut tag_views: Vec<View> = tag_counts
+            .into_iter()
+            .map(|(name, count)| View { filter: Filter::Tag(name.clone()), label: format!("#{name}"), count })
+            .collect();
+        tag_views.sort_by_key(|v| v.label.to_lowercase());
+        self.tags = tag_views;
         self.cloud_only = clips.iter().filter(|c| c.cloud_only()).count();
         self.clips = shown;
         let (games, collections) = views(clips, inp.collections, &sets);
@@ -633,7 +659,7 @@ mod tests {
     fn layout_of(clips: &[Clip], filter: &Filter, width: f32) -> (Shown, Layout) {
         let cols = Collections::default();
         let mut shown = Shown::default();
-        shown.update(Inputs { clips, library_version: 1, collections: &cols, filter, kind: ShowKind::All, links: &crate::links::Links::default(), query: "", sort: LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] }, false, |_| None);
+        shown.update(Inputs { clips, library_version: 1, collections: &cols, tags: &crate::tags::Tags::default(), filter, kind: ShowKind::All, links: &crate::links::Links::default(), query: "", sort: LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] }, false, |_| None);
         let l = Layout::new(&shown.groups, Metrics::for_width(width), |_| 1.0, |it| key_for(it, clips, &[]));
         (shown, l)
     }
@@ -802,8 +828,9 @@ mod tests {
         clips.push(clip(9, "CS2"));
         let cols = Collections::default();
         let links = crate::links::Links::default();
+        let tags = crate::tags::Tags::default();
         let osu = Filter::Folder("osu!".into());
-        let inp = |kind, q: &'static str| Inputs { clips: &clips, library_version: 1, collections: &cols, filter: &osu, kind, links: &links, query: q, sort: LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] };
+        let inp = |kind, q: &'static str| Inputs { clips: &clips, library_version: 1, collections: &cols, tags: &tags, filter: &osu, kind, links: &links, query: q, sort: LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] };
         let mut shown = Shown::default();
         for kind in [ShowKind::All, ShowKind::Clips, ShowKind::Screenshots] {
             shown.update(inp(kind, ""), false, |_| None);
@@ -821,7 +848,8 @@ mod tests {
         let cols = Collections::default();
         let mut shown = Shown::default();
         let links = crate::links::Links::default();
-        let inp = |q: &'static str| Inputs { clips: &clips, library_version: 1, collections: &cols, filter: &Filter::All, kind: ShowKind::All, links: &links, query: q, sort: LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] };
+        let tags = crate::tags::Tags::default();
+        let inp = |q: &'static str| Inputs { clips: &clips, library_version: 1, collections: &cols, tags: &tags, filter: &Filter::All, kind: ShowKind::All, links: &links, query: q, sort: LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] };
         assert!(shown.update(inp(""), false, |_| None));
         assert!(!shown.update(inp(""), false, |_| None));
         assert!(shown.update(inp("12"), false, |_| None));
@@ -841,9 +869,10 @@ mod tests {
         let length = |c: &Clip| lengths[clips.iter().position(|d| d.path == c.path).unwrap()].map(std::time::Duration::from_secs);
         let cols = Collections::default();
         let links = crate::links::Links::default();
+        let tags = crate::tags::Tags::default();
         let steps = |sort, filter: &Filter, query: &str, playing: usize| {
             let mut shown = Shown::default();
-            shown.update(Inputs { clips: &clips, library_version: 1, collections: &cols, filter, kind: ShowKind::All, links: &links, query, sort, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] }, false, length);
+            shown.update(Inputs { clips: &clips, library_version: 1, collections: &cols, tags: &tags, filter, kind: ShowKind::All, links: &links, query, sort, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] }, false, length);
             shown.steps(&clips, &clips[playing].path, length)
         };
         let (all, cs2) = (Filter::All, Filter::Folder("CS2".into()));

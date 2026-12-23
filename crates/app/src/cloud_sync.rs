@@ -311,7 +311,7 @@ impl App {
             }
         }
         if changed {
-            self.library_filter.retain(&self.clips, &self.collections, &self.links);
+            self.library_filter.retain(&self.clips, &self.collections, &self.tags, &self.links);
         }
     }
 

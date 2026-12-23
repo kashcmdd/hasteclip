@@ -12,6 +12,7 @@
 //! (`nitro_share_url`, `nitro_share_token`), sent only in the Authorization
 //! header. The token and the returned link are never logged.
 
+use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU8, Ordering};
@@ -23,7 +24,7 @@ use serde::Deserialize;
 use crate::App;
 use crate::links::Named;
 use crate::theme::{self, W, icon};
-use crate::ui_kit::{self, Btn, Dismissed as _, Kind};
+use crate::ui_kit::{self, Btn, Dismissed as _, Item, Kind};
 
 /// Where the NitroClip share service lives unless changed in Settings.
 pub(crate) const DEFAULT_URL: &str = "https://clips.nitrocmd.app";
@@ -43,10 +44,22 @@ const PHASE_THUMB: u8 = 2;
 #[derive(Default)]
 pub struct NitroShare {
     job: Option<Job>,
+    queue: VecDeque<Queued>,
     pub(crate) dialog: Option<Dialog>,
     revoke: Option<RevokeJob>,
+    manage: Option<ManageJob>,
     pub(crate) links_open: bool,
     links_error: Option<String>,
+}
+
+/// A share waiting for the active upload to finish.
+struct Queued {
+    clip: PathBuf,
+    base: String,
+    token: String,
+    named: Named,
+    expiry_hours: u32,
+    vertical: bool,
 }
 
 struct Job {
@@ -62,11 +75,21 @@ struct RevokeJob {
     done: Receiver<Result<(), String>>,
 }
 
+struct ManageJob {
+    id: String,
+    done: Receiver<Result<String, String>>,
+}
+
 /// What the server answered when a clip was uploaded.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Shared {
     pub id: String,
+    /// Direct `.mp4` link (plays inline in Discord/Slack/browsers).
     pub url: String,
+    /// The styled share page.
+    pub page_url: String,
+    /// Per-clip web management capability URL, if returned by the server.
+    pub manage_url: Option<String>,
     /// A newly auto-registered uploader token, saved to settings for revoke.
     pub new_token: Option<String>,
 }
@@ -79,7 +102,7 @@ pub struct Dialog {
 
 enum View {
     Busy,
-    Shared { id: String, url: String, copied: Option<Instant> },
+    Shared { id: String, url: String, page_url: String, manage_url: Option<String>, copied: Option<Instant> },
     Error(String),
 }
 
@@ -200,6 +223,293 @@ fn register_uploader(base: &str) -> Result<String, String> {
         return Err("the share server didn't return an upload token".into());
     }
     Ok(t.token)
+}
+
+fn request_manage_link(base: &str, token: &str, id: &str) -> Result<String, String> {
+    let a = agent(30);
+    let mut res = a
+        .post(format!("{base}/api/v1/clips/{id}/manage-link"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .send_empty()
+        .map_err(|e| offline(&e))?;
+    if !res.status().is_success() {
+        return Err(failed(&mut res));
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        manage_url: String,
+    }
+    let answer: Answer = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
+    if answer.manage_url.trim().is_empty() {
+        return Err("the share server didn't return a management link".into());
+    }
+    Ok(answer.manage_url)
+}
+
+fn parse_shared(body: &[u8]) -> Result<Shared, String> {
+    #[derive(Deserialize)]
+    struct Created {
+        id: String,
+        url: String,
+        #[serde(default)]
+        page_url: Option<String>,
+        #[serde(default)]
+        manage_url: Option<String>,
+    }
+    let created: Created = serde_json::from_slice(body).map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
+    if created.id.is_empty() || created.url.is_empty() { return Err("the share server didn't return a link".into()); }
+    let page_url = created.page_url.filter(|p| !p.trim().is_empty()).unwrap_or_else(|| crate::nitro_links::page_url_from_video(&created.url));
+    let manage_url = created.manage_url.filter(|u| !u.trim().is_empty());
+    Ok(Shared { id: created.id, url: created.url, page_url, manage_url, new_token: None })
+}
+
+enum UploadStep {
+    OffsetMismatch(u64),
+    Retry(String),
+    Fatal(String),
+}
+
+fn classify_upload_response(res: &mut ureq::http::Response<ureq::Body>, what: &str) -> UploadStep {
+    let status = res.status().as_u16();
+    if (200..300).contains(&status) {
+        return UploadStep::Fatal(String::new());
+    }
+    let msg = error_of(res);
+    match status {
+        408 | 425 | 429 | 500..=599 => UploadStep::Retry(format!("{what} ({status}): {msg}")),
+        _ => UploadStep::Fatal(msg),
+    }
+}
+
+fn upload_session_start(base: &str, token: &str, size: u64, named: &Named, duration_ms: u64, expiry_hours: u32) -> Result<Option<(String, u64)>, String> {
+    let body = serde_json::json!({
+        "size": size,
+        "title": named.title,
+        "game": named.game,
+        "duration_ms": duration_ms,
+        "expiry_hours": expiry_hours,
+    }).to_string();
+    let a = agent(60);
+    let mut res = a
+        .post(format!("{base}/api/v1/uploads"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", "application/json")
+        .send(body)
+        .map_err(|e| offline(&e))?;
+    let status = res.status().as_u16();
+    if status == 404 || status == 405 {
+        // Older share server without resumable upload sessions: use single POST.
+        return Ok(None);
+    }
+    if !res.status().is_success() {
+        return Err(failed(&mut res));
+    }
+    #[derive(Deserialize)]
+    struct Session {
+        id: String,
+        offset: u64,
+        #[serde(default)]
+        size: u64,
+    }
+    let s: Session = res.body_mut().read_json().map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
+    if s.id.is_empty() || (s.size != 0 && s.size != size) {
+        return Err("the share server returned a bad upload session".into());
+    }
+    Ok(Some((s.id, s.offset)))
+}
+
+fn upload_session_offset(base: &str, token: &str, id: &str) -> Result<u64, UploadStep> {
+    let a = agent(60);
+    let mut res = match a
+        .get(format!("{base}/api/v1/uploads/{id}"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .call()
+    {
+        Ok(r) => r,
+        Err(e) => return Err(UploadStep::Retry(format!("checking upload progress: {}", offline(&e)))),
+    };
+    if !res.status().is_success() {
+        let status = res.status().as_u16();
+        if status == 404 { return Err(UploadStep::Fatal("the share upload session expired".into())); }
+        return Err(classify_upload_response(&mut res, "checking upload progress"));
+    }
+    #[derive(Deserialize)]
+    struct Answer {
+        offset: u64,
+    }
+    let ans: Answer = res.body_mut().read_json().map_err(|e| UploadStep::Fatal(format!("the share server sent an unexpected answer: {e}")))?;
+    Ok(ans.offset)
+}
+
+fn upload_session_chunk(base: &str, token: &str, id: &str, start: u64, end: u64, total: u64, data: Vec<u8>) -> Result<u64, UploadStep> {
+    let a = agent(180);
+    let mut res = match a
+        .put(format!("{base}/api/v1/uploads/{id}"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .header("Content-Type", "application/octet-stream")
+        .header("Content-Range", &format!("bytes {start}-{end}/{total}"))
+        .send(data)
+    {
+        Ok(r) => r,
+        Err(e) => return Err(UploadStep::Retry(format!("uploading: {}", offline(&e)))),
+    };
+    let status = res.status().as_u16();
+    if status == 409 {
+        #[derive(Deserialize)]
+        struct Sync {
+            #[serde(default)]
+            offset: u64,
+        }
+        let body = res.body_mut().read_to_vec().unwrap_or_default();
+        if let Ok(sync) = serde_json::from_slice::<Sync>(&body) {
+            return Err(UploadStep::OffsetMismatch(sync.offset));
+        }
+        return Err(UploadStep::Retry("upload offset changed; resyncing".into()));
+    }
+    if (200..300).contains(&status) {
+        #[derive(Deserialize)]
+        struct Answer {
+            offset: u64,
+        }
+        let ans: Answer = res.body_mut().read_json().map_err(|e| UploadStep::Fatal(format!("the share server sent an unexpected answer: {e}")))?;
+        return Ok(ans.offset);
+    }
+    Err(classify_upload_response(&mut res, "uploading"))
+}
+
+fn upload_session_complete(base: &str, token: &str, id: &str) -> Result<Shared, UploadStep> {
+    let a = agent(120);
+    let mut res = match a
+        .post(format!("{base}/api/v1/uploads/{id}/complete"))
+        .header("Authorization", &format!("Bearer {token}"))
+        .send_empty()
+    {
+        Ok(r) => r,
+        Err(e) => return Err(UploadStep::Retry(format!("finishing upload: {}", offline(&e)))),
+    };
+    let status = res.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(classify_upload_response(&mut res, "finishing upload"));
+    }
+    let body = match res.body_mut().with_config().limit(1 << 20).read_to_vec() {
+        Ok(b) => b,
+        Err(e) => return Err(UploadStep::Retry(format!("reading share reply: {e}"))),
+    };
+    parse_shared(&body).map_err(UploadStep::Fatal)
+}
+
+fn upload_session_abort(base: &str, token: &str, id: &str) {
+    let a = agent(15);
+    let _ = a.delete(format!("{base}/api/v1/uploads/{id}")).header("Authorization", &format!("Bearer {token}")).call();
+}
+
+fn retry_wait(attempt: u32) -> Duration {
+    let base_ms: u64 = if cfg!(test) { 10 } else { 1000 };
+    Duration::from_millis(base_ms << attempt.saturating_sub(1).min(3))
+}
+
+fn sleep_cancel(progress: &crate::links::Progress, dur: Duration) -> Result<(), String> {
+    let mut left = dur;
+    while left > Duration::ZERO {
+        if progress.cancel.load(Ordering::Relaxed) { return Err("Share cancelled".into()); }
+        let step = left.min(Duration::from_millis(250));
+        std::thread::sleep(step);
+        left = left.saturating_sub(step);
+    }
+    if progress.cancel.load(Ordering::Relaxed) { Err("Share cancelled".into()) } else { Ok(()) }
+}
+
+/// Chunked, resumable upload to the share server. Returns `Ok(None)` when the
+/// server is an older one without the resumable API (caller falls back to the
+/// single POST).
+fn upload_video_resumable(
+    base: &str,
+    token: &str,
+    video: &Path,
+    named: &Named,
+    duration_ms: u64,
+    expiry_hours: u32,
+    progress: &crate::links::Progress,
+) -> Result<Option<Shared>, String> {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let size = std::fs::metadata(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?.len();
+    progress.total.store(size, Ordering::Relaxed);
+    progress.sent.store(0, Ordering::Relaxed);
+    let Some((upload_id, mut offset)) = upload_session_start(base, token, size, named, duration_ms, expiry_hours)? else {
+        return Ok(None);
+    };
+    let mut file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
+    const PART: u64 = 2 << 20;
+    let mut retries = 0u32;
+    while offset < size {
+        if progress.cancel.load(Ordering::Relaxed) {
+            upload_session_abort(base, token, &upload_id);
+            return Err("Share cancelled".into());
+        }
+        let len = (size - offset).min(PART);
+        let start = offset;
+        let end = offset + len - 1;
+        file.seek(SeekFrom::Start(start)).map_err(|e| e.to_string())?;
+        let mut buf = vec![0u8; len as usize];
+        file.read_exact(&mut buf).map_err(|e| format!("couldn't read the clip copy: {e}"))?;
+        progress.sent.store(start, Ordering::Relaxed);
+        match upload_session_chunk(base, token, &upload_id, start, end, size, buf) {
+            Ok(next) => {
+                offset = next.max(start + len);
+                progress.sent.store(offset, Ordering::Relaxed);
+                retries = 0;
+            }
+            Err(UploadStep::OffsetMismatch(server_offset)) => {
+                progress.sent.store(server_offset, Ordering::Relaxed);
+                offset = server_offset;
+            }
+            Err(UploadStep::Retry(err)) => {
+                retries += 1;
+                if retries > 5 {
+                    upload_session_abort(base, token, &upload_id);
+                    return Err(format!("Couldn't upload the clip: {err}"));
+                }
+                log::debug!("nitro share: retrying upload chunk at {offset}: {err}");
+                sleep_cancel(progress, retry_wait(retries))?;
+                match upload_session_offset(base, token, &upload_id) {
+                    Ok(server_offset) => {
+                        progress.sent.store(server_offset, Ordering::Relaxed);
+                        offset = server_offset;
+                    }
+                    Err(UploadStep::Retry(_)) => {}
+                    Err(UploadStep::OffsetMismatch(server_offset)) => offset = server_offset,
+                    Err(UploadStep::Fatal(e)) => {
+                        upload_session_abort(base, token, &upload_id);
+                        return Err(e);
+                    }
+                }
+            }
+            Err(UploadStep::Fatal(e)) => {
+                upload_session_abort(base, token, &upload_id);
+                return Err(e);
+            }
+        }
+    }
+    let mut retries = 0u32;
+    loop {
+        if progress.cancel.load(Ordering::Relaxed) {
+            upload_session_abort(base, token, &upload_id);
+            return Err("Share cancelled".into());
+        }
+        match upload_session_complete(base, token, &upload_id) {
+            Ok(shared) => return Ok(Some(shared)),
+            Err(UploadStep::Retry(err)) => {
+                retries += 1;
+                if retries > 4 {
+                    return Err(format!("Couldn't finish the share upload: {err}"));
+                }
+                log::debug!("nitro share: retrying upload completion: {err}");
+                sleep_cancel(progress, retry_wait(retries))?;
+            }
+            Err(UploadStep::OffsetMismatch(_)) => {}
+            Err(UploadStep::Fatal(e)) => return Err(e),
+        }
+    }
 }
 
 fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_ms: u64, expiry_hours: u32, progress: &Arc<crate::links::Progress>) -> Result<Shared, String> {
@@ -329,11 +639,7 @@ fn upload_video(base: &str, token: &str, video: &Path, named: &Named, duration_m
         if pretty_offline(&stderr) { return Err("Couldn't reach the share server. Check your connection".into()); }
         return Err(if code != 0 { format!("the share server answered {code}") } else { format!("upload failed: {}", stderr.trim()) });
     }
-    #[derive(Deserialize)]
-    struct Created { id: String, url: String }
-    let created: Created = serde_json::from_slice(&body).map_err(|e| format!("the share server sent an unexpected answer: {e}"))?;
-    if created.id.is_empty() || created.url.is_empty() { return Err("the share server didn't return a link".into()); }
-    Ok(Shared { id: created.id, url: created.url, new_token: None })
+    parse_shared(&body)
 }
 
 fn pretty_offline(stderr: &str) -> bool {
@@ -431,7 +737,11 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     progress.total.store(out_size, Ordering::Relaxed);
     progress.sent.store(0, Ordering::Relaxed);
     phase.store(PHASE_UPLOAD, Ordering::Relaxed);
-    let mut shared = upload_video(&base, &token, &video, &named, (info.duration.max(0.0) * 1000.0).round() as u64, expiry_hours, &progress)?;
+    let duration_ms = (info.duration.max(0.0) * 1000.0).round() as u64;
+    let mut shared = match upload_video_resumable(&base, &token, &video, &named, duration_ms, expiry_hours, &progress)? {
+        Some(shared) => shared,
+        None => upload_video(&base, &token, &video, &named, duration_ms, expiry_hours, &progress)?,
+    };
     if progress.cancel.load(Ordering::Relaxed) {
         let _ = revoke_server(&base, &token, &shared.id);
         return Err("Share cancelled".into());
@@ -454,6 +764,8 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
         vertical: Some(vertical),
         clip_mtime: Some(clip_mtime),
         clip_size: Some(clip_size),
+        page_url: Some(shared.page_url.clone()),
+        manage_url: shared.manage_url.clone(),
     });
     shared.new_token = new_token;
     if let Some(bytes) = thumb_bytes {
@@ -477,10 +789,6 @@ fn human_size(bytes: u64) -> String {
 impl App {
     /// Share `clip` with a link through the configured share server.
     pub(crate) fn share_to_nitro(&mut self, clip: PathBuf) {
-        if self.nitro.job.is_some() {
-            self.toast_error("A share upload is already running");
-            return;
-        }
         let base = match clean_base(&self.settings.nitro_share_url) {
             Ok(b) => b,
             Err(e) => {
@@ -503,7 +811,9 @@ impl App {
         if let Some(link) = crate::nitro_links::find_for_clip(&clip, expiry_hours, vertical) {
             self.ctx().copy_text(link.url.clone());
             self.toast_icon(icon::LINK, "Already shared — link copied");
-            self.nitro.dialog = Some(Dialog { clip, view: View::Shared { id: link.id, url: link.url, copied: Some(Instant::now()) } });
+            let page_url = link.page_url();
+            let manage_url = link.manage_url.clone();
+            self.nitro.dialog = Some(Dialog { clip, view: View::Shared { id: link.id, url: link.url, page_url, manage_url, copied: Some(Instant::now()) } });
             return;
         }
         let found = self.clips.iter().find(|c| c.path == clip);
@@ -511,13 +821,33 @@ impl App {
             title: found.map(crate::links::page_title).unwrap_or_else(|| clip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into())),
             game: found.and_then(|c| c.folder.clone()),
         };
+        let queued = Queued { clip, base, token, named, expiry_hours, vertical };
+        if self.nitro.job.is_some() {
+            self.nitro.queue.push_back(queued);
+            let waiting = self.nitro.queue.len();
+            self.toast(format!("Queued to share — {waiting} waiting"));
+            return;
+        }
+        self.start_share_job(queued, true);
+    }
+
+    /// Start a prepared share job on its own thread. `show_dialog` replaces
+    /// the share dialog with this job's busy state (false when auto-starting a
+    /// queued share while the previous result dialog is still up).
+    fn start_share_job(&mut self, mut queued: Queued, show_dialog: bool) {
+        if queued.token.trim().is_empty() {
+            queued.token = token_of(&self.settings.nitro_share_token).unwrap_or_default();
+        }
+        let label = if queued.named.title.trim().is_empty() { "clip".to_owned() } else { format!("“{}”", queued.named.title.trim()) };
+        self.overlay_note(egui_phosphor::regular::CLOUD_ARROW_UP, format!("Uploading {label}…"));
         let phase = Arc::new(AtomicU8::new(PHASE_PREPARE));
         let size = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let progress = Arc::new(crate::links::Progress::default());
         let (tx, done) = std::sync::mpsc::channel();
         let (p, s, pr, ctx) = (phase.clone(), size.clone(), progress.clone(), self.ctx());
-        let (clip_path, clip_log) = (clip.clone(), clip.clone());
+        let (clip_path, clip_log) = (queued.clip.clone(), queued.clip.clone());
         log::info!("nitro share: uploading {}", clip_log.display());
+        let Queued { clip, base, token, named, expiry_hours, vertical } = queued;
         std::thread::Builder::new()
             .name("nitro-share".into())
             .spawn(move || {
@@ -532,7 +862,25 @@ impl App {
             })
             .expect("spawn nitro share thread");
         self.nitro.job = Some(Job { clip: clip.clone(), phase, size, progress, done });
-        self.nitro.dialog = Some(Dialog { clip, view: View::Busy });
+        if show_dialog {
+            self.nitro.dialog = Some(Dialog { clip, view: View::Busy });
+        }
+    }
+
+    /// Start the next queued share, if any (called when a job finishes).
+    fn start_next_queued(&mut self) {
+        if self.nitro.job.is_some() {
+            return;
+        }
+        while let Some(q) = self.nitro.queue.pop_front() {
+            if !q.clip.is_file() {
+                self.toast_error(format!("Skipped a queued clip that was deleted: {}", q.clip.display()));
+                continue;
+            }
+            let show = self.nitro.dialog.is_none() || self.nitro.dialog.as_ref().is_some_and(|d| d.clip == q.clip);
+            self.start_share_job(q, show);
+            return;
+        }
     }
 
     /// Start revoking a link from the dialog.
@@ -576,6 +924,7 @@ impl App {
             Err(TryRecvError::Disconnected) => Some(Err("the upload stopped unexpectedly".to_owned())),
             Ok(result) => Some(result),
         });
+        let upload_finished = upload_result.is_some();
         if let Some(result) = upload_result {
             let clip = self.nitro.job.take().map(|j| j.clip);
             match result {
@@ -584,19 +933,23 @@ impl App {
                         self.settings.nitro_share_token = t.clone();
                     }
                     self.ctx().copy_text(shared.url.clone());
+                    self.overlay_note(egui_phosphor::regular::LINK, "Share link ready");
                     self.toast_icon(icon::LINK, format!("Link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
                     if let Some(clip) = clip {
                         let still_shown = self.nitro.dialog.as_ref().is_some_and(|d| d.clip == clip);
-                        let dialog = Dialog { clip, view: View::Shared { id: shared.id, url: shared.url, copied: Some(Instant::now()) } };
+                        let dialog = Dialog { clip, view: View::Shared { id: shared.id, url: shared.url, page_url: shared.page_url, manage_url: shared.manage_url, copied: Some(Instant::now()) } };
                         if still_shown || self.nitro.dialog.is_none() {
                             self.nitro.dialog = Some(dialog);
                         }
                     }
                 }
-                Err(e) => match clip.and_then(|clip| self.nitro.dialog.as_mut().filter(|d| d.clip == clip)) {
-                    Some(d) => d.view = View::Error(e),
-                    None => self.toast_error(format!("Couldn't share to Nitro: {e}")),
-                },
+                Err(e) => {
+                    self.overlay_note(egui_phosphor::regular::WARNING, "Share upload failed");
+                    match clip.and_then(|clip| self.nitro.dialog.as_mut().filter(|d| d.clip == clip)) {
+                        Some(d) => d.view = View::Error(e),
+                        None => self.toast_error(format!("Couldn't share to Nitro: {e}")),
+                    }
+                }
             }
         }
         let revoke_result = self.nitro.revoke.as_ref().and_then(|revoke| match revoke.done.try_recv() {
@@ -628,6 +981,31 @@ impl App {
                 }
             }
         }
+        if upload_finished {
+            self.start_next_queued();
+        }
+        let manage_result = self.nitro.manage.as_ref().and_then(|job| match job.done.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some((job.id.clone(), Err("the manage-link request stopped unexpectedly".to_owned()))),
+            Ok(result) => Some((job.id.clone(), result)),
+        });
+        if let Some((id, result)) = manage_result {
+            self.nitro.manage = None;
+            match result {
+                Ok(url) => {
+                    crate::nitro_links::set_manage_url(&id, &url);
+                    self.ctx().copy_text(url.clone());
+                    if let Some(d) = &mut self.nitro.dialog
+                        && let View::Shared { id: did, manage_url, .. } = &mut d.view
+                        && did == &id
+                    {
+                        *manage_url = Some(url);
+                    }
+                    self.toast_icon(icon::LINK, "Management link copied");
+                }
+                Err(e) => self.toast_error(format!("Couldn't create a management link: {e}")),
+            }
+        }
         if let Some(d) = &self.nitro.dialog {
             let busy = self.nitro.job.is_some() && matches!(d.view, View::Busy);
             let copied_animating = matches!(&d.view, View::Shared { copied: Some(t), .. } if t.elapsed() < Duration::from_secs(2));
@@ -645,6 +1023,10 @@ impl App {
         let tex = found.as_ref().and_then(|c| self.thumbs.get(ctx, c).and_then(|t| t.texture.clone()));
         let phase = self.nitro.job.as_ref().filter(|j| j.clip == clip).map(|j| (j.phase.load(Ordering::Relaxed), j.size.load(Ordering::Relaxed), j.progress.copy_percent(), j.progress.sent.load(Ordering::Relaxed), j.progress.total.load(Ordering::Relaxed)));
         let revoking = self.nitro.revoke.is_some();
+        let share_title = found
+            .as_ref()
+            .map(|c| c.title())
+            .unwrap_or_else(|| clip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into()));
         let mut action = None;
         let modal = ui_kit::dialog(ctx, "nitro_share", 420.0, |ui| {
             let p = theme::pal(ui);
@@ -678,11 +1060,27 @@ impl App {
                     ui.add_space(6.0);
                     ui_kit::dialog_text(ui, "The master clip stays on this PC. You can close this dialog: the upload continues, and the link is copied to your clipboard when it's ready.");
                 }
-                View::Shared { url, copied, .. } => {
+                View::Shared { url, page_url, manage_url, copied, .. } => {
                     let copied_now = copied.is_some_and(|t| t.elapsed() < Duration::from_secs(2));
                     if crate::links::link_row(ui, url, copied_now) {
                         action = Some(Action::Copy(url.clone()));
                     }
+                    ui.add_space(8.0);
+                    ui.horizontal_wrapped(|ui| {
+                        for (label, text) in crate::nitro_links::copy_variants(&share_title, url, page_url).into_iter().skip(1) {
+                            if Btn::ghost(label).small().show(ui).clicked() {
+                                action = Some(Action::Copy(text));
+                            }
+                        }
+                        if let Some(manage) = manage_url {
+                            if Btn::ghost("Copy manage link").small().tip("Secret link to change expiry or revoke this clip from a browser").show(ui).clicked() {
+                                action = Some(Action::Copy(manage.clone()));
+                            }
+                            if Btn::ghost("Open manage page").small().show(ui).clicked() {
+                                ctx.open_url(egui::OpenUrl::new_tab(manage.clone()));
+                            }
+                        }
+                    });
                     ui.add_space(8.0);
                     ui_kit::dialog_text(ui, "Anyone with this link can watch it in a browser, no Tailscale needed. The link was copied to your clipboard.");
                     ui.add_space(2.0);
@@ -691,6 +1089,11 @@ impl App {
                 View::Error(e) => {
                     ui.add(egui::Label::new(theme::text(e, 12.5, W::Regular).color(p.danger)).wrap());
                 }
+            }
+            if !self.nitro.queue.is_empty() {
+                ui.add_space(4.0);
+                let n = self.nitro.queue.len();
+                ui_kit::dialog_text(ui, &format!("{n} more clip{} queued to share.", if n == 1 { "" } else { "s" }));
             }
             ui_kit::dialog_buttons(ui, |ui| match &dialog.view {
                 View::Shared { id, .. } => {
@@ -748,6 +1151,30 @@ impl App {
 }
 
 impl App {
+    /// Ask the share server for (or rotate) a clip's management link.
+    fn request_manage(&mut self, id: String) {
+        if self.nitro.manage.is_some() {
+            return;
+        }
+        let Some(saved) = crate::nitro_links::load().into_iter().find(|e| e.id == id) else { return };
+        let base = saved.server.trim_end_matches('/').to_owned();
+        let token = saved.token.clone();
+        if token.trim().is_empty() {
+            self.toast_error("The upload token is missing");
+            return;
+        }
+        let (tx, done) = std::sync::mpsc::channel();
+        let ctx = self.ctx();
+        let thread_id = id.clone();
+        log::info!("nitro share: requesting a management link");
+        std::thread::Builder::new().name("nitro-manage".into()).spawn(move || {
+            let result = request_manage_link(&base, &token, &thread_id);
+            let _ = tx.send(result);
+            ctx.request_repaint();
+        }).expect("spawn nitro manage thread");
+        self.nitro.manage = Some(ManageJob { id, done });
+    }
+
     /// Revoke a saved link using the token it was uploaded with.
     fn revoke_saved(&mut self, id: String, server: String, token: String) {
         if self.nitro.revoke.is_some() { return; }
@@ -768,7 +1195,7 @@ impl App {
         let entries = crate::nitro_links::load();
         let now = crate::nitro_links::now_unix();
         let revoking = self.nitro.revoke.is_some();
-        enum Act { Copy(String), Open(String), Revoke(String, String, String), Close }
+        enum Act { Copy(String), Open(String), Manage(String), Revoke(String, String, String), Close }
         let mut act = None;
         let modal = ui_kit::dialog(ctx, "nitro_links", 560.0, |ui| {
             ui_kit::dialog_title(ui, "My shared clips");
@@ -791,8 +1218,33 @@ impl App {
                                 if Btn::new(Kind::DangerText, "Revoke").small().enabled(!revoking).show(ui).clicked() {
                                     act = Some(Act::Revoke(e.id.clone(), e.server.clone(), e.token.clone()));
                                 }
-                                if Btn::ghost("Open").small().show(ui).clicked() { act = Some(Act::Open(e.url.clone())); }
-                                if Btn::ghost("Copy").small().show(ui).clicked() { act = Some(Act::Copy(e.url.clone())); }
+                                match e.manage_url.as_deref().filter(|u| !u.trim().is_empty()) {
+                                    Some(url) => {
+                                        if Btn::ghost("Manage").small().tip("Open the web page to change expiry or revoke this clip").show(ui).clicked() {
+                                            act = Some(Act::Open(url.to_owned()));
+                                        }
+                                    }
+                                    None => {
+                                        if Btn::ghost("Manage…").small().tip("Create a web management link for this clip").show(ui).clicked() {
+                                            act = Some(Act::Manage(e.id.clone()));
+                                        }
+                                    }
+                                }
+                                let r = Btn::ghost("Copy as…").small().show(ui);
+                                ui_kit::menu_popup(&r, true, 200.0, |ui| {
+                                    for (label, text) in crate::nitro_links::copy_variants(&e.title, &e.video_url(), &e.page_url()) {
+                                        if Item::new(label).show(ui).clicked() {
+                                            act = Some(Act::Copy(text));
+                                        }
+                                    }
+                                    if let Some(manage) = e.manage_url.as_deref().filter(|u| !u.trim().is_empty())
+                                        && Item::new("Manage link").show(ui).clicked()
+                                    {
+                                        act = Some(Act::Copy(manage.to_owned()));
+                                    }
+                                });
+                                if Btn::ghost("Open").small().show(ui).clicked() { act = Some(Act::Open(e.page_url())); }
+                                if Btn::ghost("Copy").small().show(ui).clicked() { act = Some(Act::Copy(e.video_url())); }
                             });
                         });
                         ui.add_space(8.0);
@@ -806,6 +1258,7 @@ impl App {
         match act {
             Some(Act::Copy(url)) => ctx.copy_text(url),
             Some(Act::Open(url)) => { ctx.open_url(egui::OpenUrl::new_tab(url)); }
+            Some(Act::Manage(id)) => self.request_manage(id),
             Some(Act::Revoke(id, server, token)) => {
                 self.nitro.links_error = None;
                 self.revoke_saved(id, server, token);
@@ -828,6 +1281,7 @@ enum Action {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
 
     #[test]
     fn base_and_token_validation() {
@@ -931,4 +1385,90 @@ mod tests {
         assert_eq!(body, b"fake-mp4");
         let _ = std::fs::remove_dir_all(&dir);
     }
+    /// A tiny local server speaking the resumable upload API and dropping the
+    /// first chunk response after storing only part of it: the client must
+    /// resync its offset and finish from there.
+    #[test]
+    fn resumable_upload_resumes_after_a_dropped_chunk() {
+        use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+        use std::net::TcpListener;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let data = b"resumable-data";
+        let expected = data.to_vec();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let seen_thread = seen.clone();
+        let thread = std::thread::spawn(move || {
+            let mut saved: Vec<u8> = Vec::new();
+            let id = "upload1234567890abcdef";
+            for step in 0..5 {
+                let (stream, _) = listener.accept().unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut request = String::new();
+                reader.read_line(&mut request).unwrap();
+                let mut len = 0usize;
+                let mut range = String::new();
+                loop {
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" { break; }
+                    if let Some((k, v)) = line.split_once(':') {
+                        match k.trim().to_ascii_lowercase().as_str() {
+                            "content-length" => len = v.trim().parse().unwrap_or(0),
+                            "content-range" => range = v.trim().to_owned(),
+                            _ => {}
+                        }
+                    }
+                }
+                let mut body = vec![0u8; len];
+                reader.read_exact(&mut body).unwrap();
+                let mut req_line = request.split_whitespace();
+                let method = req_line.next().unwrap_or("").to_owned();
+                let path = req_line.next().unwrap_or("").to_owned();
+                seen_thread.lock().unwrap().push((method.clone(), path.clone(), range.clone()));
+                let (status, payload) = match (method.as_str(), path.as_str(), step) {
+                    ("POST", "/api/v1/uploads", 0) => (201, format!(r#"{{"ok":true,"id":"{id}","offset":0,"size":{}}}"#, expected.len())),
+                    ("PUT", p, 1) if p == format!("/api/v1/uploads/{id}") => {
+                        // Store only half the chunk, then fail as a gateway error.
+                        let take = body.len() / 2;
+                        saved.extend_from_slice(&body[..take]);
+                        (503, r#"{"error":"temporary gateway error"}"#.to_owned())
+                    }
+                    ("GET", p, 2) if p == format!("/api/v1/uploads/{id}") => {
+                        (200, format!(r#"{{"ok":true,"id":"{id}","offset":{},"size":{}}}"#, saved.len(), expected.len()))
+                    }
+                    ("PUT", p, 3) if p == format!("/api/v1/uploads/{id}") => {
+                        saved.extend_from_slice(&body);
+                        (200, format!(r#"{{"ok":true,"id":"{id}","offset":{},"size":{}}}"#, saved.len(), expected.len()))
+                    }
+                    ("POST", p, _) if p == format!("/api/v1/uploads/{id}/complete") => {
+                        assert_eq!(saved, expected);
+                        (201, r#"{"ok":true,"id":"clip1234567890abcdef","url":"https://clips.test/clip1234567890abcdef.mp4","page_url":"https://clips.test/clip1234567890abcdef","manage_url":"https://clips.test/manage/clip1234567890abcdef?t=abc"}"#.to_owned())
+                    }
+                    other => panic!("unexpected request {other:?}"),
+                };
+                let resp = format!("HTTP/1.1 {status} X\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", payload.len(), payload);
+                let mut out = stream;
+                out.write_all(resp.as_bytes()).unwrap();
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("nitro-resume-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let video = dir.join("video.mp4");
+        std::fs::write(&video, data).unwrap();
+        let named = Named { title: "Resume me".into(), game: Some("CS2".into()) };
+        let progress = Arc::new(crate::links::Progress::default());
+        let shared = upload_video_resumable(&format!("http://{addr}"), "token", &video, &named, 1000, 24, &progress).unwrap().unwrap();
+        assert_eq!(shared.id, "clip1234567890abcdef");
+        assert_eq!(shared.url, "https://clips.test/clip1234567890abcdef.mp4");
+        assert_eq!(shared.page_url, "https://clips.test/clip1234567890abcdef");
+        assert!(shared.manage_url.as_deref().is_some_and(|u| u.contains("/manage/")));
+        thread.join().unwrap();
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen[0].0, "POST");
+        assert_eq!(seen[1].0, "PUT");
+        assert_eq!(seen[2].1, format!("/api/v1/uploads/upload1234567890abcdef"));
+        assert!(seen[3].2.starts_with("bytes 7-"), "{:?}", seen[3]);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
 }

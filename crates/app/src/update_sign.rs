@@ -18,11 +18,18 @@ const TRUSTED_KEYS: [&str; 2] = [PUBLIC_KEY_HEX, NEXT_PUBLIC_KEY_HEX];
 pub const MANIFEST_ASSET: &str = "NitroClip-release.json";
 pub const SIGNATURE_ASSET: &str = "NitroClip-release.json.sig";
 
+fn default_channel() -> String {
+    "stable".into()
+}
+
 #[derive(Debug, Clone, serde::Deserialize)]
 pub struct Manifest {
     pub version: String,
     /// Signed UTC timestamp (RFC 3339) of when the manifest was made.
     pub created_at: String,
+    /// "stable" or "beta"; older manifests without it are stable.
+    #[serde(default = "default_channel")]
+    pub channel: String,
     pub assets: BTreeMap<String, String>,
 }
 
@@ -72,6 +79,9 @@ fn parse_manifest(manifest_bytes: &[u8]) -> Result<Manifest, String> {
         return Err("release manifest has no signed timestamp".into());
     }
     chrono::DateTime::parse_from_rfc3339(&manifest.created_at).map_err(|_| "release manifest's timestamp is malformed".to_string())?;
+    if !matches!(manifest.channel.as_str(), "stable" | "beta") {
+        return Err("release manifest's channel is unknown".into());
+    }
     Ok(manifest)
 }
 
@@ -145,11 +155,20 @@ pub fn from_github_release(release: &serde_json::Value) -> Result<Manifest, Stri
     Ok(manifest)
 }
 
-/// Verify that the newest GitHub release is signed and return its manifest.
-#[allow(dead_code)]
-pub fn latest(repo: &str) -> Result<Manifest, String> {
-    let url = format!("https://api.github.com/repos/{repo}/releases/latest");
-    let release: serde_json::Value = agent()
+/// Whether a verified manifest belongs to the selected update channel.
+pub fn allowed_channel(manifest: &Manifest, channel: crate::settings::UpdateChannel) -> bool {
+    match channel {
+        crate::settings::UpdateChannel::Stable => manifest.channel == "stable",
+        crate::settings::UpdateChannel::Beta => matches!(manifest.channel.as_str(), "stable" | "beta"),
+    }
+}
+
+/// Verify the newest release eligible for `channel` and return its manifest.
+/// Stable skips GitHub prereleases and beta manifests; beta accepts the newest
+/// signed release whether stable or beta.
+pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result<Manifest, String> {
+    let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
+    let releases: Vec<serde_json::Value> = agent()
         .get(&url)
         .header("User-Agent", "NitroClip-updater")
         .header("Accept", "application/vnd.github+json")
@@ -158,7 +177,26 @@ pub fn latest(repo: &str) -> Result<Manifest, String> {
         .body_mut()
         .read_json()
         .map_err(|e| format!("GitHub's answer didn't make sense: {e}"))?;
-    from_github_release(&release)
+    for release in releases {
+        if release["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        let prerelease = release["prerelease"].as_bool() == Some(true);
+        if channel == crate::settings::UpdateChannel::Stable && prerelease {
+            continue;
+        }
+        let manifest = from_github_release(&release)?;
+        if allowed_channel(&manifest, channel) {
+            return Ok(manifest);
+        }
+    }
+    Err("No signed release was found for this update channel.".into())
+}
+
+/// Stable-channel release check (kept for callers that don't select a channel).
+#[allow(dead_code)]
+pub fn latest(repo: &str) -> Result<Manifest, String> {
+    latest_for(repo, crate::settings::UpdateChannel::Stable)
 }
 
 pub fn expected_sha<'a>(manifest: &'a Manifest, asset: &str) -> Result<&'a str, String> {
@@ -279,6 +317,29 @@ mod tests {
             let sig = pair.sign(&bytes);
             assert!(super::verify_with_key(&bytes, sig.as_ref(), &pub_hex).is_err(), "{label}");
         }
+    }
+
+    #[test]
+    fn channel_defaults_stable_and_must_be_known() {
+        let (pair, pub_hex) = keypair();
+        let old = serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","assets":{"a":"b"}}).to_string().into_bytes();
+        let sig = pair.sign(&old);
+        let parsed = super::verify_with_key(&old, sig.as_ref(), &pub_hex).unwrap();
+        assert_eq!(parsed.channel, "stable");
+        let bad = serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","channel":"nightly","assets":{"a":"b"}}).to_string().into_bytes();
+        let sig = pair.sign(&bad);
+        assert!(super::verify_with_key(&bad, sig.as_ref(), &pub_hex).is_err());
+        let beta = serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","channel":"beta","assets":{"a":"b"}}).to_string().into_bytes();
+        let sig = pair.sign(&beta);
+        let parsed = super::verify_with_key(&beta, sig.as_ref(), &pub_hex).unwrap();
+        assert_eq!(parsed.channel, "beta");
+        let stable = super::verify_with_key(&old, sig.as_ref(), &pub_hex);
+        let _ = stable;
+        let stable_manifest = super::parse_manifest(&serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","assets":{"a":"b"}}).to_string().into_bytes()).unwrap();
+        assert!(super::allowed_channel(&stable_manifest, crate::settings::UpdateChannel::Stable));
+        assert!(super::allowed_channel(&stable_manifest, crate::settings::UpdateChannel::Beta));
+        assert!(!super::allowed_channel(&parsed, crate::settings::UpdateChannel::Stable));
+        assert!(super::allowed_channel(&parsed, crate::settings::UpdateChannel::Beta));
     }
 
     #[test]

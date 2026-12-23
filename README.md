@@ -51,11 +51,19 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
 - **Share to Nitro.** Uploads a browser-playable MP4 copy to the private share
   service at `https://clips.nitrocmd.app` with zero setup. Links play inline in
   Discord (`/<id>.mp4`) and show a styled page in browsers; the upload dialog
-  has progress and Cancel, saved links can be copied or revoked, and share
-  links default to a 30-day expiry with optional 24h/7d/30d and vertical 9:16
-  copy. The master clip stays on the PC. Set `MAX_STORAGE_MB`, `MAX_CLIPS`,
+  has progress and Cancel, a queue with retry and resumable chunked uploads
+  (falling back to single POST on older servers), copy variants (direct MP4,
+  page, Markdown), and a server-side manage link/dashboard to extend or revoke
+  a share. Saved links can be copied or revoked, and share links default to a
+  30-day expiry with optional 24h/7d/30d and vertical 9:16 copy. The master
+  clip stays on the PC. Set `MAX_STORAGE_MB`, `MAX_CLIPS`,
   `DEFAULT_EXPIRY_HOURS` and rate limits on the server side; see
   `docs/nitro-clip.md`.
+- **Library, tray and notifications.** Favorites and custom tags (kept in
+  `.hasteclip/tags.json`, included in archive export/import) with sidebar
+  filters; bulk delete, move and export; tray menu entries for Share last clip
+  and Mute mic; an optional always-on-top indicator pill for capture/save/
+  share events (hidden on Wayland, toggle in Settings).
 - **Auto clip names.** New clips are named **`Game - detail - length`** when a
   supported game reports an event (`Counter-Strike 2 - 3 kills on Mirage - 0m
   30s`, `osu! - 412pp ... - 1m 05s`) or **`Game - length`** otherwise
@@ -75,11 +83,15 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   credential store where available. The gate applies only to official builds;
   the GPL source can be built and run independently. The client does not
   enforce tamper-resistant/anti-debug checks.
-- **Signed release manifest.** Each release publishes `NitroClip-release.json`
-  with SHA-256 hashes for its assets and a detached Ed25519 signature
-  (`NitroClip-release.json.sig`); updaters verify the built-in public key
-  before trusting a release/feed. Windows Authenticode signing is still
-  optional (configure `VPK_SIGN_PARAMS` with a code-signing certificate).
+- **Signed release manifest & update channels.** Each release publishes
+  `NitroClip-release.json` with SHA-256 hashes, a signed timestamp, its
+  `stable`/`beta` channel and a detached Ed25519 signature
+  (`NitroClip-release.json.sig`); updaters verify the built-in current/next
+  public keys before trusting a release/feed. Settings → App → Updates lets
+  you pick **Stable** (tested releases only) or **Beta** (prerelease builds
+  too). Local release builds take an optional second channel argument:
+  `./scripts/release-local.sh 0.11.0-nitro.42 beta` (marks the GitHub release
+  prerelease). Windows Authenticode signing is still optional (`VPK_SIGN_PARAMS`).
 - **Build identity.** The app crate and executable are **`nitroclip`**
   (`nitroclip.exe` on Windows, `NitroClip.app` on macOS,
   `NitroClip-linux-x64.tar.gz` on Linux). Startup entries and shortcuts are

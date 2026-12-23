@@ -76,6 +76,12 @@ struct Entry {
     /// Names of the collections it's in.
     #[serde(default)]
     collections: Vec<String>,
+    /// Starred in the library.
+    #[serde(default)]
+    favorite: bool,
+    /// Tags on the clip.
+    #[serde(default)]
+    tags: Vec<String>,
 }
 
 /// How far an export or import has come: bytes done, of how many.
@@ -94,6 +100,7 @@ pub fn export(lib: &Path, clips: &[Clip], collections: &[Vec<String>], out: &Pat
     let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored).large_file(true);
     let total: u64 = clips.iter().map(|c| c.size_bytes + edit_size(lib, c)).sum();
     progress.1.store(total, std::sync::atomic::Ordering::Relaxed);
+    let labels = crate::tags::Tags::load(lib);
 
     // Written aside, then moved in: never half a file under the real name.
     let partial = out.with_extension(format!("{EXT}.part"));
@@ -127,6 +134,8 @@ pub fn export(lib: &Path, clips: &[Clip], collections: &[Vec<String>], out: &Pat
                 id: clip.id.clone(),
                 moments: crate::moments::of(&clip.path),
                 collections: in_collections,
+                favorite: labels.is_favorite(&clip.path),
+                tags: labels.tags_of(&clip.path).to_vec(),
             });
         }
         let manifest = Manifest { format: FORMAT, app: format!("NitroClip {}", env!("CARGO_PKG_VERSION")), clips: entries.clone() };
@@ -204,6 +213,7 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
 
     let have_ids: HashSet<String> = files_in(&lib.join(crate::store::DIR)).iter().filter_map(|p| p.parent()?.file_name()?.to_str().map(str::to_owned)).collect();
     let mut done = Imported::default();
+    let mut imported_labels: Vec<(PathBuf, crate::tags::Meta)> = Vec::new();
     let mut unpacked_total = 0u64;
     for e in &manifest.clips {
         let folder = e.folder.as_deref().map(safe_name).filter(|f| !f.is_empty());
@@ -246,8 +256,12 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
             }
         }
         crate::moments::put(&to, e.moments.clone());
+        if e.favorite || !e.tags.is_empty() {
+            imported_labels.push((to.clone(), crate::tags::Meta { favorite: e.favorite, tags: e.tags.clone() }));
+        }
         done.added.push((to, e.collections.clone()));
     }
+    crate::tags::apply_imported(&lib, &imported_labels);
     Ok(done)
 }
 

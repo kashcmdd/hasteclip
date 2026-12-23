@@ -88,6 +88,7 @@ mod linux_desktop;
 mod meter;
 mod moments;
 mod nav;
+mod overlay;
 mod nitro_links;
 mod nitro_share;
 mod nitrowake;
@@ -115,6 +116,7 @@ mod sound;
 mod sources_ui;
 mod star;
 mod store;
+mod tags;
 mod thumbs;
 mod tray;
 mod tray_badge;
@@ -919,6 +921,7 @@ struct App {
     /// Share to Nitro: the upload running, the dialog showing its link, and
     /// a revoke in flight (see `nitro_share.rs`).
     nitro: nitro_share::NitroShare,
+    overlay: overlay::Overlay,
     /// The library's shared clips, the uploads and unshares running, the
     /// server being asked about links, and the Share with a link dialog
     /// (see `links.rs`).
@@ -1028,7 +1031,9 @@ struct App {
     pub(crate) library_kind: library::ShowKind,
     /// Your own groups of clips, in the library's `.hasteclip`.
     pub(crate) collections: collections::Collections,
+    pub(crate) tags: tags::Tags,
     pub(crate) collection_dialog: Option<library::CollectionDialog>,
+    pub(crate) tag_dialog: Option<library::TagDialog>,
     /// Where the mouse's back/forward buttons go.
     pub(crate) nav: nav::History,
     /// Games' icons.
@@ -1090,6 +1095,7 @@ impl App {
             clips = clips::scan(&settings.output_dir);
         }
         let mut collections = collections::Collections::load(&settings.output_dir);
+        let tags = tags::Tags::load(&settings.output_dir);
         let folded = library::FoldedDays::load(&settings.output_dir);
         let links = links::Links::load(&settings.output_dir);
         let cloud = cloud_ui::CloudState::load(&settings.output_dir);
@@ -1115,7 +1121,7 @@ impl App {
         let setup_open = settings.setup_shown < setup::SETUP_ROUND && !demo::on();
         #[cfg(not(target_os = "macos"))]
         let setup_open = false;
-        let updater = update::Updater::new(ctx.clone(), settings.auto_update);
+        let updater = update::Updater::new(ctx.clone(), settings.auto_update, settings.update_channel);
         let (tray_tx, tray_rx) = std::sync::mpsc::channel();
         // Controls come in on the same port as later launches.
         let control = control::Control::new(ctx.clone(), std::sync::Arc::new(quick_save.clone()), live_audio.clone());
@@ -1224,6 +1230,7 @@ impl App {
             transfer: None,
             import: None,
             nitro: nitro_share::NitroShare::default(),
+            overlay: overlay::Overlay::default(),
             links,
             link_jobs: Vec::new(),
             link_checks: Vec::new(),
@@ -1256,7 +1263,9 @@ impl App {
             library_filter: library::Filter::All,
             library_kind: library::ShowKind::All,
             collections,
+            tags,
             collection_dialog: None,
+            tag_dialog: None,
             card_drag: None,
             confirm_delete: None,
             free_up: None,
@@ -1442,6 +1451,9 @@ impl App {
         if self.collections.library() != self.settings.output_dir {
             self.collections = collections::Collections::load(&self.settings.output_dir);
         }
+        if self.tags.library() != self.settings.output_dir {
+            self.tags = tags::Tags::load(&self.settings.output_dir);
+        }
         if self.links.library() != self.settings.output_dir {
             self.links = links::Links::load(&self.settings.output_dir);
         }
@@ -1449,8 +1461,9 @@ impl App {
             self.folded = library::FoldedDays::load(&self.settings.output_dir);
         }
         self.collections.reconnect(&self.clips);
+        self.tags.reconnect(&self.clips);
         self.selection.retain(&self.clips);
-        self.library_filter.retain(&self.clips, &self.collections, &self.links);
+        self.library_filter.retain(&self.clips, &self.collections, &self.tags, &self.links);
         // The last screenshot gone: the choice of clips or screenshots goes too.
         if !self.clips.iter().any(clips::Clip::is_image) {
             self.library_kind = library::ShowKind::All;
@@ -1462,6 +1475,14 @@ impl App {
     }
 
     /// A toast with an icon that says what kind of thing happened.
+    /// Show the optional on-screen overlay indicator too.
+    pub(crate) fn overlay_note(&mut self, icon: &'static str, text: impl Into<String>) {
+        if self.settings.overlay_enabled {
+            let ctx = self.ctx();
+            self.overlay.note(&ctx, icon, text, Duration::from_millis(2600));
+        }
+    }
+
     pub(crate) fn toast_icon(&mut self, icon: &'static str, text: impl Into<String>) {
         self.toast = Some(shell::Toast { text: text.into(), icon, error: false, at: Instant::now(), action: None, for_: TOAST_FOR });
     }
@@ -1963,6 +1984,7 @@ impl eframe::App for App {
         // A dialog or menu open (now, or drawn last frame): it gets the keys.
         let overlay = self.rename.is_some()
             || self.collection_dialog.is_some()
+            || self.tag_dialog.is_some()
             || self.confirm_delete.is_some()
             || self.free_up.is_some()
             || self.link_dialog.is_some()
@@ -2020,6 +2042,7 @@ impl eframe::App for App {
         });
         self.rename_dialog(&ctx);
         self.collection_dialog(&ctx);
+        self.tag_dialog(&ctx);
         self.delete_dialog(&ctx);
         self.purge_dialog(&ctx);
         self.free_up_dialog(&ctx);
@@ -2045,6 +2068,7 @@ impl eframe::App for App {
 
         // Keep repainting: every frame while capturing (live timer), else a steady
         // tick so capture-thread events and folder changes are picked up promptly.
+        self.overlay.root_ui(&ctx, self.settings.overlay_enabled);
         if !self.rec_state.idle() || self.toast.is_some() {
             ctx.request_repaint_after(Duration::from_millis(100));
         } else {
@@ -2061,6 +2085,12 @@ impl eframe::App for App {
             demo.input(ctx, raw_input);
         }
         ui_kit::replay_click(ctx, raw_input);
+    }
+
+    /// Transparent clear so the separate overlay viewport has no rectangle
+    /// behind its pill; the main window paints its own full background.
+    fn clear_color(&self, _visuals: &egui::Visuals) -> [f32; 4] {
+        [0.0, 0.0, 0.0, 0.0]
     }
 
     /// What runs every frame whether the window shows or not (it's hidden
@@ -2488,12 +2518,16 @@ impl App {
         let Some(tray) = &self.tray else { return };
         let status = tray::Status::of(self.rec_state.clipping, self.rec_state.recording, self.rec_state.streaming);
         let wake = crate::nitrowake::status_word(self.settings.nitro_wake_enabled);
-        tray.update(self.rec_state.clipping, status, wake);
+        let can_share = self.last_saved.as_ref().is_some_and(|(p, _)| p.is_file());
+        let mic_muted = self.mic_mute_state();
+        tray.update(self.rec_state.clipping, status, wake, can_share, mic_muted);
         for cmd in tray.take() {
             match cmd {
                 tray::Cmd::Open => self.show_window(ctx),
                 tray::Cmd::SaveClip => self.save_clip(),
+                tray::Cmd::ShareLastClip => self.share_last_clip(),
                 tray::Cmd::ToggleBuffer => self.toggle_buffer(),
+                tray::Cmd::ToggleMicMute => self.toggle_mic_mute(),
                 tray::Cmd::Quit => self.quit(ctx),
             }
         }
@@ -3448,6 +3482,46 @@ impl App {
         }
     }
 
+    /// Whether any microphone audio source exists, and whether all are muted.
+    fn mic_mute_state(&self) -> Option<bool> {
+        let mut any = false;
+        let mut all = true;
+        for s in &self.settings.audio_sources {
+            if matches!(s.kind, SourceKind::Microphone { .. }) {
+                any = true;
+                all &= s.muted;
+            }
+        }
+        any.then_some(all)
+    }
+
+    /// Mute or unmute every microphone source in one go (tray menu).
+    fn toggle_mic_mute(&mut self) {
+        let Some(all_muted) = self.mic_mute_state() else {
+            self.toast_error("Add a microphone source first");
+            return;
+        };
+        let mute = !all_muted;
+        for s in &mut self.settings.audio_sources {
+            if matches!(s.kind, SourceKind::Microphone { .. }) {
+                s.muted = mute;
+            }
+        }
+        self.sync_capture_sources();
+        self.toast_icon(
+            if mute { egui_phosphor::regular::MICROPHONE_SLASH } else { egui_phosphor::regular::MICROPHONE },
+            if mute { "Microphone muted" } else { "Microphone unmuted" },
+        );
+    }
+
+    /// Share the most recently saved clip to Nitro (tray menu).
+    fn share_last_clip(&mut self) {
+        match self.last_saved.as_ref().map(|(p, _)| p.clone()).filter(|p| p.is_file()) {
+            Some(path) => self.share_to_nitro(path),
+            None => self.toast_error("No saved clip to share yet"),
+        }
+    }
+
     /// Recording on or off; clipping (and a stream) go on beside it.
     fn toggle_record(&mut self) {
         if self.rec_state.recording {
@@ -3834,8 +3908,26 @@ impl App {
                     if new.idle() != self.rec_state.idle() {
                         self.frame_size = None;
                     }
-                    let stopped_recording = self.rec_state.recording && !new.recording;
+                    let old = self.rec_state;
+                    let stopped_recording = old.recording && !new.recording;
                     self.rec_state = new;
+                    if old.clipping != new.clipping || old.recording != new.recording || old.streaming != new.streaming {
+                        if !old.recording && new.recording {
+                            self.overlay_note(egui_phosphor::regular::RECORD, "Recording started");
+                        } else if old.recording && !new.recording {
+                            self.overlay_note(egui_phosphor::regular::STOP_CIRCLE, "Recording stopped");
+                        }
+                        if !old.clipping && new.clipping {
+                            self.overlay_note(egui_phosphor::regular::TIMER, "Clipping started");
+                        } else if old.clipping && !new.clipping {
+                            self.overlay_note(egui_phosphor::regular::TIMER, "Clipping stopped");
+                        }
+                        if !old.streaming && new.streaming {
+                            self.overlay_note(egui_phosphor::regular::BROADCAST, "Stream started");
+                        } else if old.streaming && !new.streaming {
+                            self.overlay_note(egui_phosphor::regular::BROADCAST, "Stream ended");
+                        }
+                    }
                     if new.idle() || stopped_recording {
                         self.refresh_clips();
                     }
@@ -3849,19 +3941,21 @@ impl App {
                     self.last_saved = Some((path.clone(), Instant::now()));
                     self.refresh_clips();
                     let title = self.clips.iter().find(|c| c.path == path).map(|c| c.title()).unwrap_or_else(|| file_stem(&path));
+                    self.overlay_note(egui_phosphor::regular::CHECK_CIRCLE, format!("Saved {title}"));
                     self.toast_action(egui_phosphor::regular::CHECK_CIRCLE, format!("Saved {title}"), "Play", shell::ToastAction::Show(path.clone()));
                     self.settings.star.saved_one();
                     // Showing another game's clips: show this one too.
-                    self.library_filter.reveal(&self.clips, &self.collections, &self.links, &path);
+                    self.library_filter.reveal(&self.clips, &self.collections, &self.tags, &self.links, &path);
                 }
                 Evt::Shot(path, copied) => {
                     self.folded.set(chrono::Local::now().date_naive(), false);
                     self.last_saved = Some((path.clone(), Instant::now()));
                     self.refresh_clips();
                     let copied = if copied { " and copied" } else { "" };
+                    self.overlay_note(egui_phosphor::regular::CAMERA, format!("Screenshot saved{copied}"));
                     self.toast_action(egui_phosphor::regular::CAMERA, format!("Screenshot saved{copied}"), "View", shell::ToastAction::Show(path.clone()));
                     self.settings.star.saved_one();
-                    self.library_filter.reveal(&self.clips, &self.collections, &self.links, &path);
+                    self.library_filter.reveal(&self.clips, &self.collections, &self.tags, &self.links, &path);
                     if self.library_kind == library::ShowKind::Clips {
                         self.library_kind = library::ShowKind::All;
                     }
@@ -3992,8 +4086,6 @@ mod state_tests {
 
 #[cfg(test)]
 mod migration_tests {
-    use super::*;
-
     #[test]
     fn rewrite_old_config_prefix_in_settings() {
         let mut value = serde_json::json!({

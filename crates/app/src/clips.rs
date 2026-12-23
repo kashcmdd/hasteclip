@@ -485,6 +485,7 @@ pub fn migrate_auto_names(lib: &Path) -> usize {
         return 0;
     }
     let mut cols = crate::collections::Collections::load(lib);
+    let mut tags = crate::tags::Tags::load(lib);
     let mut links = crate::links::Links::load(lib);
     let mut changed = 0;
     for clip in clips {
@@ -522,6 +523,7 @@ pub fn migrate_auto_names(lib: &Path) -> usize {
             continue;
         }
         crate::moments::follow(&clip.path, &to);
+        tags.follow(&clip.path, &to);
         cols.follow(&clip.path, &to);
         links.follow(&clip.path, &to);
         crate::nitro_links::follow(&clip.path, &to);

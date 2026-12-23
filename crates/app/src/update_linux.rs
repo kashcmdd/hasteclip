@@ -59,7 +59,7 @@ pub struct Release {
 }
 
 /// The newest release that has a Linux tarball, if it's newer than `current`.
-pub fn check(current: &str) -> Result<Option<Release>> {
+pub fn check(current: &str, channel: crate::settings::UpdateChannel) -> Result<Option<Release>> {
     // `HASTECLIP_RELEASES=<url>`: another list in GitHub's form, to try an update.
     let url = std::env::var("HASTECLIP_RELEASES").unwrap_or_else(|_| RELEASES.to_owned());
     let value = ureq::get(&url)
@@ -72,7 +72,10 @@ pub fn check(current: &str) -> Result<Option<Release>> {
         .context("GitHub's answer didn't make sense")?;
     let mut newest: Option<Release> = None;
     for r in value.as_array().cloned().unwrap_or_default() {
-        if r["draft"].as_bool() == Some(true) || r["prerelease"].as_bool() == Some(true) {
+        if r["draft"].as_bool() == Some(true) {
+            continue;
+        }
+        if channel == crate::settings::UpdateChannel::Stable && r["prerelease"].as_bool() == Some(true) {
             continue;
         }
         let assets = r["assets"].as_array().cloned().unwrap_or_default();
@@ -84,6 +87,9 @@ pub fn check(current: &str) -> Result<Option<Release>> {
             continue;
         }
         let manifest = crate::update_sign::from_github_release(&r).map_err(|e| anyhow::anyhow!(e))?;
+        if !crate::update_sign::allowed_channel(&manifest, channel) {
+            continue;
+        }
         let sha256 = crate::update_sign::expected_sha(&manifest, TARBALL).map_err(|e| anyhow::anyhow!(e))?.to_owned();
         newest = Some(Release { version: manifest.version, tarball, sha256 });
         break;

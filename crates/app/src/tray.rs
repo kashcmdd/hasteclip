@@ -18,7 +18,9 @@ pub use crate::tray_badge::Status;
 pub enum Cmd {
     Open,
     SaveClip,
+    ShareLastClip,
     ToggleBuffer,
+    ToggleMicMute,
     Quit,
 }
 
@@ -43,16 +45,22 @@ pub struct Tray {
     inner: ksni::blocking::Handle<linux::Item>,
     /// What the menu and icon show now, so they're only changed when they change.
     #[cfg(target_os = "linux")]
-    shown: std::cell::Cell<(bool, Status)>,
+    shown: std::cell::Cell<(bool, Status, bool, Option<bool>)>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
 struct Inner {
     _icon: tray_icon::TrayIcon,
     save: tray_icon::menu::MenuItem,
+    share: tray_icon::menu::MenuItem,
     buffer: tray_icon::menu::MenuItem,
+    mute: tray_icon::menu::MenuItem,
     /// What the buffer item says now, so it's only changed when it changes.
     buffering: std::cell::Cell<Option<bool>>,
+    /// Whether Share last clip is enabled now.
+    can_share: std::cell::Cell<Option<bool>>,
+    /// Whether a microphone exists, and whether all microphones are muted.
+    mic: std::cell::Cell<Option<Option<bool>>>,
     /// What the icon shows now.
     status: std::cell::Cell<Status>,
     wake: std::cell::Cell<&'static str>,
@@ -108,10 +116,22 @@ impl Tray {
 
             let open = MenuItem::new("Open NitroClip", true, None);
             let save = MenuItem::new("Save clip", false, None);
+            let share = MenuItem::new("Share last clip", false, None);
             let buffer = MenuItem::new("Start clipping", true, None);
+            let mute = MenuItem::new("Mute microphone", false, None);
             let quit = MenuItem::new("Quit NitroClip", true, None);
             let menu = Menu::new();
-            menu.append_items(&[&open, &PredefinedMenuItem::separator(), &save, &buffer, &PredefinedMenuItem::separator(), &quit]).ok()?;
+            menu.append_items(&[
+                &open,
+                &PredefinedMenuItem::separator(),
+                &save,
+                &share,
+                &buffer,
+                &mute,
+                &PredefinedMenuItem::separator(),
+                &quit,
+            ])
+            .ok()?;
             let image = tray_image(Status::Idle)?;
             // macOS: a template image, tinted by macOS to suit the menu bar
             // (white on a dark one, black on a light one), as its own icons.
@@ -129,7 +149,14 @@ impl Tray {
                     return None;
                 }
             };
-            let ids = [(open.id().clone(), Cmd::Open), (save.id().clone(), Cmd::SaveClip), (buffer.id().clone(), Cmd::ToggleBuffer), (quit.id().clone(), Cmd::Quit)];
+            let ids = [
+                (open.id().clone(), Cmd::Open),
+                (save.id().clone(), Cmd::SaveClip),
+                (share.id().clone(), Cmd::ShareLastClip),
+                (buffer.id().clone(), Cmd::ToggleBuffer),
+                (mute.id().clone(), Cmd::ToggleMicMute),
+                (quit.id().clone(), Cmd::Quit),
+            ];
             let (menu_tx, menu_ctx) = (tx.clone(), ctx.clone());
             MenuEvent::set_event_handler(Some(move |e: MenuEvent| {
                 if let Some((_, cmd)) = ids.iter().find(|(id, _)| *id == e.id) {
@@ -151,8 +178,12 @@ impl Tray {
                 inner: Inner {
                     _icon: tray,
                     save,
+                    share,
                     buffer,
+                    mute,
                     buffering: Default::default(),
+                    can_share: Default::default(),
+                    mic: Default::default(),
                     status: std::cell::Cell::new(Status::Idle),
                     wake: std::cell::Cell::new("Off"),
                     #[cfg(target_os = "macos")]
@@ -163,7 +194,7 @@ impl Tray {
         #[cfg(target_os = "linux")]
         {
             let inner = linux::spawn(ctx, tx, quick)?;
-            Some(Self { rx, inner, shown: std::cell::Cell::new((false, Status::Idle)) })
+            Some(Self { rx, inner, shown: std::cell::Cell::new((false, Status::Idle, false, None)) })
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
@@ -178,7 +209,7 @@ impl Tray {
     }
 
     /// Keep the menu and the icon (and its tooltip) in step with capture.
-    pub fn update(&self, buffering: bool, status: Status, wake: &'static str) {
+    pub fn update(&self, buffering: bool, status: Status, wake: &'static str, can_share: bool, mic_muted: Option<bool>) {
         #[cfg(any(windows, target_os = "macos"))]
         {
             let i = &self.inner;
@@ -186,6 +217,19 @@ impl Tray {
                 i.buffering.set(Some(buffering));
                 i.save.set_enabled(buffering);
                 i.buffer.set_text(if buffering { "Stop clipping" } else { "Start clipping" });
+            }
+            if i.can_share.get() != Some(can_share) {
+                i.can_share.set(Some(can_share));
+                i.share.set_enabled(can_share);
+            }
+            if i.mic.get() != Some(mic_muted) {
+                i.mic.set(Some(mic_muted));
+                i.mute.set_enabled(mic_muted.is_some());
+                i.mute.set_text(match mic_muted {
+                    Some(true) => "Unmute microphone",
+                    Some(false) => "Mute microphone",
+                    None => "Mute microphone (no microphone source)",
+                });
             }
             let old_status = i.status.replace(status);
             let old_wake = i.wake.replace(wake);
@@ -201,17 +245,19 @@ impl Tray {
                 let _ = i._icon.set_tooltip(Some(format!("{}\nWake: {wake}", status.tooltip())));
             }
         }
-        let _ = (wake,);
+        let _ = (wake, can_share, mic_muted);
         // Only when it changed: each update tells the desktop to redraw.
         #[cfg(target_os = "linux")]
-        if self.shown.replace((buffering, status)) != (buffering, status) {
+        if self.shown.replace((buffering, status, can_share, mic_muted)) != (buffering, status, can_share, mic_muted) {
             self.inner.update(|item| {
                 item.buffering = buffering;
                 item.status = status;
+                item.can_share = can_share;
+                item.mic_muted = mic_muted;
             });
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        let _ = (buffering, status);
+        let _ = (buffering, status, can_share, mic_muted);
     }
 }
 
@@ -394,6 +440,8 @@ mod linux {
         ctx: egui::Context,
         quick: crate::service::QuickSave,
         pub buffering: bool,
+        pub can_share: bool,
+        pub mic_muted: Option<bool>,
     }
 
     impl Item {
@@ -404,7 +452,7 @@ mod linux {
         fn send(&self, cmd: Cmd) {
             if crate::kwin_window::hidden() {
                 match cmd {
-                    Cmd::Open | Cmd::ToggleBuffer => {
+                    Cmd::Open | Cmd::ToggleBuffer | Cmd::ShareLastClip | Cmd::ToggleMicMute => {
                         crate::kwin_window::bring_back();
                     }
                     Cmd::SaveClip => {
@@ -445,7 +493,17 @@ mod linux {
                 item("Open NitroClip", true, Cmd::Open),
                 ksni::MenuItem::Separator,
                 item("Save clip", self.buffering, Cmd::SaveClip),
+                item("Share last clip", self.can_share, Cmd::ShareLastClip),
                 item(if self.buffering { "Stop clipping" } else { "Start clipping" }, true, Cmd::ToggleBuffer),
+                item(
+                    match self.mic_muted {
+                        Some(true) => "Unmute microphone",
+                        Some(false) => "Mute microphone",
+                        None => "Mute microphone (no microphone source)",
+                    },
+                    self.mic_muted.is_some(),
+                    Cmd::ToggleMicMute,
+                ),
                 ksni::MenuItem::Separator,
                 item("Quit NitroClip", true, Cmd::Quit),
             ]
@@ -478,7 +536,7 @@ mod linux {
                 })
                 .collect()
         });
-        let item = Item { icons, status: super::Status::Idle, tx, ctx: ctx.clone(), quick, buffering: false };
+        let item = Item { icons, status: super::Status::Idle, tx, ctx: ctx.clone(), quick, buffering: false, can_share: false, mic_muted: None };
         match item.spawn() {
             Ok(handle) => Some(handle),
             Err(e) => {

@@ -220,6 +220,16 @@ pub(crate) fn migrate_legacy_key(old_path: &Path) {
 struct VerificationStamp {
     key_hash: String,
     verified_at: u64,
+    #[serde(default)]
+    expires_at: Option<String>,
+}
+
+/// What the local verification stamp says about a saved key (for Settings).
+#[derive(Debug, Clone)]
+pub(crate) struct VerificationInfo {
+    pub verified_at: u64,
+    pub expires_at: Option<String>,
+    pub grace_remaining: Option<Duration>,
 }
 
 fn grace_path() -> Option<PathBuf> {
@@ -265,9 +275,10 @@ fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn record_verified(key: &str) -> Result<(), String> {
+pub(crate) fn record_verified(key: &str, expires_at: &str) -> Result<(), String> {
     let path = grace_path().ok_or_else(|| "no config directory".to_string())?;
-    let bytes = serde_json::to_vec(&VerificationStamp { key_hash: key_hash(key), verified_at: unix_now() }).map_err(|e| e.to_string())?;
+    let expires_at = (!expires_at.trim().is_empty()).then(|| expires_at.trim().to_owned());
+    let bytes = serde_json::to_vec(&VerificationStamp { key_hash: key_hash(key), verified_at: unix_now(), expires_at }).map_err(|e| e.to_string())?;
     write_private(&path, &bytes).map_err(|e| e.to_string())
 }
 
@@ -303,6 +314,18 @@ pub(crate) fn offline_grace_remaining(key: &str) -> Option<Duration> {
 /// Whether a stamp for this key exists (even if expired).
 pub(crate) fn has_verification_stamp(key: &str) -> bool {
     has_stamp_for(key)
+}
+
+/// Read the local verification stamp for `key`: when it was last verified,
+/// what the server said about expiry, and how much offline grace is left.
+pub(crate) fn verification_info(key: &str) -> Option<VerificationInfo> {
+    let path = grace_path()?;
+    let stamp = read_stamp(&path)?;
+    if stamp.key_hash != key_hash(key) {
+        return None;
+    }
+    let remaining = grace_remaining_at(&path, key, unix_now());
+    Some(VerificationInfo { verified_at: stamp.verified_at, expires_at: stamp.expires_at, grace_remaining: remaining })
 }
 
 // ---------------------------------------------------------------------------
@@ -972,7 +995,7 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("license-verified.json");
         let now = 1_800_000_000u64;
-        let stamp = VerificationStamp { key_hash: key_hash("abcd-efgh"), verified_at: now };
+        let stamp = VerificationStamp { key_hash: key_hash("abcd-efgh"), verified_at: now, expires_at: Some("Lifetime".into()) };
         write_private(&path, &serde_json::to_vec(&stamp).unwrap()).unwrap();
         assert_eq!(grace_remaining_at(&path, "abcd-efgh", now + 10), Some(OFFLINE_GRACE - Duration::from_secs(10)));
         assert_eq!(grace_remaining_at(&path, "ABCD-EFGH", now + 10), Some(OFFLINE_GRACE - Duration::from_secs(10)));

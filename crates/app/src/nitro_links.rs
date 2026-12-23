@@ -26,6 +26,43 @@ pub struct SavedLink {
     pub clip_mtime: Option<i64>,
     #[serde(default)]
     pub clip_size: Option<u64>,
+    /// The share page (without `.mp4`); derived from `url` for old entries.
+    #[serde(default)]
+    pub page_url: Option<String>,
+    /// Secret capability URL for the clip's web management page.
+    #[serde(default)]
+    pub manage_url: Option<String>,
+}
+
+/// The page URL for a direct `.mp4` link (or any old link).
+pub fn page_url_from_video(url: &str) -> String {
+    url.strip_suffix(".mp4").unwrap_or(url).to_owned()
+}
+
+/// Copyable forms of a shared clip: direct video, page, Markdown and an HTML
+/// video embed. The title is only used in the Markdown snippet.
+pub fn copy_variants(title: &str, video_url: &str, page_url: &str) -> [(&'static str, String); 4] {
+    let title = if title.trim().is_empty() { "Clip" } else { title.trim() };
+    let md_title = title.replace('[', "\\[").replace(']', "\\]");
+    [
+        ("Direct .mp4", video_url.to_owned()),
+        ("Share page", page_url.to_owned()),
+        ("Markdown", format!("[{md_title}]({page_url})")),
+        ("HTML embed", format!("<video controls preload=\"metadata\" src=\"{video_url}\"></video>")),
+    ]
+}
+
+impl SavedLink {
+    pub fn page_url(&self) -> String {
+        self.page_url
+            .clone()
+            .filter(|s| !s.trim().is_empty())
+            .unwrap_or_else(|| page_url_from_video(&self.url))
+    }
+
+    pub fn video_url(&self) -> String {
+        if self.url.ends_with(".mp4") { self.url.clone() } else { format!("{}.mp4", self.url) }
+    }
 }
 
 fn path() -> Option<PathBuf> {
@@ -122,6 +159,15 @@ pub fn remove(id: &str) {
     save(&list);
 }
 
+/// Remember the web management URL returned by the server (or generate later).
+pub fn set_manage_url(id: &str, url: &str) {
+    let mut list = load();
+    if let Some(e) = list.iter_mut().find(|e| e.id == id) {
+        e.manage_url = Some(url.to_owned());
+        save(&list);
+    }
+}
+
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }
@@ -133,4 +179,43 @@ pub fn fmt_date(unix: i64) -> String {
 
 pub fn fmt_size(bytes: u64) -> String {
     if bytes >= 1 << 20 { format!("{:.1} MB", bytes as f64 / (1u64 << 20) as f64) } else { format!("{} KB", bytes.div_ceil(1024)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn copy_variants_include_all_forms() {
+        let v = copy_variants("Ace [clutch]", "https://clips.test/abc.mp4", "https://clips.test/abc");
+        assert_eq!(v[0], ("Direct .mp4", "https://clips.test/abc.mp4".into()));
+        assert_eq!(v[1], ("Share page", "https://clips.test/abc".into()));
+        assert!(v[2].1.contains("[Ace \\[clutch\\]]") || v[2].1.contains("Ace \\[clutch\\]"), "{}", v[2].1);
+        assert!(v[3].1.contains("src=\"https://clips.test/abc.mp4\""));
+        let blank = copy_variants("  ", "https://x/y.mp4", "https://x/y");
+        assert_eq!(blank[2].1, "[Clip](https://x/y)");
+    }
+
+    #[test]
+    fn old_saved_links_derive_page_url() {
+        let old = SavedLink {
+            id: "abc".into(),
+            url: "https://clips.test/abc.mp4".into(),
+            server: "https://clips.test".into(),
+            clip: String::new(),
+            title: String::new(),
+            size: 0,
+            created_at: 0,
+            expires_at: None,
+            token: String::new(),
+            expiry_hours: None,
+            vertical: None,
+            clip_mtime: None,
+            clip_size: None,
+            page_url: None,
+            manage_url: None,
+        };
+        assert_eq!(old.page_url(), "https://clips.test/abc");
+        assert_eq!(old.video_url(), "https://clips.test/abc.mp4");
+    }
 }

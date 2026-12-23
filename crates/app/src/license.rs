@@ -12,6 +12,7 @@ use eframe::egui;
 
 use crate::license_client::{
     Failure, clear_verified, connect_and_auth, has_verification_stamp, load_key, offline_grace_remaining, record_verified, store_key,
+    verification_info,
 };
 use crate::theme::{self, W};
 use crate::ui_kit::{self, Btn};
@@ -27,6 +28,16 @@ pub enum Phase {
         expires_at: String,
     },
     Locked { error: Option<String> },
+}
+
+/// Snapshot of license state for the Settings pane.
+#[derive(Clone, Debug)]
+pub(crate) struct Status {
+    pub has_key: bool,
+    pub phase: Phase,
+    pub expires_at: Option<String>,
+    pub verified_at: Option<u64>,
+    pub grace_remaining: Option<Duration>,
 }
 
 /// The app's license gate: persistent key, background verification and
@@ -75,6 +86,30 @@ impl License {
 
     pub fn phase(&self) -> Phase {
         self.state.lock().unwrap().clone()
+    }
+
+    /// Try the saved key again now (server check / refresh offline grace).
+    pub fn retry_now(&mut self, ctx: &egui::Context) {
+        if !self.key.trim().is_empty() {
+            self.start(ctx);
+        }
+    }
+
+    /// The saved key's current status, for Settings → About.
+    pub(crate) fn status(&self) -> Status {
+        let phase = self.phase();
+        let info = (!self.key.trim().is_empty()).then(|| verification_info(&self.key)).flatten();
+        let active_expiry = match &phase {
+            Phase::Active { expires_at } if !expires_at.trim().is_empty() => Some(expires_at.clone()),
+            _ => None,
+        };
+        Status {
+            has_key: !self.key.trim().is_empty(),
+            expires_at: active_expiry.or_else(|| info.as_ref().and_then(|i| i.expires_at.clone())),
+            verified_at: info.as_ref().map(|i| i.verified_at),
+            grace_remaining: info.as_ref().and_then(|i| i.grace_remaining),
+            phase,
+        }
     }
 
     fn stop_worker(&mut self) {
@@ -208,7 +243,7 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
         }
         match connect_and_auth(&key) {
             Ok(v) => {
-                if let Err(err) = record_verified(&key) {
+                if let Err(err) = record_verified(&key, &v.1.expires_at) {
                     log::warn!("license: couldn't save verification time: {err}");
                 }
                 break v;
@@ -264,7 +299,7 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
         };
         let Some(failure) = failed else {
             if last_refresh.elapsed() >= Duration::from_secs(3600) {
-                if let Err(err) = record_verified(&key) {
+                if let Err(err) = record_verified(&key, &expires_at) {
                     log::debug!("license: couldn't refresh verification time: {err}");
                 }
                 last_refresh = Instant::now();
@@ -282,7 +317,7 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
             Ok(v) => {
                 conn = v;
                 expires_at = conn.1.expires_at.clone();
-                if let Err(err) = record_verified(&key) {
+                if let Err(err) = record_verified(&key, &expires_at) {
                     log::debug!("license: couldn't refresh verification time: {err}");
                 }
                 last_refresh = Instant::now();

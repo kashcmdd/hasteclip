@@ -28,14 +28,25 @@ used as this fork's branding.
   sidebar, title bar and cards.
 - **Share to Nitro.** Uploads a browser-playable MP4 copy with progress and
   Cancel to `https://clips.nitrocmd.app`, with zero-setup uploader
-  registration. Saved links are kept in `nitro_links.json`; unchanged clips
-  reuse their link, and links can be revealed, copied, opened or revoked. The
-  dialog supports expiry (default 30 days; 24h/7d/30d or Never) and an optional
-  vertical 9:16 copy. Uploads use `curl` with the token only in a 0600 temp
-  config file that is removed on every exit path; `http://` is accepted only
-  for localhost/private addresses. Direct link pattern
-  `https://clips.nitrocmd.app/<id>.mp4` serves raw MP4 to Discord/Slack/bots
-  and the styled page to browsers.
+  registration. Uploads queue when several clips are shared at once, retry
+  transient failures and resume chunked sessions from the server offset
+  (falling back to a single POST if the server is older). Saved links are kept
+  in `nitro_links.json`; unchanged clips reuse their link, and links can be
+  revealed, copied (page/direct MP4/Markdown variants), opened or revoked.
+  Server-issued manage URLs open an HttpOnly-cookie dashboard to extend expiry
+  or revoke without the app. The dialog supports expiry (default 30 days;
+  24h/7d/30d or Never) and an optional vertical 9:16 copy. Uploads use `curl`
+  with the token only in a 0600 temp config file that is removed on every exit
+  path; `http://` is accepted only for localhost/private addresses. Direct link
+  pattern `https://clips.nitrocmd.app/<id>.mp4` serves raw MP4 to
+  Discord/Slack/bots and the styled page to browsers.
+- **Library, tray and overlay.** Favorites and tags are stored in
+  `.hasteclip/tags.json` (trimmed, case-insensitive), filter the grid from the
+  sidebar, and travel with archive export/import. Selection bar supports bulk
+  delete/move/export. The tray menu adds Share last clip and Mute mic (all
+  sources + capture sync). An optional always-on-top click-through indicator
+  pill shows capture/save/share states on Windows/macOS/X11; Wayland says it is
+  unavailable.
 - **Auto clip names.** Saved clips become `Game - detail - length` when a
   supported game reports an event (`Counter-Strike 2 - 3 kills on Mirage - 0m
   30s`, `osu! - 412pp ... - 1m 05s`) or `Game - length` otherwise
@@ -76,10 +87,12 @@ used as this fork's branding.
   exercising the pinned Ed25519 handshake, X25519/HKDF session keys, dynamic
   opcodes, encrypted JSON-RPC, heartbeat, terminal refusal, rate limits,
   malformed replies and wrong pinned keys.
-- **Signed release metadata.** Releases include an Ed25519-signed manifest
-  (`NitroClip-release.json` + `.sig`) with a signed `created_at` UTC
-  timestamp and asset hashes the updater verifies with the built-in current
-  and next Ed25519 public keys (allowing key rotation). Windows Authenticode
+- **Signed release metadata and channels.** Releases include an
+  Ed25519-signed manifest (`NitroClip-release.json` + `.sig`) with a signed
+  `created_at` UTC timestamp, `channel` (`stable`/`beta`) and asset hashes the
+  updater verifies with the built-in current and next Ed25519 public keys
+  (allowing key rotation). Settings selects Stable (skips prereleases/beta
+  manifests) or Beta (accepts stable and prerelease builds). Windows Authenticode
   signing remains optional via `VPK_SIGN_PARAMS`; CI warns loudly when it's
   empty, and published releases are never overwritten (`--clobber` removed).
   The CI signing key lives in the protected GitHub `release` environment
@@ -113,6 +126,17 @@ public at `https://clips.nitrocmd.app` through the Cloudflare Tunnel.
   header, `Authorization: Bearer <token>`, title/game in base64 headers),
   `PUT /api/v1/clips/<id>/thumb` (JPEG magic checked), owner/admin
   `GET /api/v1/clips`, `DELETE /api/v1/clips/<id>` for revoke/takedown.
+- Resumable uploads: `POST /api/v1/uploads` starts a session, `GET
+  /api/v1/uploads/<upload>` reports the offset, `PUT /api/v1/uploads/<upload>`
+  appends a chunk (`Content-Range`, 16 MiB cap), `POST
+  /api/v1/uploads/<upload>/complete` publishes it and `DELETE` aborts (409
+  carries the server offset to resume from). Partial uploads live in
+  `/srv/appdata/clips/uploads/` and stale sessions are cleaned up.
+- Manage links: uploads return a capability URL `/manage/<id>?t=<token>` bound
+  to a per-clip `manage_hash`; owners can rotate it with `POST
+  /api/v1/clips/<id>/manage-link`. The dashboard uses a SameSite=Strict
+  HttpOnly cookie and form POSTs to extend expiry or revoke; tokens are
+  redacted from logs.
 - Limits: upload size 500 MiB default, total upload storage 20 GiB default
   (`MAX_STORAGE_MB`), 2000 clips default (`MAX_CLIPS`), per-IP and per-token
   upload rate limits, per-IP registration rate limit, default expiry 720 h

@@ -395,6 +395,7 @@ impl App {
                 clips: &self.clips,
                 library_version: self.library_version,
                 collections: &self.collections,
+                tags: &self.tags,
                 filter: &self.library_filter,
                 kind: self.library_kind,
                 links: &self.links,
@@ -432,6 +433,8 @@ impl App {
             .to_owned(),
             Filter::All => "All clips".to_owned(),
             Filter::Shared => "Shared".to_owned(),
+            Filter::Favorites => "Favorites".to_owned(),
+            Filter::Tag(name) => format!("#{name}"),
             Filter::Here => "On this computer".to_owned(),
             Filter::CloudOnly => "Only in the cloud".to_owned(),
             Filter::Deleted => "Recently deleted".to_owned(),
@@ -524,6 +527,12 @@ impl App {
                     action = Some(a);
                 }
             }
+            if self.shown.favorites > 0 || self.library_filter == Filter::Favorites {
+                let favorites = View { filter: Filter::Favorites, label: "Favorites".into(), count: self.shown.favorites };
+                if let Some(a) = self.filter_row(ui, &favorites) {
+                    action = Some(a);
+                }
+            }
             // Where they are, while some are here and some only in the cloud
             // (or one's showing).
             for view in self.where_views() {
@@ -569,6 +578,16 @@ impl App {
                     ui.add_space(8.0);
                     ui.add(egui::Label::new(theme::text("Keep your best clips together, like “Ace clutches”. Drag clips here.", 12.0, W::Regular).color(p.text3)).wrap());
                 });
+            }
+            if !self.shown.tags.is_empty() || matches!(self.library_filter, Filter::Tag(_)) {
+                ui.add_space(8.0);
+                group_label(ui, "Tags");
+                let tags = self.shown.tags.clone();
+                for v in &tags {
+                    if let Some(a) = self.filter_row(ui, v) {
+                        action = Some(a);
+                    }
+                }
             }
         });
         if let Some((glyph, words, tip, warn)) = summary {
@@ -662,6 +681,8 @@ impl App {
                 p.text(rect.center(), Align2::CENTER_CENTER, icon::LINK, FontId::proportional(18.0), color);
             }
             Filter::Deleted => bare(egui_phosphor::fill::TRASH, 17.0),
+            Filter::Favorites => bare(egui_phosphor::fill::HEART, 17.0),
+            Filter::Tag(_) => bare(egui_phosphor::fill::TAG, 17.0),
             Filter::Here => bare(egui_phosphor::fill::DESKTOP, 17.0),
             Filter::CloudOnly => bare(egui_phosphor::fill::CLOUD, 18.0),
             Filter::Loose => bare(egui_phosphor::fill::FOLDER_SIMPLE, 17.0),
@@ -702,7 +723,7 @@ impl App {
             return false;
         }
         let label = match filter {
-            Filter::All | Filter::Shared | Filter::Deleted | Filter::Here | Filter::CloudOnly => return false,
+            Filter::All | Filter::Shared | Filter::Favorites | Filter::Tag(_) | Filter::Deleted | Filter::Here | Filter::CloudOnly => return false,
             Filter::Collection(id) if drag.files.iter().all(|p| self.collections.contains(id, p)) => return false,
             Filter::Collection(id) => format!("Add to {}", self.collections.get(id).map(|c| c.name.clone()).unwrap_or_default()),
             Filter::Folder(_) | Filter::Loose => {
@@ -814,6 +835,9 @@ impl App {
             if self.shown.shared > 0 {
                 pick(ui, &View { filter: Filter::Shared, label: "Shared".into(), count: self.shown.shared });
             }
+            if self.shown.favorites > 0 || self.library_filter == Filter::Favorites {
+                pick(ui, &View { filter: Filter::Favorites, label: "Favorites".into(), count: self.shown.favorites });
+            }
             for view in self.where_views() {
                 pick(ui, &view);
             }
@@ -829,6 +853,13 @@ impl App {
             ui_kit::menu_sep(ui);
             ui_kit::menu_head(ui, "Collections");
             collections.iter().for_each(|v| pick(ui, v));
+            if !self.shown.tags.is_empty() {
+                ui_kit::menu_sep(ui);
+                ui_kit::menu_head(ui, "Tags");
+                let tags = self.shown.tags.clone();
+                tags.iter().for_each(|v| pick(ui, v));
+            }
+            ui_kit::menu_sep(ui);
             if Item::new("New collection…").icon(icon::PLUS).show(ui).clicked() {
                 action = Some(Action::NewCollection(Vec::new()));
             }
@@ -1101,6 +1132,12 @@ impl App {
         }
 
         let mut action = None;
+        if self.tags.is_favorite(&clip.path) {
+            let r = pill(&painter, thumb_rect.left_top() + vec2(7.0, 7.0), Align2::LEFT_TOP, icon::HEART);
+            if ui.interact(r, resp.id.with("favorite"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Favorite: click to remove").clicked() {
+                action = Some(Action::ToggleFavorite(vec![clip.path.clone()]));
+            }
+        }
         let modifiers = ui.input(|i| i.modifiers);
         // Shared with a link: "Shared", bottom left, in words (a link mark
         // alone was easy to miss), opening its dialog. Uploading for one, or
@@ -1277,6 +1314,13 @@ impl App {
         let n = self.selection.paths.len();
         if selected && n > 1 {
             let paths: Vec<PathBuf> = self.clips.iter().filter(|c| self.selection.paths.contains(&c.path)).map(|c| c.path.clone()).collect();
+            let all_fav = paths.iter().all(|p| self.tags.is_favorite(p));
+            if Item::new(if all_fav { format!("Remove {n} clips from favorites") } else { format!("Add {n} clips to favorites") }).icon(icon::HEART).show(ui).clicked() {
+                action = Some(Action::ToggleFavorite(paths.clone()));
+            }
+            if Item::new(format!("Tag {n} clips…")).icon(icon::TAG).show(ui).clicked() {
+                action = Some(Action::EditTags(paths.clone()));
+            }
             ui_kit::submenu(ui, Item::new(format!("Add {n} clips to collection")).icon(icon::FOLDER_PLUS), |ui| {
                 if let Some(a) = collection_items(ui, &self.collections, &paths) {
                     action = Some(a);
@@ -1349,6 +1393,13 @@ impl App {
         }
         if Item::new("Rename…").icon(icon::PENCIL_SIMPLE).keys(Some(vec!["F2".into()])).show(ui).clicked() {
             action = Some(Action::Rename(clip.path.clone()));
+        }
+        let fav = self.tags.is_favorite(&clip.path);
+        if Item::new(if fav { "Remove from favorites" } else { "Add to favorites" }).icon(icon::HEART).show(ui).clicked() {
+            action = Some(Action::ToggleFavorite(vec![clip.path.clone()]));
+        }
+        if Item::new("Add tag…").icon(icon::TAG).show(ui).clicked() {
+            action = Some(Action::EditTags(vec![clip.path.clone()]));
         }
         ui_kit::menu_sep(ui);
         let at = ui.ctx().pointer_latest_pos().unwrap_or_default();
@@ -1511,6 +1562,13 @@ impl App {
                             {
                                 action = Some(Action::Rename(one.clone()));
                             }
+                            let all_fav = selected.iter().all(|p| self.tags.is_favorite(p));
+                            if Btn::ghost(if all_fav { "Unfavorite" } else { "Favorite" }).with_icon(icon::HEART).small().tip(if all_fav { "Remove from favorites" } else { "Add to favorites" }).show(ui).clicked() {
+                                action = Some(Action::ToggleFavorite(selected.clone()));
+                            }
+                            if Btn::ghost("Tag").with_icon(icon::TAG).small().tip("Add a tag to these clips").show(ui).clicked() {
+                                action = Some(Action::EditTags(selected.clone()));
+                            }
                             let r = Btn::ghost("Add to collection").with_icon(icon::FOLDER_PLUS).small().show(ui);
                             ui_kit::menu_popup(&r, true, 220.0, |ui| {
                                 if let Some(a) = collection_items(ui, &self.collections, &selected) {
@@ -1529,6 +1587,11 @@ impl App {
                                         action = Some(Action::MoveSelectedTo(f));
                                     }
                                 });
+                            }
+                            let any_image = selected.iter().any(|p| clips::is_image(p));
+                            let any_cloud = selected.iter().any(|p| self.clips.iter().any(|c| &c.path == p && c.cloud_only()));
+                            if !any_image && !any_cloud && Btn::ghost("Export…").with_icon(icon::PACKAGE).small().tip("Export these clips, with their edits, markers and collections, to a .hasteclip file").show(ui).clicked() {
+                                action = Some(Action::Export(selected.clone()));
                             }
                             if !selected.iter().all(|p| clips::is_image(p)) && Btn::ghost("Free up space").with_icon(icon::HARD_DRIVE).small().tip(FREE_UP_TIP).show(ui).clicked() {
                                 action = Some(Action::FreeUp(selected.clone()));
@@ -1588,7 +1651,7 @@ impl App {
                 DropOn::View(Filter::Folder(f)) => self.move_clips(ctx, &files, Some(f)),
                 DropOn::View(Filter::Loose) => self.move_clips(ctx, &files, None),
                 DropOn::View(Filter::Collection(id)) => self.put_in_collection(&files, &id, true),
-                DropOn::View(Filter::All | Filter::Shared | Filter::Deleted | Filter::Here | Filter::CloudOnly) => {}
+                DropOn::View(Filter::All | Filter::Shared | Filter::Favorites | Filter::Tag(_) | Filter::Deleted | Filter::Here | Filter::CloudOnly) => {}
                 DropOn::NewCollection => self.new_collection_with(files),
             },
             Action::Edit(p) => self.open_editor(p),
@@ -1613,6 +1676,8 @@ impl App {
             Action::RenameFolder(name) => self.rename_folder(&name),
             Action::NewCollection(paths) => self.new_collection_with(paths),
             Action::InCollection(paths, id, add) => self.put_in_collection(&paths, &id, add),
+            Action::ToggleFavorite(paths) => self.toggle_favorite(&paths),
+            Action::EditTags(paths) => self.edit_tags(paths),
             Action::RenameCollection(id) => self.rename_collection(id),
             Action::DeleteCollection(id) => self.delete_collection(id),
             Action::RevealFolder(name) => {
@@ -1930,7 +1995,7 @@ fn view_menu(ui: &mut egui::Ui, filter: &Filter) -> Option<Action> {
                 action = Some(Action::DeleteCollection(id.clone()));
             }
         }
-        Filter::All | Filter::Shared | Filter::Loose | Filter::Deleted | Filter::Here | Filter::CloudOnly => {}
+        Filter::All | Filter::Shared | Filter::Favorites | Filter::Tag(_) | Filter::Loose | Filter::Deleted | Filter::Here | Filter::CloudOnly => {}
     }
     action
 }

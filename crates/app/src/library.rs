@@ -27,7 +27,9 @@ use egui::{Pos2, Sense};
 
 use crate::collections::Collections;
 use crate::theme;
+use crate::theme::W;
 use crate::ui_kit;
+use crate::ui_kit::Btn;
 use crate::{App, clips, share, store};
 
 
@@ -51,6 +53,10 @@ pub(crate) enum Filter {
     Loose,
     /// One of your collections, by id.
     Collection(String),
+    /// Clips marked as favorites.
+    Favorites,
+    /// Clips with this tag (case-insensitive).
+    Tag(String),
     /// The clips shared with a link: what anyone with their links can watch.
     Shared,
     /// The clips on this computer (screenshots too): what plays without the
@@ -84,12 +90,14 @@ impl ShowKind {
 }
 
 impl Filter {
-    pub(crate) fn matches(&self, clip: &clips::Clip, cols: &Collections, links: &crate::links::Links) -> bool {
+    pub(crate) fn matches(&self, clip: &clips::Clip, cols: &Collections, tags: &crate::tags::Tags, links: &crate::links::Links) -> bool {
         match self {
             Filter::All => true,
             Filter::Folder(name) => clip.folder.as_ref() == Some(name),
             Filter::Loose => clip.folder.is_none(),
             Filter::Collection(id) => cols.contains(id, &clip.path),
+            Filter::Favorites => tags.is_favorite(&clip.path),
+            Filter::Tag(name) => tags.has_tag(&clip.path, name),
             Filter::Shared => links.get(&clip.path).is_some(),
             Filter::Here => !clip.cloud_only(),
             Filter::CloudOnly => clip.cloud_only(),
@@ -100,12 +108,12 @@ impl Filter {
     /// Back to all clips once there's nothing left to show: the last clip of a
     /// game moved or deleted, the last link stopped, or the collection
     /// deleted. (An emptied collection stays: you may be about to fill it.)
-    pub fn retain(&mut self, clips: &[clips::Clip], cols: &Collections, links: &crate::links::Links) {
+    pub fn retain(&mut self, clips: &[clips::Clip], cols: &Collections, tags: &crate::tags::Tags, links: &crate::links::Links) {
         let gone = match self {
             Filter::Collection(id) => cols.get(id).is_none(),
             // Its own page, which says when it's empty.
             Filter::Deleted => false,
-            _ => !clips.iter().any(|c| self.matches(c, cols, links)),
+            _ => !clips.iter().any(|c| self.matches(c, cols, tags, links)),
         };
         if gone {
             *self = Filter::All;
@@ -113,8 +121,8 @@ impl Filter {
     }
 
     /// Make sure the clip at `path` is shown: all clips, if it isn't here.
-    pub fn reveal(&mut self, clips: &[clips::Clip], cols: &Collections, links: &crate::links::Links, path: &Path) {
-        if clips.iter().any(|c| c.path == path && !self.matches(c, cols, links)) {
+    pub fn reveal(&mut self, clips: &[clips::Clip], cols: &Collections, tags: &crate::tags::Tags, links: &crate::links::Links, path: &Path) {
+        if clips.iter().any(|c| c.path == path && !self.matches(c, cols, tags, links)) {
             *self = Filter::All;
         }
     }
@@ -192,6 +200,14 @@ enum CollectionDialogKind {
     New(Vec<PathBuf>),
     Rename(String),
     Delete(String),
+}
+
+/// The Add tag dialog for one or more clips.
+pub(crate) struct TagDialog {
+    paths: Vec<PathBuf>,
+    input: String,
+    error: Option<String>,
+    focused: bool,
 }
 
 /// Clips picked for a bulk action.
@@ -284,6 +300,10 @@ pub(crate) enum Action {
     NewCollection(Vec<PathBuf>),
     /// Put these clips in the collection, or take them out (`false`).
     InCollection(Vec<PathBuf>, String, bool),
+    /// Star or un-star these clips.
+    ToggleFavorite(Vec<PathBuf>),
+    /// Open the add-tag dialog for these clips.
+    EditTags(Vec<PathBuf>),
     RenameCollection(String),
     DeleteCollection(String),
     /// Toggle a card's selection, or (`range`) select up to it from the anchor.
@@ -441,6 +461,7 @@ impl App {
                     let kept = (crate::moments::of(&clip.path), self.collections.list().iter().filter(|c| self.collections.contains(&c.id, &clip.path)).map(|c| c.id.clone()).collect::<Vec<_>>());
                     binned.entries.push((clip.path.clone(), crate::cloud::Entry::new(id.clone(), None), false));
                     self.cloud.index.deleted_cloud_only(&clip.path, &id);
+                    binned.tag_meta.push((clip.path.clone(), self.tags.meta_clone(&clip.path)));
                     binned.clips.push((clip.path.clone(), kept.0, kept.1));
                     binned.cloud.push(clip.path.clone());
                     moved.push(clip.path);
@@ -455,10 +476,12 @@ impl App {
             // with the last copy.
             let clip = library.remove(i);
             let kept = (crate::moments::of(&clip.path), self.collections.list().iter().filter(|c| self.collections.contains(&c.id, &clip.path)).map(|c| c.id.clone()).collect::<Vec<_>>());
+            let tag_meta = self.tags.meta_clone(&clip.path);
             let bytes = clip.size_bytes + clip.kept_bytes;
             match delete_when_free(&clip, &library, permanently) {
                 Ok(trashed) => {
                     binned.items.extend(trashed);
+                    binned.tag_meta.push((clip.path.clone(), tag_meta));
                     binned.clips.push((clip.path.clone(), kept.0, kept.1));
                     moved.push(clip.path);
                     freed += bytes;
@@ -495,6 +518,7 @@ impl App {
         }
         self.collections.forget(&moved);
         crate::moments::forget(&moved);
+        self.tags.forget(&moved);
         // Their links stop once Undo has had its moment. A cloud clip's link
         // is its cloud copy's: it pauses with it in Recently deleted, and
         // comes back if it's restored.
@@ -567,6 +591,9 @@ impl App {
                     self.links.undeleted(&path);
                     let entry = binned.entries.iter().find(|(p, ..)| *p == path).map(|(_, e, file)| (e.clone(), *file));
                     self.cloud_undeleted(&path, entry);
+                }
+                for (path, meta) in binned.tag_meta {
+                    self.tags.put(&path, meta);
                 }
                 for (path, link) in binned.links {
                     self.links.set(&path, link);
@@ -643,6 +670,7 @@ impl App {
             match delete_when_free(clip, &rest, false) {
                 Ok(trashed) => {
                     binned.items.extend(trashed);
+                    binned.tag_meta.push((clip.path.clone(), self.tags.meta_clone(&clip.path)));
                     binned.clips.push((clip.path.clone(), kept.0, kept.1));
                     if let Some(e) = self.cloud.index.forget(path) {
                         binned.entries.push((path.clone(), e, true));
@@ -658,6 +686,7 @@ impl App {
         }
         self.collections.forget(&moved);
         crate::moments::forget(&moved);
+        self.tags.forget(&moved);
         for p in &moved {
             match self.links.get(p).cloned() {
                 Some(l) if l.cloud.is_some() => {
@@ -717,7 +746,7 @@ impl App {
     pub(crate) fn commit_collection_delete(&mut self, id: &str) {
         let clips = self.collection_clips(id);
         self.collections.delete(id);
-        self.library_filter.retain(&self.clips, &self.collections, &self.links);
+        self.library_filter.retain(&self.clips, &self.collections, &self.tags, &self.links);
         for path in &clips {
             self.push_details(path);
         }
@@ -827,6 +856,102 @@ impl App {
         }
     }
 
+    /// Open the Add tag dialog for these clips.
+    pub(crate) fn edit_tags(&mut self, paths: Vec<PathBuf>) {
+        if paths.is_empty() {
+            return;
+        }
+        self.tag_dialog = Some(TagDialog { paths, input: String::new(), error: None, focused: false });
+    }
+
+    /// Star/unstar these clips (if all are starred, unstar all; else star all).
+    pub(crate) fn toggle_favorite(&mut self, paths: &[PathBuf]) {
+        if paths.is_empty() {
+            return;
+        }
+        let on = !paths.iter().all(|p| self.tags.is_favorite(p));
+        for p in paths {
+            self.tags.set_favorite(p, on);
+        }
+        match paths.len() {
+            1 if on => self.toast_icon(egui_phosphor::regular::HEART, "Added to favorites"),
+            1 => self.toast_icon(egui_phosphor::regular::HEART, "Removed from favorites"),
+            n if on => self.toast_icon(egui_phosphor::regular::HEART, format!("Added {n} clips to favorites")),
+            n => self.toast_icon(egui_phosphor::regular::HEART, format!("Removed {n} clips from favorites")),
+        }
+    }
+
+    /// The "Add tag" dialog for one or more clips.
+    pub(crate) fn tag_dialog(&mut self, ctx: &egui::Context) {
+        let Some(d) = &mut self.tag_dialog else { return };
+        let first = d.paths.first().cloned();
+        let current: Vec<String> = first.as_deref().map(|p| self.tags.tags_of(p).to_vec()).unwrap_or_default();
+        let (mut close, mut submit, mut remove) = (false, false, None::<String>);
+        let n = d.paths.len();
+        let modal = ui_kit::dialog(ctx, "tag_dialog", 380.0, |ui| {
+            let heading = if n == 1 { "Add tag".to_owned() } else { format!("Add tag to {n} clips") };
+            ui_kit::dialog_title(ui, &heading);
+            if !current.is_empty() {
+                ui.add_space(4.0);
+                ui.label(theme::text("On this clip now:", 12.5, W::Regular).color(theme::pal(ui).text3));
+                ui.horizontal_wrapped(|ui| {
+                    for tag in &current {
+                        if Btn::ghost(format!("#{tag}  ×")).small().tip("Remove this tag from the selected clips").show(ui).clicked() {
+                            remove = Some(tag.clone());
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+            }
+            let out = ui_kit::text_field(ui, &mut d.input, "Like “ace” or “clutch”");
+            if !d.focused {
+                out.response.request_focus();
+                d.focused = true;
+            }
+            submit = out.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            if let Some(e) = &d.error {
+                ui.add_space(4.0);
+                ui.label(theme::text(e, 12.5, W::Regular).color(theme::pal(ui).danger));
+            }
+            ui_kit::dialog_buttons(ui, |ui| {
+                if ui.add(ui_kit::button("Add tag", true)).clicked() {
+                    submit = true;
+                }
+                if ui.add(ui_kit::button("Cancel", false).ghost()).clicked() {
+                    close = true;
+                }
+            });
+        });
+        if let Some(tag) = remove {
+            if let Some(d) = &self.tag_dialog {
+                let paths = d.paths.clone();
+                let removed = self.tags.remove_tag(&paths, &tag);
+                if removed > 0 {
+                    self.toast_icon(egui_phosphor::regular::TAG, format!("Removed #{tag}"));
+                }
+            }
+            close = true;
+        } else if submit {
+            let Some(d) = self.tag_dialog.as_mut() else { return };
+            match crate::tags::check_tag(&d.input) {
+                Ok(tag) => {
+                    let paths = d.paths.clone();
+                    let added = self.tags.add_tag(&paths, &tag);
+                    if added > 0 {
+                        self.toast_icon(egui_phosphor::regular::TAG, format!("Added #{tag}"));
+                    } else {
+                        self.toast_icon(egui_phosphor::regular::TAG, format!("Already tagged #{tag}"));
+                    }
+                    close = true;
+                }
+                Err(e) => d.error = Some(e),
+            }
+        }
+        if close || (!submit && modal.dismissed()) {
+            self.tag_dialog = None;
+        }
+    }
+
     /// The game's picture for one of the library's folders, when Discord knows
     /// the game (also after the folder's been renamed).
     pub(crate) fn folder_icon(&mut self, ctx: &egui::Context, folder: &str) -> Option<egui::TextureHandle> {
@@ -901,6 +1026,7 @@ impl App {
     pub(crate) fn follow_rename(&mut self, ctx: &egui::Context, from: &Path, to: &Path) {
         self.collections.follow(from, to);
         crate::moments::follow(from, to);
+        self.tags.follow(from, to);
         self.follow_links(from, to);
         self.follow_cloud(from, to);
         if let Some((p, _)) = &mut self.last_saved
@@ -1191,6 +1317,7 @@ pub struct Binned {
     items: Vec<store::Trashed>,
     clips: Vec<(PathBuf, crate::moments::Moments, Vec<String>)>,
     cloud: Vec<PathBuf>,
+    tag_meta: Vec<(PathBuf, Option<crate::tags::Meta>)>,
     links: Vec<(PathBuf, crate::links::Link)>,
     /// The clips' places in the cloud's index (and whether each had a file
     /// here): Undo puts them back and the cloud copies out of Recently
@@ -1385,7 +1512,7 @@ mod scale_tests {
         let mut version = 0;
         let update = |shown: &mut crate::library_grid::Shown, f: &Filter, q: &str, v: u64| {
             shown.update(
-                crate::library_grid::Inputs { clips: &clips, library_version: v, collections: &cols, filter: f, kind: ShowKind::All, links: &crate::links::Links::default(), query: q, sort: crate::settings::LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] },
+                crate::library_grid::Inputs { clips: &clips, library_version: v, collections: &cols, tags: &crate::tags::Tags::default(), filter: f, kind: ShowKind::All, links: &crate::links::Links::default(), query: q, sort: crate::settings::LibrarySort::Newest, lengths_version: 0, placeholders: 0, new_renders: Vec::new(), renders: &[] },
                 false,
                 |_| None,
             )

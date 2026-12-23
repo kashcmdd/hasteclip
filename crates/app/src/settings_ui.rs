@@ -127,7 +127,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
-        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence"]),
+        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence", "notifications", "overlay", "on-screen", "indicator"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
         _ => false,
     }
@@ -1214,6 +1214,24 @@ impl App {
                 let tip = "While NitroClip clips a game, your Discord profile shows “Clipping osu! with NitroClip”, with a button for others to get NitroClip. Needs Discord running.";
                 l.row(Row::new("Discord activity").tip("Discord activity", tip).note(note), |ui| ui_kit::switch(ui, &mut self.settings.discord_presence));
             }
+            if f.shows(&["notifications", "overlay", "on-screen", "indicator", "toast"]) {
+                if crate::overlay::supported() {
+                    l.row(
+                        Row::new("On-screen notifications")
+                            .tip("On-screen notifications", "Shows a small always-on-top indicator for clip saved, clipping/recording started or stopped, and Nitro share uploads — including in fullscreen games.")
+                            .note("Shows saves, clipping/recording and share uploads over other windows"),
+                        |ui| ui_kit::switch(ui, &mut self.settings.overlay_enabled),
+                    );
+                } else {
+                    let mut off = false;
+                    l.row(
+                        Row::new("On-screen notifications").note("Not available on Wayland in this build"),
+                        |ui| {
+                            ui.add_enabled_ui(false, |ui| ui_kit::switch(ui, &mut off));
+                        },
+                    );
+                }
+            }
             if f.shows(&["my shared clips", "shared links", "nitro share", "links", "revoke"]) {
                 l.row(Row::new("My shared clips").note("Links you shared with Nitro, with Copy, Open and Revoke"), |ui| {
                     if Btn::normal("Manage").small().show(ui).clicked() { self.nitro.links_open = true; }
@@ -1249,6 +1267,8 @@ impl App {
             Status::Failed(e) => e.clone(),
         };
         let idle = self.rec_state.idle();
+        let about_ctx = ui.ctx().clone();
+        let mut next_channel = None;
         ui_kit::list(ui, "about", |l| {
             if f.shows(&["update", "version", "what's new"]) {
                 let title = format!("NitroClip {}", self.updater.version());
@@ -1277,6 +1297,71 @@ impl App {
                     }
                 });
                 l.row(Row::new("Update automatically"), |ui| ui_kit::switch(ui, &mut self.settings.auto_update));
+                let channel = self.settings.update_channel;
+                l.row(
+                    Row::new("Update channel")
+                        .tip("Update channel", "Stable receives tested releases only. Beta also receives prerelease builds, and falls back to stable when no newer beta exists.")
+                        .note(if channel == settings::UpdateChannel::Beta { "Beta: prerelease builds" } else { "Stable: tested releases only" }),
+                    |ui| {
+                        let field = ChoiceField {
+                            id: "update_channel",
+                            choices: vec![
+                                Choice::new("Stable").note("Tested releases"),
+                                Choice::new("Beta").note("Prerelease builds too"),
+                            ],
+                            custom: None,
+                            width: 150.0,
+                        };
+                        let now = usize::from(channel == settings::UpdateChannel::Beta);
+                        if let Some(Chosen::Choice(i)) = field.show(ui, Some(now), 0) {
+                            let picked = if i == 0 { settings::UpdateChannel::Stable } else { settings::UpdateChannel::Beta };
+                            if picked != channel {
+                                next_channel = Some(picked);
+                            }
+                        }
+                    },
+                );
+            }
+            // The NitroClip license key's state and offline grace.
+            if f.shows(&["license key", "license status", "offline grace", "grace", "last verified", "verified", "expires", "expiry", "retry", "license", "licence", "about"]) {
+                let status = self.license.status();
+                about_ctx.request_repaint_after(std::time::Duration::from_secs(1));
+                let state = match &status.phase {
+                    crate::license::Phase::Checking => "Checking with the license server…".to_owned(),
+                    crate::license::Phase::Active { .. } => "Active".to_owned(),
+                    crate::license::Phase::Locked { error } => match error {
+                        Some(e) => format!("Locked: {e}"),
+                        None if status.has_key => "Locked".to_owned(),
+                        None => "No license key saved".to_owned(),
+                    },
+                };
+                let expires = match status.expires_at.as_deref() {
+                    Some("Lifetime") | Some("") | None => "Lifetime / not reported".to_owned(),
+                    Some(s) => chrono::DateTime::parse_from_rfc3339(s)
+                        .map(|d| d.with_timezone(&chrono::Local).format("%b %-d, %Y · %H:%M").to_string())
+                        .unwrap_or_else(|_| s.to_owned()),
+                };
+                let verified = status.verified_at.map_or_else(|| "Never".to_owned(), |t| crate::nitro_links::fmt_date(t as i64));
+                let grace = match status.grace_remaining {
+                    Some(d) => {
+                        let s = d.as_secs();
+                        if s >= 86400 { format!("{}d {}h left", s / 86400, (s % 86400) / 3600) }
+                        else if s >= 3600 { format!("{}h {}m left", s / 3600, (s % 3600) / 60) }
+                        else { format!("{}m left", s / 60) }
+                    }
+                    None if status.verified_at.is_some() => "Ended — connect to verify".to_owned(),
+                    None => "Not available yet".to_owned(),
+                };
+                let checking = matches!(&status.phase, crate::license::Phase::Checking);
+                let can_retry = status.has_key && !checking;
+                l.row(Row::new("License status").note(state), |ui| {
+                    if Btn::normal(if checking { "Checking…" } else { "Retry now" }).small().enabled(can_retry).tip("Verify the saved license key with the license server now").show(ui).clicked() {
+                        self.license.retry_now(ui.ctx());
+                    }
+                });
+                l.row(Row::new("License expires").note(expires), |_| {});
+                l.row(Row::new("Last verified").note(verified), |_| {});
+                l.row(Row::new("Offline grace").note(grace), |_| {});
             }
             // The copyright notice the GPL asks copies to keep showing.
             if f.shows(&["license", "licence", "about", "source code", "copyright", "open source"]) {
@@ -1295,6 +1380,10 @@ impl App {
                 });
             }
         });
+        if let Some(channel) = next_channel {
+            self.settings.update_channel = channel;
+            self.updater = crate::update::Updater::new(about_ctx, self.settings.auto_update, channel);
+        }
     }
 
     /// The clip length: type any length (digits fill the clock: "230" is 2:30)

@@ -69,6 +69,7 @@ struct Shared {
     status: Status,
     /// Check and download on our own (the setting).
     auto: bool,
+    channel: crate::settings::UpdateChannel,
     /// The downloaded update.
     #[cfg(windows)]
     ready: Option<velopack::VelopackAsset>,
@@ -87,17 +88,18 @@ static QUEUED: Mutex<Option<(velopack::UpdateManager, velopack::VelopackAsset, b
 static QUEUED: Mutex<Option<(std::path::PathBuf, std::path::PathBuf, bool)>> = Mutex::new(None);
 
 impl Updater {
-    pub fn new(ctx: egui::Context, auto: bool) -> Self {
+    pub fn new(ctx: egui::Context, auto: bool, channel: crate::settings::UpdateChannel) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Unavailable,
             auto,
+            channel,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             ready: None,
         }));
         #[cfg(windows)]
         {
             // Fails when not installed through the installer.
-            let manager = velopack::UpdateManager::new(velopack::sources::GithubSource::new(REPO, None, false), None, None).ok();
+            let manager = velopack::UpdateManager::new(velopack::sources::GithubSource::new(REPO, None, channel == crate::settings::UpdateChannel::Beta), None, None).ok();
             let check_now = manager.as_ref().map(|m| {
                 {
                     let mut s = shared.lock().unwrap();
@@ -289,7 +291,8 @@ fn run(m: velopack::UpdateManager, shared: Arc<Mutex<Shared>>, check_now: mpsc::
         set(Status::Checking);
         // Authenticate the latest release before letting Velopack trust its
         // feed: verify the signed manifest, then check the feed file's hash.
-        let signed = match crate::update_sign::latest("kashcmdd/hasteclip") {
+        let channel = shared.lock().unwrap().channel;
+        let signed = match crate::update_sign::latest_for("kashcmdd/hasteclip", channel) {
             Ok(m) => m,
             Err(e) => {
                 told.now(format!("failed: {e}"), true);
@@ -396,7 +399,8 @@ fn run_linux(dir: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mps
         }
         set(Status::Checking);
         let current = env!("CARGO_PKG_VERSION");
-        let release = match crate::update_linux::check(current) {
+        let channel = shared.lock().unwrap().channel;
+        let release = match crate::update_linux::check(current, channel) {
             Ok(Some(r)) => {
                 log::info!("update check: {} is out, downloading it", r.version);
                 r
@@ -459,7 +463,7 @@ fn run_mac(app: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc:
         }
         set(Status::Checking);
         let current = env!("CARGO_PKG_VERSION");
-        let release = match crate::update_mac::check(current) {
+        let release = match crate::update_mac::check(current, shared.lock().unwrap().channel) {
             Ok(Some(r)) => {
                 log::info!("update check: {} is out, downloading it", r.version);
                 r

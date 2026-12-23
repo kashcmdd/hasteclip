@@ -15,6 +15,17 @@ pub enum WakeSensitivity {
     Medium,
     High,
 }
+/// Which release channel the updater follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UpdateChannel {
+    /// Tested releases only.
+    #[default]
+    Stable,
+    /// Includes GitHub prerelease builds (beta channel).
+    Beta,
+}
+
 #[allow(dead_code)]
 impl WakeSensitivity {
     pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
@@ -1677,8 +1688,15 @@ pub struct RecordSettings {
     pub pause_for_steam: bool,
     /// Download new versions in the background and install them on quit.
     pub auto_update: bool,
+    /// Stable or beta releases (beta includes GitHub prereleases).
+    #[serde(default)]
+    pub update_channel: UpdateChannel,
     /// Show what you're clipping on your Discord profile (Rich Presence).
     pub discord_presence: bool,
+    /// Show a small always-on-top indicator for saves, clipping/recording and
+    /// share uploads (not on Wayland).
+    #[serde(default = "yes")]
+    pub overlay_enabled: bool,
     /// Going live: where to, and how.
     pub stream: StreamCfg,
     /// Legacy "HasteClip that" detector on macOS/Linux (Windows uses NitroWake “nitro ...” commands).
@@ -1837,9 +1855,11 @@ impl Default for RecordSettings {
             record_sessions: false,
             pause_for_steam: false,
             auto_update: true,
+            update_channel: UpdateChannel::Stable,
             // On to begin with: friends see what you clip, and where to get
             // HasteClip. Settings saved before keep theirs (off).
             discord_presence: true,
+            overlay_enabled: true,
             stream: StreamCfg::default(),
             voice_clip: false,
             voice_samples: false,

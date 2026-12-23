@@ -4,7 +4,12 @@
 # publishes the GitHub release (including a source zip).
 # Usage: scripts/release-local.sh 0.11.0-nitro.11
 set -euo pipefail
-VERSION="${1:?usage: scripts/release-local.sh <version>}"
+VERSION="${1:?usage: scripts/release-local.sh <version> [stable|beta]}"
+CHANNEL="${2:-stable}"
+case "$CHANNEL" in
+  stable|beta) ;;
+  *) echo "Unknown release channel '$CHANNEL' (use stable or beta)" >&2; exit 2 ;;
+esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
 REPO="kashcmdd/hasteclip"
@@ -106,29 +111,31 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Updates: release assets include a signed Ed25519 manifest (`NitroClip-release.json` + `.sig`) with a signed `created_at` timestamp and asset hashes; the updater trusts the built-in current/next keys (rotation) and verifies before trusting a release/feed. Windows Authenticode signing is supported via optional `VPK_SIGN_PARAMS` (no certificate bundled yet; unsigned builds warn). Existing releases are never overwritten.
 - Separate NitroClip data: settings/background/key state migrated once from `hasteclip` to `nitroclip` (caches/thumbnails/proxies skipped); control port 52132, GSI port 52129; default clips folder `Videos/nitroclip`; Linux web pages disabled (no upstream CEF fetch).
 - App/crate/binary renamed to `nitroclip` (`nitroclip.exe`); startup entries and Velopack shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default (`upstream-cloud`), shrinking the default build.
-- License gate: only terminal server refusals (invalid/revoked/expired key, device limit/mismatch, blacklist) lock; rate limits, gateway/5xx and malformed replies retry; 7-day offline grace after a successful check; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash.
+- License gate: only terminal server refusals (invalid/revoked/expired key, device limit/mismatch, blacklist) lock; rate limits, gateway/5xx and malformed replies retry; 7-day offline grace after a successful check; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash. Settings → About shows License status (expires, last verified, offline grace) with Retry now.
 - Upgrade migration: copies only settings (with paths rewritten), background, sounds/links/voice samples in the background, and removes the old plaintext `hasteclip/license.json`; caches, thumbnails, proxies, updates and old account/share token files are skipped.
 - Auto clip names: "Game - detail - length" (e.g. Counter-Strike 2 - 3 kills on Mirage - 0m 30s) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch.
 - NitroWake: offline "nitro clip that", screenshot/mark, start/stop, mute/unmute, timed saves 1-120 seconds/minutes. Stop/mute voice commands are opt-in (off by default), high-confidence and chime-confirmed.
 - Auto-updates come from this fork's GitHub releases (release assets here), never from upstream HasteClip.
 - Settings Account and Cloud storage panes removed for now; cloud backup disabled; upstream account not loaded.
-- Share to Nitro uploads a browser copy to https://clips.nitrocmd.app with zero setup, progress/Cancel, optional expiry (30 days default), vertical 9:16 copy, saved links and revoke. Upload tokens only go over HTTPS or private-network HTTP; temp curl configs are cleaned up on every path.
+- Share to Nitro uploads a browser copy to https://clips.nitrocmd.app with zero setup, progress/Cancel, upload queue with automatic retry and resumable chunked uploads (falls back to single POST against older servers), optional expiry (30 days default), vertical 9:16 copy, saved links and revoke. Copy variants (direct .mp4, page, compact Markdown) and a server-side manage link/dashboard let you extend or revoke a share without the app; upload tokens only go over HTTPS or private-network HTTP; temp curl configs are cleaned up on every path.
+- Library and desktop: favorites and editable tags with sidebar filters (kept in .hasteclip/tags.json and archive export/import), bulk delete/move/export with a selection bar, a tray menu with Share last clip and Mute mic, and an optional on-screen indicator pill for capture/save/share events (disabled on Wayland). Overlay pills show in fullscreen and windowed mode; file pickers remain native.
+- Update channels: signed manifests carry stable/beta channel; Settings → Updates picks Stable (tested releases) or Beta (prereleases too). `scripts/release-local.sh <version> [stable|beta]` and the workflow select the channel. Custom wake phrase/command lists are deferred (NitroWake keeps the fixed command set).
 - Security: clip-import limits (including actual unpacked bytes) and media/asset allow-list; curl absolute System32 path; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
 NOTES
 git archive --format=zip --prefix="nitroclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
 
 echo "== sign release manifest =="
-python3 - "$OUT" "$VERSION" <<'PYSIGN'
+python3 - "$OUT" "$VERSION" "$CHANNEL" <<'PYSIGN'
 import datetime, hashlib, json, sys
 from pathlib import Path
-out, version = Path(sys.argv[1]), sys.argv[2]
+out, version, channel = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 skip = {"NitroClip-release.json", "NitroClip-release.json.sig"}
 assets = {}
 for p in sorted(out.iterdir()):
     if p.is_file() and p.name not in skip:
         assets[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
 created_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-(out / "NitroClip-release.json").write_text(json.dumps({"version": version, "created_at": created_at, "assets": assets}, sort_keys=True, separators=(",", ":")))
+(out / "NitroClip-release.json").write_text(json.dumps({"version": version, "created_at": created_at, "channel": channel, "assets": assets}, sort_keys=True, separators=(",", ":")))
 PYSIGN
 SIGN_KEY="${NITRO_SIGNING_KEY:-$HOME/.config/nitroclip/release-signing.pem}"
 if [ ! -f "$SIGN_KEY" ]; then echo "Missing release signing key: $SIGN_KEY" >&2; exit 1; fi
@@ -143,5 +150,9 @@ if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   echo "Release $TAG already exists; refusing to overwrite a published release." >&2
   exit 1
 fi
-gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" "$OUT"/*
+if [ "$CHANNEL" = "beta" ]; then
+  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" --prerelease "$OUT"/*
+else
+  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" --latest "$OUT"/*
+fi
 gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}' 
