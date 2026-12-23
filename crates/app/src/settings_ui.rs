@@ -1185,8 +1185,8 @@ impl App {
                 if crate::overlay::supported() {
                     l.row(
                         Row::new("On-screen notifications")
-                            .tip("On-screen notifications", "Shows a small always-on-top indicator for clip saved, clipping/recording started or stopped, and Nitro share uploads — including in fullscreen games.")
-                            .note("Shows saves, clipping/recording and share uploads over other windows"),
+                            .tip("On-screen notifications", "Shows a small always-on-top indicator at the top-left for clip saved, clipping/recording started or stopped, and Nitro share uploads — including in fullscreen games. Also toggle it from the tray menu.")
+                            .note("Top-left indicator for saves, clipping/recording and share uploads (also in the tray menu)"),
                         |ui| ui_kit::switch(ui, &mut self.settings.overlay_enabled),
                     );
                 } else {

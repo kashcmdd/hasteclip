@@ -838,8 +838,8 @@ impl App {
         if queued.token.trim().is_empty() {
             queued.token = token_of(&self.settings.nitro_share_token).unwrap_or_default();
         }
-        let label = if queued.named.title.trim().is_empty() { "clip".to_owned() } else { format!("“{}”", queued.named.title.trim()) };
-        self.overlay_note(egui_phosphor::regular::CLOUD_ARROW_UP, format!("Uploading {label}…"));
+        let title = queued.named.title.trim().to_owned();
+        self.overlay_note_detail(egui_phosphor::regular::CLOUD_ARROW_UP, "Uploading clip…", (!title.is_empty()).then_some(title));
         let phase = Arc::new(AtomicU8::new(PHASE_PREPARE));
         let size = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let progress = Arc::new(crate::links::Progress::default());
@@ -933,7 +933,7 @@ impl App {
                         self.settings.nitro_share_token = t.clone();
                     }
                     self.ctx().copy_text(shared.url.clone());
-                    self.overlay_note(egui_phosphor::regular::LINK, "Share link ready");
+                    self.overlay_note_detail(egui_phosphor::regular::LINK, "Share link ready", Some("Copied to clipboard".into()));
                     self.toast_icon(icon::LINK, format!("Link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
                     if let Some(clip) = clip {
                         let still_shown = self.nitro.dialog.as_ref().is_some_and(|d| d.clip == clip);

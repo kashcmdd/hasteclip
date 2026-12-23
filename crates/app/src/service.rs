@@ -12,12 +12,14 @@ use std::time::Duration;
 
 use capture::{EncodeSettings, Mode};
 
+use crate::games::Details;
 
 pub(crate) enum Cmd {
     Start(Mode, Box<EncodeSettings>),
-    /// Save the replay buffer as a clip in this folder: the last so many
-    /// seconds of it (a Save clip shortcut with a length), or all of it (`None`).
-    SaveClip(PathBuf, Option<u32>),
+    /// Save the replay buffer as a clip in this folder, its name ending in what
+    /// happened in the game, if known: the last so many seconds of it (a
+    /// Save clip shortcut with a length), or all of it (`None`).
+    SaveClip(PathBuf, Details, Option<u32>),
     /// Take a screenshot of what's recorded (with a capture of its own if
     /// nothing runs), into this folder.
     Screenshot(PathBuf, capture::VideoSource, crate::screenshot::Options),
@@ -34,8 +36,8 @@ pub(crate) enum Cmd {
     /// they're weighed.
     SetBlend(u32, capture::BlendShape),
     /// Stop clipping, recording or streaming; a recording goes into this
-    /// folder, with the moments marked while it ran.
-    Stop(Mode, Option<PathBuf>, Vec<Duration>),
+    /// folder, named after what happened.
+    Stop(Mode, Option<PathBuf>, Details),
     /// Stop everything, then signal once the file is finished (app being
     /// killed).
     StopAndAck(Sender<()>),
@@ -166,7 +168,9 @@ impl QuickSave {
         };
         let game = self.games.clip_game();
         let dir = crate::games::folder_for(&a.library, a.folder_per_game, &a.game_folders, game.as_deref());
-        if self.tx.send(Cmd::SaveClip(dir, secs)).is_err() {
+        let mut details = self.games.clip_details();
+        details.game = game;
+        if self.tx.send(Cmd::SaveClip(dir, details, secs)).is_err() {
             return false;
         }
         crate::sound::play_saved(&a.sound);
@@ -249,11 +253,12 @@ impl CaptureService {
                     // Save doesn't change capture state — still buffering afterwards.
                     // The clip's moment is taken now; it's written on its own
                     // thread, so this one is free for the next save at once.
-                    Cmd::SaveClip(dir, secs) => match recorder.save_clip_of(&dir, secs) {
+                    Cmd::SaveClip(dir, details, secs) => match recorder.save_clip_of(&dir, secs) {
                         Ok(pending) => {
                             let evt_tx = evt_tx.clone();
                             thread::spawn(move || match pending.finish() {
                                 Ok(path) => {
+                                    let path = landed(path, details);
                                     log::info!("clip saved: {}", path.display());
                                     send(&evt_tx, Evt::Saved(path));
                                 }
@@ -313,12 +318,14 @@ impl CaptureService {
                             log::warn!("couldn't change frame blending while capturing");
                         }
                     }
-                    Cmd::Stop(mode, dir, marks) => {
+                    Cmd::Stop(mode, dir, details) => {
                         match recorder.stop(mode, dir.as_deref()) {
                             Ok(Some(path)) => {
-                                let path = landed(path, marks);
-                                log::info!("recording saved: {}", path.display());
-                                send(&evt_tx, Evt::Saved(path));
+                                let named = landed(path.clone(), details);
+                                if named != path {
+                                    log::info!("recording named after what happened in the game: {}", named.display());
+                                }
+                                send(&evt_tx, Evt::Saved(named));
                             }
                             Ok(None) => {}
                             Err(e) => {
@@ -351,16 +358,16 @@ impl CaptureService {
     }
 
     /// Save the last `secs` as a clip (all that's kept for `None`).
-    pub fn save_clip(&self, dir: PathBuf, secs: Option<u32>) {
-        self.send(Cmd::SaveClip(dir, secs));
+    pub fn save_clip(&self, dir: PathBuf, details: Details, secs: Option<u32>) {
+        self.send(Cmd::SaveClip(dir, details, secs));
     }
     pub fn screenshot(&self, dir: PathBuf, video: capture::VideoSource, options: crate::screenshot::Options) {
         self.send(Cmd::Screenshot(dir, video, options));
     }
-    /// Stop `mode` (a recording into `dir`, with its `marks`).
-    pub fn stop(&self, mode: Mode, dir: Option<PathBuf>, marks: Vec<Duration>) {
+    /// Stop `mode` (a recording into `dir`, named after `details`).
+    pub fn stop(&self, mode: Mode, dir: Option<PathBuf>, details: Details) {
         self.in_flight.sent();
-        self.send(Cmd::Stop(mode, dir, marks));
+        self.send(Cmd::Stop(mode, dir, details));
     }
     pub fn set_blend(&self, looks: u32, shape: capture::BlendShape) {
         self.send(Cmd::SetBlend(looks, shape));
@@ -433,21 +440,63 @@ fn send(tx: &Sender<Evt>, evt: Evt) {
     let _ = tx.send(evt);
 }
 
-/// A recording that just stopped: keep the moments marked while it ran as
-/// markers on the clip's timeline.
-pub(crate) fn landed(path: PathBuf, marks: Vec<Duration>) -> PathBuf {
-    if marks.is_empty() {
-        return path;
-    }
-    let markers = match media::probe(&path) {
-        Ok(info) => crate::moments::marks_at(info.duration, &marks),
-        Err(e) => {
-            log::warn!("couldn't place the marks in {}: {e:#}", path.display());
-            return path;
+/// A just-saved clip: named after its game and what happened in it (or, with
+/// no event, the game and the clip's length), its moments kept with it.
+pub(crate) fn landed(path: PathBuf, details: Details) -> PathBuf {
+    let info = media::probe(&path).ok();
+    let duration = info.as_ref().map(|i| i.duration);
+    let path = named(path, &details, duration);
+    // Marks are known from the end: where they are takes the file's length.
+    let markers = if details.marks.is_empty() {
+        Vec::new()
+    } else {
+        match info {
+            Some(info) => crate::moments::marks_at(info.duration, &details.marks),
+            None => match media::probe(&path) {
+                Ok(info) => crate::moments::marks_at(info.duration, &details.marks),
+                Err(e) => {
+                    log::warn!("couldn't place the marks in {}: {e:#}", path.display());
+                    Vec::new()
+                }
+            },
         }
     };
-    if !markers.is_empty() {
-        crate::moments::keep(&path, &[], &markers);
+    if !details.moments.is_empty() || !markers.is_empty() {
+        crate::moments::keep(&path, &details.moments, &markers);
+    }
+    path
+}
+
+/// Rename a just-saved clip to its automatic name ("Geometry Dash - 91% on
+/// Bloodlust", or "Geometry Dash - 0m 42s"). Keeps its timestamp name if
+/// there's nothing to name it after or the rename can't be done.
+fn named(path: PathBuf, details: &Details, duration: Option<f64>) -> PathBuf {
+    let game = details.game.clone().or_else(|| {
+        let lib = crate::store::library_of(&path);
+        let dir = path.parent()?;
+        if dir == lib {
+            Some("Desktop".to_owned())
+        } else {
+            dir.file_name().map(|n| n.to_string_lossy().into_owned())
+        }
+    });
+    let Some(stem) = crate::clips::auto_stem(game.as_deref(), details.summary.as_deref(), duration) else { return path };
+    let Some(ext) = path.extension().map(|e| e.to_string_lossy().into_owned()) else { return path };
+    let Some(dir) = path.parent() else { return path };
+    let to = crate::clips::free_path(dir, &format!("{stem}.{ext}"));
+    if to == path {
+        return path;
+    }
+    // An antivirus scan can hold a new file open for a moment.
+    for _ in 0..20 {
+        match std::fs::rename(&path, &to) {
+            Ok(()) => return to,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => thread::sleep(Duration::from_millis(100)),
+            Err(e) => {
+                log::warn!("couldn't name {} after the game: {e}", path.display());
+                return path;
+            }
+        }
     }
     path
 }

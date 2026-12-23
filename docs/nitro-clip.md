@@ -44,9 +44,17 @@ used as this fork's branding.
   `.hasteclip/tags.json` (trimmed, case-insensitive), filter the grid from the
   sidebar, and travel with archive export/import. Selection bar supports bulk
   delete/move/export. The tray menu adds Share last clip and Mute mic (all
-  sources + capture sync). An optional always-on-top click-through indicator
-  pill shows capture/save/share states on Windows/macOS/X11; Wayland says it is
-  unavailable.
+  sources + capture sync). An optional top-left always-on-top click-through
+  indicator card shows "Clip saved" with the clip's name (plus capture/share
+  states) on Windows/macOS/X11; toggle it in Settings → App or the tray menu.
+  Wayland says it is unavailable.
+- **Built-in clip names.** Saved clips are automatically named
+  `Game - detail - length` (`Counter-Strike 2 - 3 kills on Mirage - 0m 30s`,
+  `osu! - 412pp ... - 1m 05s`) or `Game - length` (`Geometry Dash - 1m 05s`,
+  `Desktop - 54s`). There is no setting or page for it; older
+  `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…` names are migrated once on launch,
+  and custom names stay untouched. Collections, moments, tags, shared links
+  and saved Nitro links follow renamed files.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.

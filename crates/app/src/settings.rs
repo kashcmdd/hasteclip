@@ -1440,6 +1440,89 @@ fn migrate(old: &[LegacyAudioTrack]) -> Vec<AudioSourceCfg> {
     out
 }
 
+/// Which games name clips after what happened, and what osu!'s names show.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameTitles {
+    pub cs2: bool,
+    pub dota2: bool,
+    pub league: bool,
+    pub osu: bool,
+    /// Geometry Dash level and percent (reported by the NitroProgress Geode mod).
+    pub geometry_dash: bool,
+    /// Accuracy and FC (and the combo mid-play).
+    pub osu_accuracy: bool,
+    pub osu_misses: bool,
+    pub osu_pp: bool,
+    pub osu_mods: bool,
+    pub osu_stars: bool,
+    pub osu_map: bool,
+    pub osu_artist: bool,
+    /// The order of the parts of an osu! name, as dragged in Settings.
+    pub osu_order: Vec<OsuPart>,
+}
+
+impl Default for GameTitles {
+    fn default() -> Self {
+        Self {
+            cs2: true,
+            dota2: true,
+            league: true,
+            osu: true,
+            geometry_dash: true,
+            osu_accuracy: true,
+            osu_misses: true,
+            osu_pp: true,
+            osu_mods: true,
+            osu_stars: false,
+            osu_map: true,
+            osu_artist: false,
+            osu_order: OsuPart::ALL.to_vec(),
+        }
+    }
+}
+
+/// A part of an osu! clip's name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsuPart {
+    Pp,
+    Misses,
+    Accuracy,
+    Mods,
+    Stars,
+    Map,
+}
+
+impl OsuPart {
+    pub const ALL: [OsuPart; 6] = [OsuPart::Pp, OsuPart::Misses, OsuPart::Accuracy, OsuPart::Mods, OsuPart::Stars, OsuPart::Map];
+}
+
+impl GameTitles {
+    /// The parts in their order: each once, any missing (an older settings
+    /// file) at the end.
+    pub fn osu_parts(&self) -> Vec<OsuPart> {
+        let mut parts: Vec<OsuPart> = Vec::new();
+        for p in self.osu_order.iter().chain(OsuPart::ALL.iter()) {
+            if !parts.contains(p) {
+                parts.push(*p);
+            }
+        }
+        parts
+    }
+
+    pub fn osu_on(&self, part: OsuPart) -> bool {
+        match part {
+            OsuPart::Pp => self.osu_pp,
+            OsuPart::Misses => self.osu_misses,
+            OsuPart::Accuracy => self.osu_accuracy,
+            OsuPart::Mods => self.osu_mods,
+            OsuPart::Stars => self.osu_stars,
+            OsuPart::Map => self.osu_map,
+        }
+    }
+}
+
 /// The part of the screen kept, in its pixels: `w`×`h`, its top-left
 /// corner at `at`, or in the middle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]

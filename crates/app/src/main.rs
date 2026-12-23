@@ -62,6 +62,7 @@ mod feedback;
 mod filmstrip;
 mod free_up;
 mod logfile;
+mod game_events;
 mod games;
 mod library;
 mod license;
@@ -85,6 +86,7 @@ mod kwin_window;
 mod linux_desktop;
 mod meter;
 mod moments;
+mod osu_plays;
 mod nav;
 mod overlay;
 mod nitro_links;
@@ -1082,8 +1084,8 @@ impl App {
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
         let saved_settings = settings.to_json();
-        if !test_instance() && !demo::on() {
-            games::remove_game_configs();
+        if !test_instance() && !demo::on() && clips::migrate_auto_names(&settings.output_dir) > 0 {
+            log::info!("renamed older clips to the new Game - detail/length names");
         }
         let mut clips = clips::scan(&settings.output_dir);
         if store::restore_edit_dates(&clips) > 0 {
@@ -1463,12 +1465,17 @@ impl App {
         self.toast_icon(egui_phosphor::regular::CHECK_CIRCLE, text);
     }
 
-    /// A toast with an icon that says what kind of thing happened.
-    /// Show the optional on-screen overlay indicator too.
-    pub(crate) fn overlay_note(&mut self, icon: &'static str, text: impl Into<String>) {
+    /// Show the optional on-screen overlay indicator with a short title.
+    pub(crate) fn overlay_note(&mut self, icon: &'static str, title: impl Into<String>) {
+        self.overlay_note_detail(icon, title, None);
+    }
+
+    /// Show the optional on-screen overlay indicator with a title and a
+    /// smaller second line (the clip's name, say).
+    pub(crate) fn overlay_note_detail(&mut self, icon: &'static str, title: impl Into<String>, detail: Option<String>) {
         if self.settings.overlay_enabled {
             let ctx = self.ctx();
-            self.overlay.note(&ctx, icon, text, Duration::from_millis(2600));
+            self.overlay.note(&ctx, icon, title, detail, Duration::from_millis(2800));
         }
     }
 
@@ -2508,7 +2515,7 @@ impl App {
         let wake = crate::nitrowake::status_word(self.settings.nitro_wake_enabled);
         let can_share = self.last_saved.as_ref().is_some_and(|(p, _)| p.is_file());
         let mic_muted = self.mic_mute_state();
-        tray.update(self.rec_state.clipping, status, wake, can_share, mic_muted);
+        tray.update(self.rec_state.clipping, status, wake, can_share, mic_muted, self.settings.overlay_enabled);
         for cmd in tray.take() {
             match cmd {
                 tray::Cmd::Open => self.show_window(ctx),
@@ -2516,6 +2523,10 @@ impl App {
                 tray::Cmd::ShareLastClip => self.share_last_clip(),
                 tray::Cmd::ToggleBuffer => self.toggle_buffer(),
                 tray::Cmd::ToggleMicMute => self.toggle_mic_mute(),
+                tray::Cmd::ToggleOverlay => {
+                    self.settings.overlay_enabled = !self.settings.overlay_enabled;
+                    ctx.request_repaint();
+                }
                 tray::Cmd::Quit => self.quit(ctx),
             }
         }
@@ -3612,7 +3623,9 @@ impl App {
         // Its moment is taken at once; the Saved event lands it in the library.
         // Another can be saved while it's still being written.
         let dir = self.clip_folder();
-        self.service.save_clip(dir, secs);
+        let mut details = self.games.clip_details();
+        details.game = self.games.clip_game();
+        self.service.save_clip(dir, details, secs);
         sound::play_saved(&self.settings.save_sound);
         self.voice.saved_by_hand();
         self.clip_saving();
@@ -3667,14 +3680,15 @@ impl App {
         if !self.rec_state.has(mode) {
             return;
         }
-        let (mut dir, mut marks) = (None, Vec::new());
+        let (mut dir, mut details) = (None, games::Details::default());
         if mode == capture::Mode::Record {
             self.saving += 1; // finishing the file
             dir = Some(self.recording_folder());
-            marks = self.games.recording_marks();
+            details = self.games.recording_details();
+            details.game = self.games.recording_game();
             self.sessions.let_go();
         }
-        self.service.stop(mode, dir, marks);
+        self.service.stop(mode, dir, details);
         self.rec_state = self.rec_state.with(mode, false);
         match mode {
             capture::Mode::Record => self.rec_started = None,
@@ -3926,7 +3940,7 @@ impl App {
                     self.last_saved = Some((path.clone(), Instant::now()));
                     self.refresh_clips();
                     let title = self.clips.iter().find(|c| c.path == path).map(|c| c.title()).unwrap_or_else(|| file_stem(&path));
-                    self.overlay_note(egui_phosphor::regular::CHECK_CIRCLE, format!("Saved {title}"));
+                    self.overlay_note_detail(egui_phosphor::regular::CHECK_CIRCLE, "Clip saved", Some(title.clone()));
                     self.toast_action(egui_phosphor::regular::CHECK_CIRCLE, format!("Saved {title}"), "Play", shell::ToastAction::Show(path.clone()));
                     self.settings.star.saved_one();
                     // Showing another game's clips: show this one too.
@@ -3936,8 +3950,8 @@ impl App {
                     self.folded.set(chrono::Local::now().date_naive(), false);
                     self.last_saved = Some((path.clone(), Instant::now()));
                     self.refresh_clips();
+                    self.overlay_note_detail(egui_phosphor::regular::CAMERA, "Screenshot saved", copied.then(|| "Copied to clipboard".to_owned()));
                     let copied = if copied { " and copied" } else { "" };
-                    self.overlay_note(egui_phosphor::regular::CAMERA, format!("Screenshot saved{copied}"));
                     self.toast_action(egui_phosphor::regular::CAMERA, format!("Screenshot saved{copied}"), "View", shell::ToastAction::Show(path.clone()));
                     self.settings.star.saved_one();
                     self.library_filter.reveal(&self.clips, &self.collections, &self.tags, &self.links, &path);

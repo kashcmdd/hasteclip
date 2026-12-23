@@ -59,11 +59,18 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   clip stays on the PC. Set `MAX_STORAGE_MB`, `MAX_CLIPS`,
   `DEFAULT_EXPIRY_HOURS` and rate limits on the server side; see
   `docs/nitro-clip.md`.
+- **Built-in clip names.** Every clip is automatically named
+  **`Game - detail - length`** when a supported game reports an event
+  (`Counter-Strike 2 - 3 kills on Mirage - 0m 30s`, `osu! - 412pp ... - 1m
+  05s`) or **`Game - length`** otherwise (`Geometry Dash - 1m 05s`, `Desktop
+  - 54s`). This is always on with no setting; older timestamp-named clips are
+  migrated once on launch, and custom names stay untouched.
 - **Library, tray and notifications.** Favorites and custom tags (kept in
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
-  filters; bulk delete, move and export; tray menu entries for Share last clip
-  and Mute mic; an optional always-on-top indicator pill for capture/save/
-  share events (hidden on Wayland, toggle in Settings).
+  filters; bulk delete, move and export; tray menu entries for Share last clip,
+  Mute mic and On-screen notifications; an optional top-left always-on-top
+  indicator card for capture/save/share events (toggle in Settings → App or
+  the tray menu; unavailable on Wayland).
 - **NitroWake voice commands.** On Windows the bundled `NitroWake.exe` listens
   offline for `nitro clip that`, `nitro screenshot that`, `nitro mark that`,
   `nitro start/stop clipping`, `nitro start/stop recording`,

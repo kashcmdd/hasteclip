@@ -1,9 +1,9 @@
 //! A small always-on-top click-through indicator for things that happen while
 //! NitroClip is out of the way: clip saved, clipping/recording started, and
-//! share uploads. It is a separate transparent deferred egui viewport, so it
-//! shows over games and other apps and works whether or not NitroClip's main
-//! window is focused (and, once the overlay window exists, while the main
-//! window is hidden in the tray).
+//! share uploads. It is a separate transparent deferred egui viewport, placed
+//! top-left of the monitor so it shows over games and other apps whether or
+//! not NitroClip's main window is focused (and, once the overlay window exists,
+//! while the main window is hidden in the tray).
 //!
 //! Wayland does not let apps place always-on-top click-through windows, so the
 //! feature is disabled there (the Setting says why).
@@ -11,13 +11,18 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, FontId, Pos2, Stroke, StrokeKind, ViewportBuilder, ViewportId, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, ViewportBuilder, ViewportId, vec2};
 
 use crate::theme::{self, W};
 
 fn viewport_id() -> ViewportId {
     ViewportId::from_hash_of("nitroclip_overlay")
 }
+
+/// Size of the little overlay window (top-left placement margin included).
+const WIDTH: f32 = 388.0;
+const HEIGHT: f32 = 76.0;
+const MARGIN: f32 = 22.0;
 
 /// Whether this desktop can place click-through always-on-top windows.
 pub fn supported() -> bool {
@@ -33,7 +38,8 @@ pub fn supported() -> bool {
 #[derive(Clone)]
 struct Notice {
     icon: &'static str,
-    text: String,
+    title: String,
+    detail: Option<String>,
     at: Instant,
     duration: Duration,
 }
@@ -54,23 +60,29 @@ impl Default for Overlay {
     }
 }
 
+fn shorten(text: impl Into<String>, max: usize) -> String {
+    let text = text.into().replace(['\n', '\r', '\t'], " ");
+    let text = text.trim();
+    if text.chars().count() <= max {
+        text.to_owned()
+    } else {
+        let mut cut: String = text.chars().take(max.saturating_sub(1)).collect();
+        cut.push('…');
+        cut
+    }
+}
+
 impl Overlay {
     /// Show a short status indicator (ignored when the Setting is off or the
     /// desktop can't do overlays).
-    pub fn note(&mut self, ctx: &egui::Context, icon: &'static str, text: impl Into<String>, keep: Duration) {
+    pub fn note(&mut self, ctx: &egui::Context, icon: &'static str, title: impl Into<String>, detail: Option<String>, keep: Duration) {
         if !supported() {
             return;
         }
+        let title = shorten(title, 34);
+        let detail = detail.map(|d| shorten(d, 48)).filter(|d| !d.is_empty());
         let mut s = self.shared.lock().unwrap();
-        let text = text.into();
-        let text = if text.chars().count() > 52 {
-            let mut cut: String = text.chars().take(51).collect();
-            cut.push('…');
-            cut
-        } else {
-            text
-        };
-        s.notice = Some(Notice { icon, text, at: Instant::now(), duration: keep });
+        s.notice = Some(Notice { icon, title, detail, at: Instant::now(), duration: keep });
         drop(s);
         ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Visible(true));
         ctx.request_repaint_of(viewport_id());
@@ -82,12 +94,12 @@ impl Overlay {
     /// when the main window is hidden in the tray and a new notice arrives.
     pub fn root_ui(&mut self, ctx: &egui::Context, enabled: bool) {
         if !enabled || !supported() {
+            let had = self.shared.lock().unwrap().notice.take().is_some();
+            if had {
+                ctx.send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Visible(false));
+            }
             return;
         }
-        let monitor = ctx
-            .input(|i| i.viewport().monitor_size)
-            .filter(|s| s.x > 100.0 && s.y > 100.0)
-            .unwrap_or(egui::vec2(1280.0, 720.0));
         let active = {
             let mut s = self.shared.lock().unwrap();
             let now = Instant::now();
@@ -110,8 +122,8 @@ impl Overlay {
             .with_taskbar(false)
             .with_active(false)
             .with_has_shadow(false)
-            .with_inner_size(vec2(392.0, 64.0))
-            .with_position(Pos2::new((monitor.x - 392.0 - 22.0).max(8.0), 22.0));
+            .with_inner_size(vec2(WIDTH, HEIGHT))
+            .with_position(Pos2::new(MARGIN, MARGIN));
         ctx.show_viewport_deferred(viewport_id(), builder, move |ui, _class| {
             draw(ui, &shared);
         });
@@ -136,35 +148,47 @@ fn draw(ui: &mut egui::Ui, shared: &Arc<Mutex<Shared>>) {
     };
     let elapsed = now.duration_since(n.at).as_secs_f32();
     let total = n.duration.as_secs_f32().max(0.1);
-    let fade_in = (elapsed / 0.16).clamp(0.0, 1.0);
-    let fade_out = ((total - elapsed) / 0.28).clamp(0.0, 1.0);
+    let fade_in = (elapsed / 0.18).clamp(0.0, 1.0);
+    let fade_out = ((total - elapsed) / 0.30).clamp(0.0, 1.0);
     let alpha = fade_in.min(fade_out).clamp(0.0, 1.0);
     // `ui.max_rect()` is this little viewport's own rect, not the monitor's:
-    // draw the pill across the whole viewport. The window itself is placed
-    // top-right on the monitor in `root_ui`.
-    let screen = ui.max_rect();
-    let rect = screen;
-    let p = ui.painter().clone();
-    let bg = Color32::from_rgba_unmultiplied(11, 17, 27, (236.0 * alpha) as u8);
-    let border = Color32::from_rgba_unmultiplied(134, 216, 198, (70.0 * alpha) as u8);
-    let text_col = Color32::from_rgba_unmultiplied(233, 238, 245, (255.0 * alpha) as u8);
-    let icon_col = Color32::from_rgba_unmultiplied(134, 216, 198, (255.0 * alpha) as u8);
-    // Shadows don't composite well in a transparent window; a crisp glass pill does.
-    p.rect_filled(rect, 14.0, bg);
-    p.rect_stroke(rect, 14.0, Stroke::new(1.0, border), StrokeKind::Inside);
-    let slide = (1.0 - fade_in) * 4.0;
-    let ix = rect.left() + 24.0;
-    p.text(
-        Pos2::new(ix, rect.center().y - slide),
-        Align2::LEFT_CENTER,
-        n.icon,
-        FontId::new(21.0, theme::fill_family()),
-        icon_col,
-    );
-    let tx = rect.left() + 52.0;
-    let max_w = rect.width() - 68.0;
-    let galley = p.layout(n.text.clone(), theme::font(14.5, W::Medium), text_col, max_w);
-    p.galley(Pos2::new(tx, rect.center().y - galley.size().y / 2.0 - slide), galley, text_col);
+    // the window itself is placed top-left on the monitor in `root_ui`.
+    let rect = ui.max_rect();
+    let p = theme::pal(ui);
+    let painter = ui.painter().clone();
+    let al = |c: Color32, a: f32| Color32::from_rgba_unmultiplied(c.r(), c.g(), c.b(), (a * 255.0 * alpha) as u8);
+    // Crisp floating glass card: a dark body, a soft meridian border and an
+    // icon tile, so it reads over bright games as well as dark windows.
+    painter.rect_filled(rect, 16.0, al(p.raise, 0.97));
+    painter.rect_stroke(rect, 16.0, Stroke::new(1.0, al(p.primary, 0.34)), StrokeKind::Inside);
+    painter.rect_stroke(rect.shrink(1.0), 15.0, Stroke::new(1.0, al(p.text, 0.05)), StrokeKind::Inside);
+    let slide = (1.0 - fade_in) * 8.0;
+    let tile = Rect::from_min_size(Pos2::new(rect.left() + 16.0 - slide, rect.center().y - 20.0), vec2(40.0, 40.0));
+    painter.rect_filled(tile, 11.0, al(p.primary, 0.14));
+    painter.rect_stroke(tile, 11.0, Stroke::new(1.0, al(p.primary, 0.34)), StrokeKind::Inside);
+    painter.text(tile.center(), Align2::CENTER_CENTER, n.icon, FontId::new(21.0, theme::fill_family()), al(p.primary, 1.0));
+    let tx = rect.left() + 70.0 - slide;
+    let max_w = rect.width() - 70.0 - 20.0;
+    if let Some(detail) = &n.detail {
+        painter.text(
+            Pos2::new(tx, rect.center().y - 11.0),
+            Align2::LEFT_CENTER,
+            n.title.as_str(),
+            theme::font(15.0, W::Semibold),
+            al(p.text, 1.0),
+        );
+        let color = al(p.text2, 0.95);
+        let galley = painter.layout(detail.clone(), theme::font(12.5, W::Regular), color, max_w);
+        painter.galley(Pos2::new(tx, rect.center().y + 11.0 - galley.size().y / 2.0), galley, color);
+    } else {
+        painter.text(
+            Pos2::new(tx, rect.center().y),
+            Align2::LEFT_CENTER,
+            n.title.as_str(),
+            theme::font(15.5, W::Semibold),
+            al(p.text, 1.0),
+        );
+    }
     if elapsed < total {
         ui.ctx().request_repaint_after_for(Duration::from_millis(16), viewport_id());
     }

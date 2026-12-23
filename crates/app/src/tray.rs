@@ -21,6 +21,7 @@ pub enum Cmd {
     ShareLastClip,
     ToggleBuffer,
     ToggleMicMute,
+    ToggleOverlay,
     Quit,
 }
 
@@ -45,7 +46,7 @@ pub struct Tray {
     inner: ksni::blocking::Handle<linux::Item>,
     /// What the menu and icon show now, so they're only changed when they change.
     #[cfg(target_os = "linux")]
-    shown: std::cell::Cell<(bool, Status, bool, Option<bool>)>,
+    shown: std::cell::Cell<(bool, Status, bool, Option<bool>, bool)>,
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -55,12 +56,15 @@ struct Inner {
     share: tray_icon::menu::MenuItem,
     buffer: tray_icon::menu::MenuItem,
     mute: tray_icon::menu::MenuItem,
+    overlay: tray_icon::menu::MenuItem,
     /// What the buffer item says now, so it's only changed when it changes.
     buffering: std::cell::Cell<Option<bool>>,
     /// Whether Share last clip is enabled now.
     can_share: std::cell::Cell<Option<bool>>,
     /// Whether a microphone exists, and whether all microphones are muted.
     mic: std::cell::Cell<Option<Option<bool>>>,
+    /// Whether on-screen notifications are on now.
+    overlay_on: std::cell::Cell<Option<bool>>,
     /// What the icon shows now.
     status: std::cell::Cell<Status>,
     wake: std::cell::Cell<&'static str>,
@@ -119,6 +123,7 @@ impl Tray {
             let share = MenuItem::new("Share last clip", false, None);
             let buffer = MenuItem::new("Start clipping", true, None);
             let mute = MenuItem::new("Mute microphone", false, None);
+            let overlay = MenuItem::new("On-screen notifications: On", true, None);
             let quit = MenuItem::new("Quit NitroClip", true, None);
             let menu = Menu::new();
             menu.append_items(&[
@@ -128,6 +133,7 @@ impl Tray {
                 &share,
                 &buffer,
                 &mute,
+                &overlay,
                 &PredefinedMenuItem::separator(),
                 &quit,
             ])
@@ -155,6 +161,7 @@ impl Tray {
                 (share.id().clone(), Cmd::ShareLastClip),
                 (buffer.id().clone(), Cmd::ToggleBuffer),
                 (mute.id().clone(), Cmd::ToggleMicMute),
+                (overlay.id().clone(), Cmd::ToggleOverlay),
                 (quit.id().clone(), Cmd::Quit),
             ];
             let (menu_tx, menu_ctx) = (tx.clone(), ctx.clone());
@@ -181,9 +188,11 @@ impl Tray {
                     share,
                     buffer,
                     mute,
+                    overlay,
                     buffering: Default::default(),
                     can_share: Default::default(),
                     mic: Default::default(),
+                    overlay_on: Default::default(),
                     status: std::cell::Cell::new(Status::Idle),
                     wake: std::cell::Cell::new("Off"),
                     #[cfg(target_os = "macos")]
@@ -194,7 +203,7 @@ impl Tray {
         #[cfg(target_os = "linux")]
         {
             let inner = linux::spawn(ctx, tx, quick)?;
-            Some(Self { rx, inner, shown: std::cell::Cell::new((false, Status::Idle, false, None)) })
+            Some(Self { rx, inner, shown: std::cell::Cell::new((false, Status::Idle, false, None, true)) })
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
         {
@@ -209,7 +218,7 @@ impl Tray {
     }
 
     /// Keep the menu and the icon (and its tooltip) in step with capture.
-    pub fn update(&self, buffering: bool, status: Status, wake: &'static str, can_share: bool, mic_muted: Option<bool>) {
+    pub fn update(&self, buffering: bool, status: Status, wake: &'static str, can_share: bool, mic_muted: Option<bool>, overlay_on: bool) {
         #[cfg(any(windows, target_os = "macos"))]
         {
             let i = &self.inner;
@@ -231,6 +240,10 @@ impl Tray {
                     None => "Mute microphone (no microphone source)",
                 });
             }
+            if i.overlay_on.get() != Some(overlay_on) {
+                i.overlay_on.set(Some(overlay_on));
+                i.overlay.set_text(if overlay_on { "On-screen notifications: On" } else { "On-screen notifications: Off" });
+            }
             let old_status = i.status.replace(status);
             let old_wake = i.wake.replace(wake);
             if old_status != status {
@@ -245,19 +258,20 @@ impl Tray {
                 let _ = i._icon.set_tooltip(Some(format!("{}\nWake: {wake}", status.tooltip())));
             }
         }
-        let _ = (wake, can_share, mic_muted);
+        let _ = (wake, can_share, mic_muted, overlay_on);
         // Only when it changed: each update tells the desktop to redraw.
         #[cfg(target_os = "linux")]
-        if self.shown.replace((buffering, status, can_share, mic_muted)) != (buffering, status, can_share, mic_muted) {
+        if self.shown.replace((buffering, status, can_share, mic_muted, overlay_on)) != (buffering, status, can_share, mic_muted, overlay_on) {
             self.inner.update(|item| {
                 item.buffering = buffering;
                 item.status = status;
                 item.can_share = can_share;
                 item.mic_muted = mic_muted;
+                item.overlay_on = overlay_on;
             });
         }
         #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-        let _ = (buffering, status, can_share, mic_muted);
+        let _ = (buffering, status, can_share, mic_muted, overlay_on);
     }
 }
 
@@ -442,6 +456,7 @@ mod linux {
         pub buffering: bool,
         pub can_share: bool,
         pub mic_muted: Option<bool>,
+        pub overlay_on: bool,
     }
 
     impl Item {
@@ -452,7 +467,7 @@ mod linux {
         fn send(&self, cmd: Cmd) {
             if crate::kwin_window::hidden() {
                 match cmd {
-                    Cmd::Open | Cmd::ToggleBuffer | Cmd::ShareLastClip | Cmd::ToggleMicMute => {
+                    Cmd::Open | Cmd::ToggleBuffer | Cmd::ShareLastClip | Cmd::ToggleMicMute | Cmd::ToggleOverlay => {
                         crate::kwin_window::bring_back();
                     }
                     Cmd::SaveClip => {
@@ -504,6 +519,11 @@ mod linux {
                     self.mic_muted.is_some(),
                     Cmd::ToggleMicMute,
                 ),
+                item(
+                    if self.overlay_on { "On-screen notifications: On" } else { "On-screen notifications: Off" },
+                    true,
+                    Cmd::ToggleOverlay,
+                ),
                 ksni::MenuItem::Separator,
                 item("Quit NitroClip", true, Cmd::Quit),
             ]
@@ -536,7 +556,7 @@ mod linux {
                 })
                 .collect()
         });
-        let item = Item { icons, status: super::Status::Idle, tx, ctx: ctx.clone(), quick, buffering: false, can_share: false, mic_muted: None };
+        let item = Item { icons, status: super::Status::Idle, tx, ctx: ctx.clone(), quick, buffering: false, can_share: false, mic_muted: None, overlay_on: true };
         match item.spawn() {
             Ok(handle) => Some(handle),
             Err(e) => {
