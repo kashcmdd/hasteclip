@@ -45,9 +45,54 @@ pub struct AppIcons {
     slots: HashMap<String, Slot>,
     /// Pixels read on a thread, waiting to become textures.
     done: Arc<Mutex<Vec<(String, Found)>>>,
+    /// Executables found by matching open windows/processes to library
+    /// folder names, scanned off the UI thread every few seconds.
+    folder_exes: HashMap<String, String>,
+    folder_done: Arc<Mutex<Option<HashMap<String, String>>>>,
+    folder_scanning: bool,
+    folder_scan_at: Option<Instant>,
 }
 
 impl AppIcons {
+    /// A library folder's game executable, found from the open windows and
+    /// running process names. The scan runs on a background thread (cached
+    /// for a few seconds), so drawing the sidebar never enumerates Windows
+    /// windows/processes on the UI thread; the folder's icon appears once
+    /// both the scan and extraction finish.
+    pub fn get_for_folder(&mut self, ctx: &egui::Context, folder: &str) -> Option<egui::TextureHandle> {
+        if let Some(map) = self.folder_done.lock().unwrap().take() {
+            self.folder_exes = map;
+            self.folder_scanning = false;
+        }
+        let stale = self.folder_scan_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(6));
+        if stale && !self.folder_scanning {
+            self.folder_scanning = true;
+            self.folder_scan_at = Some(Instant::now());
+            let (done, ctx) = (self.folder_done.clone(), ctx.clone());
+            std::thread::spawn(move || {
+                let mut map: HashMap<String, String> = HashMap::new();
+                for app in capture::list_windowed_apps() {
+                    if app.name.is_empty() || app.id.is_empty() {
+                        continue;
+                    }
+                    map.entry(crate::clips::folder_name(&app.name).to_lowercase()).or_insert(app.id);
+                }
+                for exe in capture::process_names() {
+                    let stem = exe.trim_end_matches(".exe");
+                    if stem.is_empty() {
+                        continue;
+                    }
+                    map.entry(crate::clips::folder_name(stem).to_lowercase()).or_insert(exe);
+                }
+                *done.lock().unwrap() = Some(map);
+                ctx.request_repaint();
+            });
+        }
+        let key = crate::clips::folder_name(folder).to_lowercase();
+        let exe = self.folder_exes.get(&key)?.clone();
+        self.get(ctx, &exe)
+    }
+
     /// The icon of app `id` (an app source's id), if it's been read; starts
     /// reading it if not.
     pub fn get(&mut self, ctx: &egui::Context, id: &str) -> Option<egui::TextureHandle> {
