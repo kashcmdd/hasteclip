@@ -174,13 +174,19 @@ fn activity(status: &Status) -> Activity<'_> {
 pub fn known_game(exe: &str, path: &Path) -> Option<Game> {
     #[cfg(target_os = "macos")]
     let exe = &capture::app_file_name(exe)?;
-    let by_exe = &games()?.by_exe;
-    let found = by_exe.get(&exe.to_lowercase());
+    let games = games()?;
+    let lower = exe.to_lowercase();
+    let found = games.by_exe.get(&lower);
+    // The executable name may be the game's plain name (`Dispatch.exe`) even
+    // when Discord lists another binary. Only games are in `by_name`, so a
+    // stem match can't mistake an ordinary app for one.
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let found = found.or_else(|| games.by_name.get(stem));
     // Linux: Discord lists hardly any programs for it (8 of 11,000), but a
     // game made for both is mostly named as its Windows program is, less the
     // `.exe` (osu!'s `osu!`).
     #[cfg(target_os = "linux")]
-    let found = found.or_else(|| windows_name(exe, path).and_then(|name| by_exe.get(&name)));
+    let found = found.or_else(|| windows_name(exe, path).and_then(|name| games.by_exe.get(&name)));
     let _ = path;
     found.map(KnownGame::game)
 }

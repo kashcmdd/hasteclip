@@ -745,6 +745,23 @@ pub fn foreground_app_path() -> Option<(String, std::path::PathBuf)> {
     }
 }
 
+/// Titles of the visible top-level windows with a title.
+pub fn window_titles() -> Vec<String> {
+    app_windows()
+        .into_iter()
+        .filter_map(|(hwnd, _)| unsafe {
+            let mut buf = [0u16; 256];
+            let len = InternalGetWindowText(hwnd, &mut buf);
+            (len > 0).then(|| String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]))
+        })
+        .collect()
+}
+
+/// Whether a process named `exe` (e.g. a game's executable) is running.
+pub fn process_running(exe: &str) -> bool {
+    processes().iter().any(|p| p.exe.eq_ignore_ascii_case(exe))
+}
+
 /// The focused window's title (up to 255 characters).
 pub fn foreground_window_title() -> Option<String> {
     unsafe {

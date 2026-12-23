@@ -1110,6 +1110,29 @@ pub fn foreground_window_title() -> Option<String> {
     None
 }
 
+/// Titles of visible top-level windows (Windows).
+#[cfg(target_os = "windows")]
+pub fn window_titles() -> Vec<String> {
+    win::window_titles()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn window_titles() -> Vec<String> {
+    Vec::new()
+}
+
+/// Whether a process named `exe` is running (Windows).
+#[cfg(target_os = "windows")]
+pub fn process_running(exe: &str) -> bool {
+    win::process_running(exe)
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn process_running(exe: &str) -> bool {
+    let _ = exe;
+    false
+}
+
 /// An executable's "File description" from its version info on Windows
 /// ("Dispatch", "Counter-Strike 2"), for recognising a game when its
 /// executable name isn't in Discord's list.

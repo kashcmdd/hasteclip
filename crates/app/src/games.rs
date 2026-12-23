@@ -181,10 +181,20 @@ impl Tracker {
 
     /// The app in focus now and the game it is, if it's one.
     pub fn focused(&self) -> Option<(String, Game)> {
-        let (id, path) = capture::foreground_app_path()?;
         let apps = self.state.lock().unwrap().apps.clone();
-        let game = identify(&id, &path, self.installed(&path), &apps)?;
-        Some((id, game))
+        if let Some((id, path)) = capture::foreground_app_path()
+            && let Some(game) = identify(&id, &path, self.installed(&path), &apps)
+        {
+            return Some((id, game));
+        }
+        // The foreground process couldn't be read (a protected/elevated game):
+        // its window title may still name a game Discord knows.
+        if let Some(title) = capture::foreground_window_title()
+            && let Some(game) = crate::discord::game_for_name(&title)
+        {
+            return Some((format!("title:{title}"), game));
+        }
+        None
     }
 
     /// [`installed_game`], read once per app.
@@ -266,6 +276,12 @@ fn identify(id: &str, path: &Path, by_place: Option<String>, apps: &[(String, St
     }
     if let Some(desc) = capture::app_file_description(path)
         && let Some(game) = crate::discord::game_for_name(&desc)
+    {
+        return Some(game);
+    }
+    let lower = id.to_lowercase();
+    if let Some(stem) = lower.strip_suffix(".exe")
+        && let Some(game) = crate::discord::game_for_name(stem)
     {
         return Some(game);
     }

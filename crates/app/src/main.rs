@@ -2845,7 +2845,14 @@ impl App {
         if let Some((id, _, checked)) = &mut self.clipped_game
             && checked.elapsed() > Duration::from_secs(5)
         {
-            if capture::list_windowed_apps().iter().any(|a| a.id.eq_ignore_ascii_case(id)) {
+            let still_open = match id.strip_prefix("title:") {
+                Some(title) => capture::window_titles().iter().any(|t| t.eq_ignore_ascii_case(title)),
+                None => {
+                    capture::list_windowed_apps().iter().any(|a| a.id.eq_ignore_ascii_case(id))
+                        || capture::process_running(id)
+                }
+            };
+            if still_open {
                 *checked = Instant::now();
             } else {
                 self.clipped_game = None;
