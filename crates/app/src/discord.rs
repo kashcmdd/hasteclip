@@ -255,6 +255,18 @@ pub fn game_for_folder(folder: &str) -> Option<Game> {
     by_folder.get(&folder.to_lowercase()).cloned()
 }
 
+/// An executable name Discord's list has for the game whose library folder
+/// is `folder` (for pulling its icon from the program itself).
+pub fn exe_for_folder(folder: &str) -> Option<String> {
+    let games = games()?;
+    let key = crate::clips::folder_name(folder).to_lowercase();
+    games
+        .by_exe
+        .iter()
+        .find(|(_, g)| crate::clips::folder_name(&g.name).to_lowercase() == key || g.name.eq_ignore_ascii_case(folder.trim()))
+        .map(|(exe, _)| exe.clone())
+}
+
 /// Discord's games by executable, once loaded: the first ask starts loading
 /// them in the background (and retries every minute if that failed).
 fn games() -> Option<&'static Games> {

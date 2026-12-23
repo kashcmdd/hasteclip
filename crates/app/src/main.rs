@@ -145,7 +145,7 @@ mod waveform;
 mod wheel;
 
 use crate::ui_kit::Dismissed as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime};
 
 use egui::Color32;
@@ -153,7 +153,40 @@ use handoff::Handoff;
 use service::{CaptureService, Evt};
 use settings::{RecordSettings, SourceKind, VideoCodec};
 
-/// Copy a small regular file only when the destination isn't there yet.
+/// Move a whole clips folder to a new place: rename when it's on the same
+/// volume, else copy the tree and remove the old one once the copy finished.
+fn move_folder(from: &Path, to: &Path) -> std::io::Result<()> {
+    if let Some(dir) = to.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    if std::fs::rename(from, to).is_ok() {
+        return Ok(());
+    }
+    if let Err(e) = copy_folder_tree(from, to) {
+        let _ = std::fs::remove_dir_all(to);
+        return Err(e);
+    }
+    std::fs::remove_dir_all(from)?;
+    Ok(())
+}
+
+fn copy_folder_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let src = entry.path();
+        let dst = to.join(entry.file_name());
+        let meta = entry.metadata()?;
+        if meta.is_dir() {
+            copy_folder_tree(&src, &dst)?;
+        } else if meta.is_file() {
+            std::fs::copy(&src, &dst)?;
+        }
+    }
+    Ok(())
+}
+
+/// Copy a small regular file only when the destination isn't there yet./// Copy a small regular file only when the destination isn't there yet.
 fn copy_file_if_absent(from: &std::path::Path, to: &std::path::Path) -> std::io::Result<()> {
     if !from.is_file() || to.exists() {
         return Ok(());
@@ -790,6 +823,12 @@ struct App {
     rec_state: RecState,
     /// When the recording, and the stream, started (for their timers).
     rec_started: Option<Instant>,
+    /// When clipping started (for the stop-clipping confirmation's unsaved-footage check).
+    clip_started: Option<Instant>,
+    /// Confirmation open for stopping clipping with buffered footage.
+    confirm_stop_clipping: bool,
+    /// One-time offer to move clips out of a legacy `…/Hasteclip` folder.
+    clips_move_prompt: bool,
     stream_started: Option<Instant>,
     /// How each place streamed to is doing, shared with the stream, and what
     /// it was last seen as (to say when that changes).
@@ -1088,6 +1127,7 @@ impl App {
             Ok("dark") => ui_kit::apply_theme(&ctx, settings::Theme::Dark),
             _ => {}
         }
+        ui_kit::apply_display_prefs(&ctx, settings.ui_scale, settings.text_scale, settings.high_contrast, settings.reduce_motion);
         sound::preload(&settings.save_sound.sound);
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
@@ -1149,6 +1189,9 @@ impl App {
             page: Page::Clips,
             rec_state: RecState::default(),
             rec_started: None,
+            clip_started: None,
+            confirm_stop_clipping: false,
+            clips_move_prompt: false,
             stream_started: None,
             stream_status: capture::stream::Status::new(),
             stream_seen: Vec::new(),
@@ -1431,6 +1474,17 @@ impl App {
         // Input Monitoring allowed: shortcuts work while a game holds the screen too.
         #[cfg(target_os = "macos")]
         app.start_key_tap();
+        // Upgraded from HasteClip's old `D:\Hasteclip` default: offer to move
+        // the clips folder once, unless the new default already exists.
+        let default_dir = settings::default_output_dir();
+        let legacy_name = app.settings.output_dir.file_name().is_some_and(|n| n.eq_ignore_ascii_case("Hasteclip"));
+        app.clips_move_prompt = !test_instance()
+            && !demo::on()
+            && !app.settings.clips_location_asked
+            && legacy_name
+            && app.settings.output_dir.is_dir()
+            && app.settings.output_dir != default_dir
+            && !default_dir.exists();
         // Never miss a moment: arm the buffer when the license gate unlocks
         // (unless it can't work yet, or the permissions screen is up).
         app.start_buffer_when_licensed = app.settings.auto_start_buffer && !open_sources && !open_review && !app.setup_open;
@@ -1836,6 +1890,15 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         shell::keep_window_buttons(frame);
         let ctx = ui.ctx().clone();
+        // Window-level Windows integrations, set before the lock gate too:
+        // our window stays out of desktop captures, and the custom title bar
+        // reports its maximize button for Windows 11 snap layouts.
+        #[cfg(target_os = "windows")]
+        {
+            shell::exclude_from_capture(frame);
+            let ppp = if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) { 0.0 } else { ctx.pixels_per_point() };
+            shell::titlebar_snap(frame, ppp);
+        }
         if !self.license.active() {
             #[cfg(target_os = "windows")]
             if !ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) {
@@ -1894,6 +1957,15 @@ impl eframe::App for App {
             ui.ctx().send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
         }
 
+        // Pick the default dimming from the picture's average brightness once
+        // it's decoded (Settings → App can override it manually).
+        if self.settings.background_auto_dim
+            && !self.settings.background_image.is_empty()
+            && let Some(dim) = background::suggested_dim(&ctx, &self.settings.background_image)
+            && self.settings.background_dim != dim
+        {
+            self.settings.background_dim = dim;
+        }
         // LE SSERAFIM: paint the theme's original Y2K backdrop across the
         // window before the panels. The rail and page frames go translucent so
         // it shows through around cards and controls.
@@ -1990,6 +2062,8 @@ impl eframe::App for App {
             || self.collection_dialog.is_some()
             || self.tag_dialog.is_some()
             || self.confirm_delete.is_some()
+            || self.confirm_stop_clipping
+            || self.clips_move_prompt
             || self.free_up.is_some()
             || self.link_dialog.is_some()
             || self.nitro.dialog.is_some()
@@ -2048,6 +2122,8 @@ impl eframe::App for App {
         self.collection_dialog(&ctx);
         self.tag_dialog(&ctx);
         self.delete_dialog(&ctx);
+        self.stop_clipping_dialog(&ctx);
+        self.clips_move_dialog(&ctx);
         self.purge_dialog(&ctx);
         self.free_up_dialog(&ctx);
         self.import_dialog(&ctx);
@@ -3502,7 +3578,7 @@ impl App {
     /// Clipping on or off; whatever else runs goes on.
     fn toggle_buffer(&mut self) {
         if self.rec_state.clipping {
-            self.stop_clipping();
+            self.request_stop_clipping();
         } else {
             self.start_replay_buffer();
         }
@@ -3545,6 +3621,70 @@ impl App {
         match self.last_saved.as_ref().map(|(p, _)| p.clone()).filter(|p| p.is_file()) {
             Some(path) => self.share_to_nitro(path),
             None => self.toast_error("No saved clip to share yet"),
+        }
+    }
+
+    /// One-time upgrade prompt: clips still live in the old `…/Hasteclip`
+    /// folder; offer to move/rename them to the new `Videos/nitroclip` default.
+    fn clips_move_dialog(&mut self, ctx: &egui::Context) {
+        if !self.clips_move_prompt {
+            return;
+        }
+        let old = self.settings.output_dir.clone();
+        let new = settings::default_output_dir();
+        let mut move_now = false;
+        let mut keep = false;
+        let modal = ui_kit::dialog(ctx, "clips_move", 480.0, |ui| {
+            ui_kit::dialog_title(ui, "Move your clips?");
+            ui_kit::dialog_text(
+                ui,
+                &format!(
+                    "Your clips are still in {}.\n\nNitroClip's new default is {}. Move them there now, or keep using your current folder. You can change the folder later in Settings → Clips.",
+                    old.display(),
+                    new.display()
+                ),
+            );
+            ui_kit::dialog_buttons(ui, |ui| {
+                if ui.add(ui_kit::button("Move clips", true)).clicked() {
+                    move_now = true;
+                }
+                if ui.add(ui_kit::button("Keep current folder", false).ghost()).clicked() {
+                    keep = true;
+                }
+            });
+        });
+        if modal.dismissed() || keep {
+            self.clips_move_prompt = false;
+            self.settings.clips_location_asked = true;
+        }
+        if move_now {
+            self.clips_move_prompt = false;
+            self.settings.clips_location_asked = true;
+            if new.exists() {
+                self.toast_error(format!("{} already exists; kept your current clips folder", new.display()));
+                return;
+            }
+            if !self.rec_state.idle() {
+                self.toast_error("Stop clipping first, then move the clips folder in Settings → Clips");
+                return;
+            }
+            match move_folder(&old, &new) {
+                Ok(()) => {
+                    // Saved Nitro links store absolute clip paths: follow them.
+                    for e in crate::nitro_links::load() {
+                        if let Ok(rel) = Path::new(&e.clip).strip_prefix(&old) {
+                            crate::nitro_links::follow(Path::new(&e.clip), &new.join(rel));
+                        }
+                    }
+                    self.settings.output_dir = new.clone();
+                    self.selection.clear();
+                    self.last_saved = None;
+                    self.nitro.saved_at_clear();
+                    self.refresh_clips();
+                    self.toast_icon(egui_phosphor::regular::FOLDERS, format!("Moved clips to {}", new.display()));
+                }
+                Err(e) => self.toast_error(format!("Couldn't move the clips folder: {e}")),
+            }
         }
     }
 
@@ -3632,7 +3772,7 @@ impl App {
         match mode {
             capture::Mode::Record => self.rec_started = Some(Instant::now()),
             capture::Mode::Stream => self.stream_started = Some(Instant::now()),
-            capture::Mode::ReplayBuffer => {}
+            capture::Mode::ReplayBuffer => self.clip_started = Some(Instant::now()),
         }
     }
 
@@ -3720,7 +3860,58 @@ impl App {
         match mode {
             capture::Mode::Record => self.rec_started = None,
             capture::Mode::Stream => self.stream_started = None,
-            capture::Mode::ReplayBuffer => {}
+            capture::Mode::ReplayBuffer => self.clip_started = None,
+        }
+    }
+
+    /// User asked to stop clipping (button, menu, shortcut, tray): confirm
+    /// first when the buffer has unsaved footage that would be discarded.
+    pub(crate) fn request_stop_clipping(&mut self) {
+        if !self.rec_state.clipping {
+            return;
+        }
+        let has_footage = self.clip_started.is_some_and(|t| t.elapsed() >= Duration::from_millis(800));
+        if has_footage && self.demo.is_none() {
+            self.confirm_stop_clipping = true;
+        } else {
+            self.stop_clipping();
+        }
+    }
+
+    /// Stop clipping discards the buffered footage: say so and let Save clip
+    /// or Cancel happen first.
+    fn stop_clipping_dialog(&mut self, ctx: &egui::Context) {
+        if !self.confirm_stop_clipping {
+            return;
+        }
+        let kept = crate::settings_ui::length_words(self.settings.replay_seconds);
+        let mut stop = false;
+        let mut save = false;
+        let modal = ui_kit::dialog(ctx, "confirm_stop_clipping", 420.0, |ui| {
+            ui_kit::dialog_title(ui, "Stop clipping?");
+            ui_kit::dialog_text(ui, &format!("Up to {kept} of footage in the replay buffer isn't saved yet. Stopping clipping discards it. Save a clip first if you want to keep it."));
+            ui_kit::dialog_buttons(ui, |ui| {
+                if ui.add(ui_kit::danger_button("Stop anyway")).clicked() {
+                    stop = true;
+                }
+                if ui.add(ui_kit::button("Save clip", false)).clicked() {
+                    save = true;
+                }
+                if ui.add(ui_kit::button("Keep clipping", false).ghost()).clicked() {
+                    self.confirm_stop_clipping = false;
+                }
+            });
+        });
+        if modal.dismissed() {
+            self.confirm_stop_clipping = false;
+        }
+        if save {
+            self.confirm_stop_clipping = false;
+            self.save_clip();
+        }
+        if stop {
+            self.confirm_stop_clipping = false;
+            self.stop_clipping();
         }
     }
 
@@ -3933,6 +4124,11 @@ impl App {
                     }
                     if new.idle() != self.rec_state.idle() {
                         self.frame_size = None;
+                    }
+                    if !new.clipping {
+                        self.clip_started = None;
+                    } else if self.clip_started.is_none() {
+                        self.clip_started = Some(Instant::now());
                     }
                     let old = self.rec_state;
                     let stopped_recording = old.recording && !new.recording;

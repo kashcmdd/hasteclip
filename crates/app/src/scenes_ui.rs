@@ -92,7 +92,7 @@ impl App {
         ui.horizontal(|ui| {
             ui.set_min_height(28.0);
             ui.add_space(10.0);
-            ui.label(theme::text("Scenes", 12.0, W::Medium).color(p.text3));
+            ui.label(theme::text("Scenes", 12.0, W::Medium).color(p.text2));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let add = Btn::icon(Kind::Ghost, icon::PLUS).small().tip("Add a scene").show(ui);
                 ui_kit::menu_popup(&add, false, 230.0, |ui| self.add_scene_items(ui));
@@ -145,6 +145,7 @@ impl App {
         }
         if on > 0.0 {
             ui.painter().rect_filled(rect, ui_kit::RADIUS, theme::fade(p.sb_sel, on));
+            ui.painter().rect_stroke(rect, ui_kit::RADIUS, egui::Stroke::new(1.0, theme::fade(p.primary, 0.6 * on)), egui::StrokeKind::Inside);
         }
         if shown && !self.rec_state.idle() {
             let color = if self.rec_state.streaming {
@@ -156,7 +157,7 @@ impl App {
             };
             ui.painter().circle_filled(Pos2::new(rect.left() + 13.0, rect.center().y), 3.5, color);
         }
-        let text = theme::mix(theme::mix(p.text2, p.text, hv), p.text, on);
+        let text = theme::mix(theme::mix(p.text2, p.text, 0.55 + 0.45 * hv.max(on)), p.text, on);
         let job = ui_kit::single_line_job(&name, theme::font(13.5, if shown { W::Medium } else { W::Regular }), text, rect.width() - 26.0 - 34.0);
         let g = ui.painter().layout_job(job);
         ui.painter().galley(Pos2::new(rect.left() + 26.0, rect.center().y - g.size().y / 2.0), g, text);

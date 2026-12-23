@@ -12,8 +12,9 @@ const MAX_SIDE: usize = 2560;
 
 #[derive(Clone)]
 struct Ready {
-    sharp: egui::TextureHandle,
     blurred: egui::TextureHandle,
+    /// The dimming level (35/60/80) chosen from the picture's brightness.
+    suggested_dim: u8,
 }
 
 #[derive(Clone)]
@@ -71,7 +72,34 @@ pub fn delete(name: &str) {
     }
 }
 
-fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, egui::ColorImage), image::ImageError> {
+/// Dimming (percent towards the theme's base) from a picture's average
+/// luminance (0–255). Bright pictures get the strongest dimming.
+pub fn dim_for_luma(luma: f32) -> u8 {
+    if luma >= 150.0 {
+        80
+    } else if luma >= 80.0 {
+        60
+    } else {
+        35
+    }
+}
+
+/// The average luma of a decoded picture (sampled, 0–255).
+fn average_luma(rgba: &image::RgbaImage) -> f32 {
+    let raw = rgba.as_raw();
+    let mut sum = 0.0f64;
+    let mut n = 0u64;
+    for px in raw.chunks_exact(4).step_by(13) {
+        let l = 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
+        sum += l;
+        n += 1;
+    }
+    if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
+}
+
+/// Decode the picture into a single soft, wide-blurred texture used across
+/// the whole window, and choose a default dimming level from its brightness.
+fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, u8), image::ImageError> {
     use image::ImageDecoder as _;
     let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
     // Phone photos are often stored sideways.
@@ -84,17 +112,17 @@ fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, egui::Color
     }
     let rgba = picture.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
-    let sharp = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
-    // A small, heavily blurred copy for frosted-glass panels. Keeping it
-    // coarse also keeps the paint cheap and makes the blur silky when scaled
-    // across the window.
-    let scale = (420.0 / w.max(h) as f32).min(1.0);
+    let suggested = dim_for_luma(average_luma(&rgba));
+    // A small, heavily blurred copy for the whole backdrop and frosted-glass
+    // panels. Keeping it coarse also keeps the paint cheap and makes the blur
+    // silky when scaled across the window.
+    let scale = (520.0 / w.max(h) as f32).min(1.0);
     let bw = ((w as f32 * scale).round() as u32).max(2);
     let bh = ((h as f32 * scale).round() as u32).max(2);
     let small = image::imageops::resize(&rgba, bw, bh, image::imageops::FilterType::Triangle);
-    let blurred = image::imageops::blur(&small, 7.0);
+    let blurred = image::imageops::blur(&small, 8.0);
     let blurred = egui::ColorImage::from_rgba_unmultiplied([bw as usize, bh as usize], blurred.as_raw());
-    Ok((sharp, blurred))
+    Ok((blurred, suggested))
 }
 
 /// The textures for `name`, decoded off the UI thread the first time.
@@ -110,9 +138,9 @@ fn texture(ctx: &egui::Context, name: &str) -> Option<Ready> {
     std::thread::spawn(move || {
         let result = folder().ok_or_else(|| "no settings folder".to_owned()).and_then(|d| decode(&d.join(&name), max_side).map_err(|e| e.to_string()));
         let loaded = match result {
-            Ok((sharp, blurred)) => Loaded::Ready(Ready {
-                sharp: ctx.load_texture("custom_background", sharp, egui::TextureOptions::LINEAR),
+            Ok((blurred, suggested_dim)) => Loaded::Ready(Ready {
                 blurred: ctx.load_texture("custom_background_blur", blurred, egui::TextureOptions::LINEAR),
+                suggested_dim,
             }),
             Err(e) => {
                 log::warn!("background: couldn't load the picture: {e}");
@@ -130,8 +158,19 @@ fn texture(ctx: &egui::Context, name: &str) -> Option<Ready> {
     None
 }
 
-/// Cover `rect` with the picture, dimmed towards the theme's base colour by
-/// `dim` percent. Returns whether it painted.
+/// The dimming level that suits the loaded picture, once it has loaded.
+pub fn suggested_dim(ctx: &egui::Context, name: &str) -> Option<u8> {
+    if name.is_empty() {
+        return None;
+    }
+    match ctx.data(|d| d.get_temp::<(String, Loaded)>(cache_id())) {
+        Some((n, Loaded::Ready(r))) if n == name => Some(r.suggested_dim),
+        _ => None,
+    }
+}
+
+/// Cover `rect` with the blurred picture, dimmed towards the theme's base
+/// colour by `dim` percent. Returns whether it painted.
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, name: &str, dim: u8, base: Color32) -> bool {
     let ready = if name.is_empty() {
         ctx.data_mut(|d| d.remove::<(String, Loaded)>(cache_id()));
@@ -142,11 +181,12 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, nam
     };
     ctx.data_mut(|d| d.insert_temp(shown_id(), ready.is_some()));
     let Some(ready) = ready else { return false };
-    let size = ready.sharp.size_vec2();
+    let size = ready.blurred.size_vec2();
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let visible = rect.size() / (size * scale);
     let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
-    painter.image(ready.sharp.id(), rect, uv, Color32::WHITE);
+    // The whole window gets the soft, blurred picture, then the dimming tint.
+    painter.image(ready.blurred.id(), rect, uv, Color32::WHITE);
     painter.rect_filled(rect, 0, theme::fade(base, f32::from(dim.min(95)) / 100.0));
     ctx.data_mut(|d| d.insert_temp(map_id(), (rect, uv)));
     true
@@ -221,4 +261,17 @@ fn rounded_mesh(texture: egui::TextureId, rect: egui::Rect, radius: f32, uv: egu
         mesh.add_triangle(0, 1 + i, 1 + (i + 1) % n);
     }
     mesh
+}
+
+#[cfg(test)]
+mod tests {
+    use super::dim_for_luma;
+
+    #[test]
+    fn bright_pictures_get_stronger_default_dimming() {
+        assert_eq!(dim_for_luma(20.0), 35);
+        assert_eq!(dim_for_luma(120.0), 60);
+        assert_eq!(dim_for_luma(220.0), 80);
+        assert_eq!(dim_for_luma(150.0), 80);
+    }
 }

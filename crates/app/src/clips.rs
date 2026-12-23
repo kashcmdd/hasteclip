@@ -392,7 +392,7 @@ pub fn title_for_stem(stem: &str) -> String {
     } else if let Some(r) = stem.strip_prefix("screenshot_") {
         ("Screenshot ", r)
     } else {
-        return stem.to_owned();
+        return pretty_auto_time(stem);
     };
     match rest.get(..19).and_then(|ts| NaiveDateTime::parse_from_str(ts, "%Y-%m-%d_%H-%M-%S").ok()) {
         Some(ts) => {
@@ -407,7 +407,23 @@ pub fn title_for_stem(stem: &str) -> String {
     }
 }
 
-/// A safe file name for a clip, e.g. a card title "14:51:01" → "14.51.01".
+/// The automatic name's trailing time is filename-safe "4.12 PM" on disk;
+/// show it as "4:12 PM" on cards and in captions.
+fn pretty_auto_time(stem: &str) -> String {
+    let Some((head, time)) = stem.rsplit_once(" · ") else { return stem.to_owned() };
+    let (up, pm) = time.rsplit_once(' ').map_or(("", false), |(t, ap)| (t, ap.eq_ignore_ascii_case("AM") || ap.eq_ignore_ascii_case("PM")));
+    if !pm {
+        return stem.to_owned();
+    }
+    if let Some((h, m)) = up.split_once('.') {
+        if !h.is_empty() && h.len() <= 2 && h.chars().all(|c| c.is_ascii_digit()) && m.len() == 2 && m.chars().all(|c| c.is_ascii_digit()) {
+            return format!("{head} · {h}:{m} {}", time.rsplit_once(' ').map_or("", |(_, ap)| ap));
+        }
+    }
+    stem.to_owned()
+}
+
+/// A safe file name for a clip, e.g. a card title "14:51:01" → "14.51.01"./// A safe file name for a clip, e.g. a card title "14:51:01" → "14.51.01".
 pub fn sanitize_name(name: &str) -> String {
     name.chars()
         .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '.' } else { c })
@@ -417,10 +433,18 @@ pub fn sanitize_name(name: &str) -> String {
         .to_owned()
 }
 
-/// The automatic file name for a clip: "Game - what happened - duration" when
-/// there's a game event summary ("Counter-Strike 2 - 3 kills on Mirage - 0m
-/// 30s"), otherwise "Game - duration" ("Geometry Dash - 1m 05s").
+/// The automatic file name for a clip: "Game - what happened - duration ·
+/// time" when there's a game event summary ("Counter-Strike 2 - 3 kills on
+/// Mirage - 0m 30s · 4.12 PM"), otherwise "Game - duration · time" ("Geometry
+/// Dash - 1m 05s · 4.12 PM"). The time of day keeps names from colliding
+/// when the same game and length happen twice.
 pub fn auto_stem(game: Option<&str>, details: Option<&str>, seconds: Option<f64>) -> Option<String> {
+    auto_stem_at(game, details, seconds, Local::now().naive_local())
+}
+
+/// [`auto_stem`] with an explicit capture/save time (used when migrating old
+/// timestamped clips).
+pub fn auto_stem_at(game: Option<&str>, details: Option<&str>, seconds: Option<f64>, at: NaiveDateTime) -> Option<String> {
     let clean = |s: &str| {
         let s = sanitize_name(s);
         s.trim().trim_end_matches('.').trim().to_owned()
@@ -428,12 +452,14 @@ pub fn auto_stem(game: Option<&str>, details: Option<&str>, seconds: Option<f64>
     let game = game.map(clean).filter(|g| !g.is_empty()).unwrap_or_else(|| "Desktop".to_owned());
     let details = details.map(clean).filter(|d| !d.is_empty());
     let length = seconds.filter(|s| s.is_finite() && *s > 0.0).map(duration_name);
-    match (details, length) {
-        (Some(details), Some(length)) => Some(clean(&format!("{game} - {details} - {length}"))),
-        (Some(details), None) => Some(clean(&format!("{game} - {details}"))),
-        (None, Some(length)) => Some(clean(&format!("{game} - {length}"))),
-        (None, None) => None,
-    }
+    let base = match (details, length) {
+        (Some(details), Some(length)) => format!("{game} - {details} - {length}"),
+        (Some(details), None) => format!("{game} - {details}"),
+        (None, Some(length)) => format!("{game} - {length}"),
+        (None, None) => return None,
+    };
+    let time = sanitize_name(&at.format("%-I:%M %p").to_string());
+    Some(clean(&format!("{base} · {time}")))
 }
 
 /// Imported MedalTV/ShadowPlay style suffixes aren't game events; ignore them
@@ -441,6 +467,27 @@ pub fn auto_stem(game: Option<&str>, details: Option<&str>, seconds: Option<f64>
 fn noisy_detail(details: &str) -> bool {
     let d = details.trim().to_ascii_lowercase();
     d.starts_with("medaltv") || d.starts_with("medal") || d.starts_with("nvidia") || d.starts_with("shadowplay")
+}
+
+/// Whether the tail of an automatic name is one of our duration labels
+/// (so a "Game - details - 3m 00s" name is generated rather than hand-typed).
+fn auto_rest_has_duration(rest: &str) -> bool {
+    let tail = rest.rsplit(" - ").next().unwrap_or(rest);
+    if !tail.ends_with('s') {
+        return false;
+    }
+    let mut total = 0u64;
+    for part in tail.split_whitespace() {
+        let (num, unit) = match part.chars().last() {
+            Some('h') => (part.trim_end_matches('h'), 3600),
+            Some('m') => (part.trim_end_matches('m'), 60),
+            Some('s') => (part.trim_end_matches('s'), 1),
+            _ => return false,
+        };
+        let Ok(n) = num.parse::<u64>() else { return false };
+        total = total.saturating_add(n.saturating_mul(unit));
+    }
+    total > 0 && duration_name(total as f64) == tail
 }
 
 /// A clip length for a file name: "42s", "1m 05s", "1h 02m 05s".
@@ -494,6 +541,32 @@ pub fn migrate_auto_names(lib: &Path) -> usize {
         }
         let Some(stem) = clip.path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
         let game = clip.folder.as_deref().filter(|f| !f.is_empty()).unwrap_or("Desktop");
+        // A current-scheme automatic name without a time of day (from before
+        // times were added): append the capture time once, so same game and
+        // length clips don't collide.
+        if !stem.contains(" · ")
+            && old_auto_details(&stem).is_none()
+            && let Some(rest) = stem.strip_prefix(&format!("{game} - "))
+            && !noisy_detail(rest)
+            && auto_rest_has_duration(rest)
+        {
+            let time = sanitize_name(&clip.captured_at().format("%-I:%M %p").to_string());
+            let new_stem = format!("{stem} · {time}");
+            let ext = clip.path.extension().map(|e| e.to_string_lossy().into_owned());
+            let dir = clip.path.parent();
+            if let (Some(ext), Some(dir)) = (ext, dir) {
+                let to = free_path(dir, &format!("{new_stem}.{ext}"));
+                if to != clip.path && std::fs::rename(&clip.path, &to).is_ok() {
+                    crate::moments::follow(&clip.path, &to);
+                    tags.follow(&clip.path, &to);
+                    cols.follow(&clip.path, &to);
+                    links.follow(&clip.path, &to);
+                    crate::nitro_links::follow(&clip.path, &to);
+                    changed += 1;
+                    continue;
+                }
+            }
+        }
         // Old `clip_…`/`recording_…` names, and the previous migration's
         // `Game - MedalTV…` imported noise names, are re-done with durations.
         let (details, needs_duration) = if let Some(details) = old_auto_details(&stem) {
@@ -509,7 +582,7 @@ pub fn migrate_auto_names(lib: &Path) -> usize {
             continue;
         };
         let duration = if needs_duration { media::probe(&clip.path).ok().map(|i| i.duration) } else { None };
-        let Some(new_stem) = auto_stem(Some(game), details.as_deref(), duration) else { continue };
+        let Some(new_stem) = auto_stem_at(Some(game), details.as_deref(), duration, clip.captured_at()) else { continue };
         if new_stem == stem {
             continue;
         }
@@ -612,14 +685,38 @@ mod tests {
 
     #[test]
     fn titles_and_names() {
+        let at = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap().and_hms_opt(16, 12, 0).unwrap();
+        assert_eq!(auto_stem_at(Some("PushFPS"), None, Some(180.0), at).as_deref(), Some("PushFPS - 3m 00s · 4.12 PM"));
+        assert_ne!(
+            auto_stem_at(Some("PushFPS"), None, Some(180.0), at),
+            auto_stem_at(Some("PushFPS"), None, Some(180.0), at + chrono::Duration::minutes(1))
+        );
         assert_eq!(title_for_stem("clip_2026-10-01_14-51-01"), "14:51:01");
         assert_eq!(title_for_stem("recording_2026-10-01_14-51-01"), "Recording 14:51:01");
         assert_eq!(title_for_stem("screenshot_2026-10-01_14-51-01 (2)"), "Screenshot 14:51:01 (2)");
         assert_eq!(title_for_stem("clip_2026-10-01_14-51-01 (edit)"), "14:51:01 (edit)");
         assert_eq!(title_for_stem("Ace clutch"), "Ace clutch");
+        assert_eq!(title_for_stem("PushFPS - 3m 00s · 4.12 PM"), "PushFPS - 3m 00s · 4:12 PM");
         assert_eq!(title_for_stem("clip_2026-10-01_14-51-01 - 3 kills on Mirage"), "3 kills on Mirage · 14:51:01");
         assert_eq!(title_for_stem("recording_2026-10-01_14-51-01 - Ace on Mirage (edit)"), "Ace on Mirage (edit) · Recording 14:51:01");
         assert_eq!(sanitize_name("14:51:01 (edit)"), "14.51.01 (edit)");
+    }
+
+    #[test]
+    fn old_auto_names_gain_capture_time_once() {
+        let lib = std::env::temp_dir().join(format!("hc-auto-time-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&lib);
+        std::fs::create_dir_all(lib.join("PushFPS")).unwrap();
+        std::fs::write(lib.join("PushFPS").join("PushFPS - 3m 00s.mp4"), b"x").unwrap();
+        assert!(auto_rest_has_duration("3m 00s"));
+        assert!(auto_rest_has_duration("3 kills on Mirage - 1m 30s"));
+        assert!(!auto_rest_has_duration("my favourite clip"));
+        assert_eq!(migrate_auto_names(&lib), 1);
+        let names: Vec<String> = std::fs::read_dir(lib.join("PushFPS")).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+        assert!(names.len() == 1 && names[0].starts_with("PushFPS - 3m 00s · "), "{names:?}");
+        // Already timed: a second run leaves it alone.
+        assert_eq!(migrate_auto_names(&lib), 0);
+        let _ = std::fs::remove_dir_all(&lib);
     }
 
     #[test]

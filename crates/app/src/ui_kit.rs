@@ -121,6 +121,17 @@ pub fn apply_theme(ctx: &egui::Context, _choice: crate::settings::Theme) {
     ctx.request_repaint();
 }
 
+/// Apply Settings → App display preferences (UI scale, text size, high
+/// contrast, reduced motion) and refresh egui's styles for the new text size.
+pub fn apply_display_prefs(ctx: &egui::Context, ui_scale: u16, text_scale: u8, high_contrast: bool, reduce_motion: bool) {
+    ctx.set_zoom_factor(f32::from(ui_scale.clamp(80, 150)) / 100.0);
+    theme::set_font_scale(f32::from(text_scale.clamp(80, 130)) / 100.0);
+    theme::set_high_contrast(high_contrast);
+    theme::set_reduce_motion(reduce_motion);
+    ctx.style_mut_of(egui::Theme::Dark, |style| style_for(style, &theme::DARK));
+    ctx.request_repaint();
+}
+
 /// How far apart two clicks can be and still be a double-click: as the
 /// system has it.
 fn double_click_time() -> f64 {
@@ -290,7 +301,7 @@ pub fn eased_frame<R>(ui: &mut egui::Ui, id: egui::Id, frame: egui::Frame, add: 
         _ => Eased { natural, width, from: natural, to: natural, start: now, pass },
     };
     ctx.data_mut(|d| d.insert_temp(id, next));
-    let h = eased_now(&next, now);
+    let h = if theme::reduce_motion() { natural } else { eased_now(&next, now) };
     if h != natural {
         ctx.request_repaint();
         // A frame inside another: that one follows this one.
@@ -471,7 +482,7 @@ pub fn page(ui: &mut egui::Ui, id: &str, max_width: f32, add: impl FnOnce(&mut e
 
 /// A short line of help: smaller and quieter than what it explains, wrapping.
 pub fn hint(ui: &mut egui::Ui, text: &str) -> Response {
-    let c = theme::pal(ui).text3;
+    let c = theme::pal(ui).text2;
     ui.add(egui::Label::new(theme::text(text, 12.5, W::Regular).color(c)).wrap())
 }
 
@@ -490,6 +501,8 @@ pub enum Kind {
     Live,
     /// A destructive action that isn't the point of the screen: red text.
     DangerText,
+    /// A warning's action: amber text.
+    WarnText,
     /// On, like a toggled tool (snapping on).
     On,
 }
@@ -710,6 +723,7 @@ impl<'a> Btn<'a> {
                 Kind::Stop => (theme::mix(p.rec, Color32::WHITE, hv * 0.12), Color32::WHITE),
                 Kind::Live => (theme::mix(p.stream, Color32::WHITE, hv * 0.12), Color32::WHITE),
                 Kind::DangerText => (theme::fade(p.sel, hv).blend(theme::fade(p.control, if p.dark { 0.0 } else { hv })), p.danger),
+                Kind::WarnText => (theme::fade(p.sel, hv).blend(theme::fade(p.control, if p.dark { 0.0 } else { hv })), p.warn),
                 Kind::On => (p.seg_on, p.text),
             };
             // Not usable now, it keeps its shape, dimmed: still a button, not
@@ -873,13 +887,13 @@ pub fn key_hint(painter: &egui::Painter, left: Pos2, keys: &[String], size: f32,
 pub fn keycaps(ui: &mut egui::Ui, keys: &[String], listening: bool) -> Response {
     let p = theme::pal(ui);
     let font = theme::font(12.5, W::Semibold);
-    // No keys: "Off", as words, not on a key (it isn't one).
+    // No keys: "Set a key", as words, not on a key (it isn't one).
     let off = !listening && keys.is_empty();
     let plain = listening || off;
     let caps: Vec<String> = if listening {
         vec!["Press keys…".into()]
     } else if off {
-        vec!["Off".into()]
+        vec!["Set a key".into()]
     } else {
         keys.iter().map(|k| key_text(std::slice::from_ref(k))).collect()
     };
@@ -970,10 +984,20 @@ impl<'a> From<&'a str> for Seg<'a> {
 /// Space between a [`segmented`] control's edge and its options.
 pub const SEGMENT_PAD: f32 = 2.0;
 
-/// Two to four short choices side by side; the chosen one is a raised pill
+/// Two to four short choices side by side; the chosen one is an accent pill
 /// that slides between them. `full`: the options share the width given.
 /// Returns the option clicked.
 pub fn segmented_opts(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, opts: &[Seg], chosen: usize, full: Option<f32>, enabled: bool) -> Option<usize> {
+    segmented_opts_styled(ui, id, opts, chosen, full, enabled, None)
+}
+
+/// Like [`segmented_opts`], with one option (`danger`) drawn in the danger
+/// colour when chosen (delete for good).
+pub fn segmented_opts_danger(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, opts: &[Seg], chosen: usize, full: Option<f32>, enabled: bool, danger: usize) -> Option<usize> {
+    segmented_opts_styled(ui, id, opts, chosen, full, enabled, Some(danger))
+}
+
+fn segmented_opts_styled(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::Debug, opts: &[Seg], chosen: usize, full: Option<f32>, enabled: bool, danger: Option<usize>) -> Option<usize> {
     let p = theme::pal(ui);
     let font = theme::font(13.0, W::Medium);
     let h = SMALL_H + 2.0 * SEGMENT_PAD;
@@ -1010,12 +1034,18 @@ pub fn segmented_opts(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
         let px = xs[lo] + (xs[hi] - xs[lo]) * f - inner.left();
         let pw = ws[lo] + (ws[hi] - ws[lo]) * f;
         let pill = Rect::from_min_size(Pos2::new(inner.left() + px, inner.top()), vec2(pw, inner.height()));
+        let is_danger = danger == Some(chosen);
+        let accent = if is_danger { p.danger } else { p.primary };
         if p.dark {
             painter.rect_filled(pill.translate(vec2(0.0, 1.0)), 4, Color32::from_black_alpha(56));
         } else {
             painter.rect_filled(pill.translate(vec2(0.0, 1.0)), 4, Color32::from_black_alpha(18));
         }
-        painter.rect_filled(pill, 4, p.seg_on);
+        // Chosen: a clear accent fill and outline (red for a destructive
+        // choice like delete for good).
+        let fill = theme::mix(p.seg_on, accent, if is_danger { 0.32 } else { 0.20 });
+        painter.rect_filled(pill, 4, fill);
+        painter.rect_stroke(pill, 4, Stroke::new(1.5, accent), StrokeKind::Inside);
     }
     let mut clicked = None;
     for (i, o) in opts.iter().enumerate() {
@@ -1024,7 +1054,16 @@ pub fn segmented_opts(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt::De
         crate::demo::mark(ui.ctx(), || format!("button:{}", if o.label.is_empty() { o.tip.unwrap_or("") } else { o.label }), r);
         let hv = theme::toggle(ui.ctx(), resp.id.with("hv"), resp.hovered() && enabled, theme::FAST);
         let on = i == chosen;
-        let color = if on { p.text } else { theme::mix(p.text2, p.text, hv) };
+        if hv > 0.0 && !on {
+            painter.rect_filled(r, 4, theme::fade(p.sel, hv * 0.75));
+        }
+        let color = if on {
+            p.text
+        } else if danger == Some(i) {
+            theme::mix(p.danger, p.text, hv * 0.35)
+        } else {
+            theme::mix(p.text2, p.text, hv)
+        };
         let color = if enabled { color } else { theme::fade(color, 0.55) };
         let label = (!o.label.is_empty()).then(|| ui.painter().layout_no_wrap(o.label.to_owned(), font.clone(), color));
         let icon_g = o.icon.map(|ic| ui.painter().layout_no_wrap(ic.to_owned(), FontId::proportional(14.0), color));
@@ -1643,15 +1682,20 @@ impl<'a> Row<'a> {
                 }
             });
             if let Some(n) = &self.note {
-                ui.add(egui::Label::new(theme::text(n, 12.5, W::Regular).color(if self.warn { p.warn } else { p.text3 })).wrap());
+                if self.warn {
+                    ui.add(egui::Label::new(theme::text(format!("{}  {n}", icon::WARNING), 12.5, W::Regular).color(p.warn)).wrap());
+                } else {
+                    ui.add(egui::Label::new(theme::text(n, 12.5, W::Regular).color(p.text2)).wrap());
+                }
             }
             // Its words in line with the note's (the button's padding
-            // to their left).
+            // to their left). A warning's action is amber like the warning.
             if let Some(go) = self.go {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.add_space(-9.0);
-                    if Btn::ghost(go).trail(icon::CARET_RIGHT).small().show(ui).clicked() {
+                    let b = if self.warn { Btn::new(Kind::WarnText, go) } else { Btn::ghost(go) };
+                    if b.trail(icon::CARET_RIGHT).small().show(ui).clicked() {
                         ui.data_mut(|d| d.insert_temp(egui::Id::new(("row_go", self.label)), true));
                     }
                 });
@@ -1861,6 +1905,9 @@ const FOCUS_RINGS: [(f32, usize); 2] = [(0.45, 6), (1.0, 8)];
 /// How far something that appeared at `born` (egui time) is into coming
 /// into focus: 0 to 1, not eased (see [`focus_in`]).
 pub fn focus_since(ctx: &egui::Context, born: f64) -> f32 {
+    if theme::reduce_motion() {
+        return 1.0;
+    }
     let x = ((ctx.input(|i| i.time) - born) as f32 / FOCUS_SECS).clamp(0.0, 1.0);
     if x < 1.0 {
         ctx.request_repaint();
@@ -2352,7 +2399,7 @@ impl ValueField<'_> {
             text = number_typing(&text, point, minus);
             let resp = edited.response.response.clone().on_hover_text(self.hint).on_hover_cursor(egui::CursorIcon::Text);
             if !self.unit.is_empty() {
-                ui.painter().text(Pos2::new(field.left() + input_w + 2.0, rect.center().y), Align2::LEFT_CENTER, self.unit, font, p.text3);
+                ui.painter().text(Pos2::new(field.left() + input_w + 2.0, rect.center().y), Align2::LEFT_CENTER, self.unit, font, p.text2);
             }
             if box_resp.clicked() {
                 resp.request_focus();
@@ -2577,7 +2624,7 @@ impl ChoiceField<'_> {
         // elsewhere puts the menu back on its own).
         let typed: Option<u32> = ui.data(|d| d.get_temp(typed_key));
         let custom = self.custom.as_ref().filter(|_| now.is_none() || typed == Some(number));
-        let unit = custom.map(|c| ui.painter().layout_no_wrap(c.unit.to_owned(), theme::font(12.5, W::Regular), p.text3));
+        let unit = custom.map(|c| ui.painter().layout_no_wrap(c.unit.to_owned(), theme::font(12.5, W::Regular), p.text2));
         let menu_w = if custom.is_some() { CHOICE_CUSTOM_W } else { self.width };
         let width = menu_w + unit.as_ref().map_or(0.0, |g| CHOICE_BOX_W + g.size().x + 6.0 * 2.0);
         let label = match (custom, now.and_then(|i| self.choices.get(i))) {
@@ -2594,7 +2641,7 @@ impl ChoiceField<'_> {
                     out = Some(Chosen::Number(v));
                 }
                 let (r, _) = ui.allocate_exact_size(unit.size(), Sense::hover());
-                ui.painter().galley(r.min, unit, p.text3);
+                ui.painter().galley(r.min, unit, p.text2);
             }
             let r = select(ui, &label, menu_w);
             menu_popup(&r, false, self.width.max(200.0), |ui| {
@@ -2662,7 +2709,7 @@ pub fn size_field(ui: &mut egui::Ui, id: &str, (w, h): (u32, u32), ws: std::ops:
             let nh = typed_side(v, h, &hs);
             out = Some((keep.map_or(w, |shape| following_side(nh as f64 * shape, &ws)), nh));
         }
-        ui.label(theme::text("px", 12.5, W::Regular).color(p.text3));
+        ui.label(theme::text("px", 12.5, W::Regular).color(p.text2));
         let (glyph, tip) = if keep.is_some() {
             (icon::LINK_SIMPLE_HORIZONTAL, "The shape's kept: changing one changes the other. Click to set them on their own.")
         } else {

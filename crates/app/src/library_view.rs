@@ -162,7 +162,7 @@ impl App {
                         }
                     });
                 } else {
-                    let r = Btn::ghost(sort.label()).with_icon(icon::ARROWS_DOWN_UP).small().id("lib_sort").show(ui);
+                    let r = Btn::normal(sort.label()).with_icon(icon::ARROWS_DOWN_UP).trail(icon::CARET_DOWN).small().id("lib_sort").show(ui);
                     ui_kit::menu_popup(&r, true, 200.0, |ui| {
                         for s in LibrarySort::ALL {
                             if Item::new(s.label()).check(sort == s).show(ui).clicked() {
@@ -170,7 +170,14 @@ impl App {
                             }
                         }
                     });
-                    if days.len() > 1 && Btn::ghost(fold_label).small().id("lib_fold").show(ui).clicked() {
+                    if days.len() > 1
+                        && Btn::normal(fold_label)
+                            .with_icon(if all_folded { icon::ARROWS_OUT_SIMPLE } else { icon::ARROWS_IN_SIMPLE })
+                            .small()
+                            .id("lib_fold")
+                            .show(ui)
+                            .clicked()
+                    {
                         app.folded.set_all(&days, !all_folded);
                     }
                 }
@@ -455,7 +462,7 @@ impl App {
         let (clips, shots) = self.shown.found;
         let kind = self.library_kind;
         if kind == ShowKind::All && (clips == 0 || shots == 0) {
-            ui.label(theme::text(count, 13.5, W::Regular).color(theme::pal(ui).text3));
+            ui.label(theme::text(count, 13.5, W::Regular).color(theme::pal(ui).text2));
             return None;
         }
         let mut action = None;
@@ -576,7 +583,7 @@ impl App {
                 ui.add_space(2.0);
                 ui.horizontal(|ui| {
                     ui.add_space(8.0);
-                    ui.add(egui::Label::new(theme::text("Keep your best clips together, like “Ace clutches”. Drag clips here.", 12.0, W::Regular).color(p.text3)).wrap());
+                    ui.add(egui::Label::new(theme::text("Keep your best clips together, like “Ace clutches”. Drag clips here.", 12.0, W::Regular).color(p.text2)).wrap());
                 });
             }
             if !self.shown.tags.is_empty() || matches!(self.library_filter, Filter::Tag(_)) {
@@ -638,6 +645,7 @@ impl App {
         }
         if on > 0.0 {
             ui.painter().rect_filled(rect, ui_kit::RADIUS, theme::fade(p.sb_sel, on));
+            ui.painter().rect_stroke(rect, ui_kit::RADIUS, Stroke::new(1.0, theme::fade(p.primary, 0.6 * on)), StrokeKind::Inside);
         }
         if drop_here {
             ui.painter().rect_stroke(rect, ui_kit::RADIUS, Stroke::new(1.5, p.text), StrokeKind::Inside);
@@ -888,10 +896,10 @@ impl App {
                 let key = self.shortcut_keys(crate::settings::ShortcutAction::Screenshot).map(|k| ui_kit::key_text(&k));
                 let hint = match key {
                     Some(key) if shots => format!("Press {key} in a game to take one."),
-                    None if shots => "Choose a key for them in Settings, under Shortcuts.".to_owned(),
+                    None if shots => "Set a key for them in Settings, under Shortcuts.".to_owned(),
                     _ => "Show all to see everything here.".to_owned(),
                 };
-                ui.label(theme::text(hint, 13.5, W::Regular).color(p.text3));
+                ui.label(theme::text(hint, 13.5, W::Regular).color(p.text2));
                 ui.add_space(10.0);
                 if Btn::normal("Show all").small().show(ui).clicked() {
                     self.library_kind = ShowKind::All;
@@ -1132,16 +1140,68 @@ impl App {
         }
 
         let mut action = None;
-        if self.tags.is_favorite(&clip.path) {
-            let r = pill(&painter, thumb_rect.left_top() + vec2(7.0, 7.0), Align2::LEFT_TOP, icon::HEART);
+        let modifiers = ui.input(|i| i.modifiers);
+        let bottom = Pos2::new(thumb_rect.left() + 7.0, thumb_rect.bottom() - 7.0);
+        let row_limit = thumb_rect.right() - 56.0;
+        let text_w = |text: &str| painter.layout_no_wrap(text.to_owned(), theme::font(11.5, W::Semibold), Color32::WHITE).size().x + 12.0;
+        let mut left = bottom.x;
+        // Badges are always visible on the picture's bottom edge: favorite,
+        // Nitro share with its expiry, and tags (first two, then +N).
+        let tags = self.tags.tags_of(&clip.path);
+        if self.tags.is_favorite(&clip.path) && left + 24.0 <= row_limit {
+            let heart = icon::HEART;
+            let r = pill(&painter, Pos2::new(left, bottom.y), Align2::LEFT_BOTTOM, heart);
+            left = r.right() + 5.0;
             if ui.interact(r, resp.id.with("favorite"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text("Favorite: click to remove").clicked() {
                 action = Some(Action::ToggleFavorite(vec![clip.path.clone()]));
             }
         }
-        let modifiers = ui.input(|i| i.modifiers);
-        // Shared with a link: "Shared", bottom left, in words (a link mark
-        // alone was easy to miss), opening its dialog. Uploading for one, or
-        // a new version under it: how far, and a bar along the bottom.
+        // A Nitro share link, with its remaining time, opening the shared
+        // clips dialog; shown even when the upstream link block is skipped.
+        if render.is_none()
+            && !image
+            && let Some(saved) = self.nitro.saved_links.iter().find(|e| std::path::Path::new(&e.clip) == clip.path.as_path()).cloned()
+        {
+            let now = crate::nitro_links::now_unix();
+            let full = format!("{} Shared · {}", icon::LINK, crate::nitro_links::expiry_label(saved.expires_at, now));
+            let compact = format!("{} {}", icon::LINK, crate::nitro_links::expiry_short(saved.expires_at, now));
+            let short = format!("{} Shared", icon::LINK);
+            let text = if left + text_w(&full) <= row_limit {
+                full
+            } else if left + text_w(&compact) <= row_limit {
+                compact
+            } else if left + text_w(&short) <= row_limit {
+                short
+            } else {
+                String::new()
+            };
+            if !text.is_empty() {
+                let r = pill(&painter, Pos2::new(left, bottom.y), Align2::LEFT_BOTTOM, &text);
+                left = r.right() + 5.0;
+                if ui
+                    .interact(r, resp.id.with("nitro_link"), Sense::click())
+                    .on_hover_cursor(egui::CursorIcon::PointingHand)
+                    .on_hover_text(crate::nitro_links::saved_tip(&saved))
+                    .clicked()
+                {
+                    action = Some(Action::OpenNitroLinks);
+                }
+            }
+        }
+        if !tags.is_empty() {
+            let all: String = tags.iter().map(|t| format!("#{t}")).collect::<Vec<_>>().join("  ");
+            let full = if tags.len() == 1 { format!("{} #{}", icon::TAG, tags[0]) } else { format!("{} {}", icon::TAG, tags.len()) };
+            let compact = format!("{} {}", icon::TAG, tags.len());
+            let text = if left + text_w(&full) <= row_limit { full } else if left + text_w(&compact) <= row_limit { compact } else { String::new() };
+            if !text.is_empty() {
+                let r = pill(&painter, Pos2::new(left, bottom.y), Align2::LEFT_BOTTOM, &text);
+                left = r.right() + 5.0;
+                ui.interact(r, resp.id.with("tags"), Sense::hover()).on_hover_text(&all);
+            }
+        }
+        // Shared with a link: "Shared", in words (a link mark alone was easy
+        // to miss), opening its dialog. Uploading for one, or a new version
+        // under it: how far, and a bar along the bottom.
         if render.is_none() && !image {
             use crate::links::LinkState;
             let pct = |f: f32| ((f * 100.0) as u32).min(99);
@@ -1162,9 +1222,10 @@ impl App {
                 painter.rect_filled(bar, 0, Color32::from_white_alpha(46));
                 painter.rect_filled(Rect::from_min_max(bar.min, Pos2::new(bar.left() + bar.width() * f, bar.bottom())), 0, Color32::WHITE);
             }
-            let mut left = thumb_rect.left() + 7.0;
-            if let Some((text, tip)) = mark {
-                let r = pill(&painter, thumb_rect.left_bottom() + vec2(7.0, -7.0), Align2::LEFT_BOTTOM, &text);
+            if let Some((text, tip)) = mark
+                && left + text_w(&text) <= row_limit
+            {
+                let r = pill(&painter, Pos2::new(left, bottom.y), Align2::LEFT_BOTTOM, &text);
                 left = r.right() + 5.0;
                 if ui.interact(r, resp.id.with("link"), Sense::click()).on_hover_cursor(egui::CursorIcon::PointingHand).on_hover_text(tip).clicked() {
                     if existing_link {
@@ -1175,9 +1236,12 @@ impl App {
             // With cloud storage, only what isn't as usual: going up or coming
             // down (how far, and a bar), waiting, or not backed up (why).
             if let Some(m) = self.cloud_mark(clip) {
-                let at = Pos2::new(left, thumb_rect.bottom() - 7.0);
-                let r = pill_marked(&painter, at, Align2::LEFT_BOTTOM, m.glyph, if m.warn { p.warn } else { Color32::WHITE }, &m.words);
-                ui.interact(r, resp.id.with("cloud"), Sense::hover()).on_hover_text(m.tip);
+                let at = Pos2::new(left, bottom.y);
+                if left + text_w(&m.words) <= row_limit {
+                    let r = pill_marked(&painter, at, Align2::LEFT_BOTTOM, m.glyph, if m.warn { p.warn } else { Color32::WHITE }, &m.words);
+                    left = r.right() + 5.0;
+                    ui.interact(r, resp.id.with("cloud"), Sense::hover()).on_hover_text(m.tip);
+                }
                 if let Some(f) = m.progress {
                     let bar = Rect::from_min_max(Pos2::new(thumb_rect.left(), thumb_rect.bottom() - 3.0), thumb_rect.max);
                     painter.rect_filled(bar, 0, Color32::from_white_alpha(46));
@@ -1186,6 +1250,7 @@ impl App {
                 }
             }
         }
+        let _ = left;
         // Selection circle: always while selecting, on hover otherwise.
         let show_check = theme::toggle(&ctx, resp.id.with("chk"), (hovered || selecting) && render.is_none(), theme::FAST);
         if show_check > 0.0 {
@@ -1248,22 +1313,22 @@ impl App {
         // Its size, and in brackets, quieter, all it takes on the disk when
         // more is kept beside it (an edited clip's original): "2 MB (7 MB)".
         let mut size = egui::text::LayoutJob::default();
-        size.append(&clip.human_size(), 0.0, egui::TextFormat::simple(theme::font(12.5, W::Regular), p.text3));
+        size.append(&clip.human_size(), 0.0, egui::TextFormat::simple(theme::font(12.5, W::Regular), p.text2));
         if clip.kept_bytes > 0 {
-            size.append(&format!(" ({})", clips::human_bytes(clip.size_bytes + clip.kept_bytes)), 0.0, egui::TextFormat::simple(theme::font(12.5, W::Regular), theme::fade(p.text3, 0.65)));
+            size.append(&format!(" ({})", clips::human_bytes(clip.size_bytes + clip.kept_bytes)), 0.0, egui::TextFormat::simple(theme::font(12.5, W::Regular), theme::fade(p.text2, 0.65)));
         }
         let size_g = painter.layout_job(size);
         let game_w = (rect.right() - mx - size_g.size().x - 18.0).max(20.0);
-        let game_g = painter.layout_job(ui_kit::single_line_job(&game, theme::font(12.5, W::Regular), p.text3, game_w));
+        let game_g = painter.layout_job(ui_kit::single_line_job(&game, theme::font(12.5, W::Regular), p.text2, game_w));
         let gy = meta_y + 7.5 - game_g.size().y / 2.0;
         let gw = game_g.size().x;
         elided_tip(ui, &game_g, Pos2::new(mx, gy), "game", &game);
-        painter.galley(Pos2::new(mx, gy), game_g, p.text3);
+        painter.galley(Pos2::new(mx, gy), game_g, p.text2);
         mx += gw + 7.0;
-        painter.circle_filled(Pos2::new(mx, meta_y + 8.0), 1.5, theme::fade(p.text3, 0.6));
+        painter.circle_filled(Pos2::new(mx, meta_y + 8.0), 1.5, theme::fade(p.text2, 0.6));
         mx += 7.0;
         let size_rect = Rect::from_min_size(Pos2::new(mx, gy), size_g.size());
-        painter.galley(size_rect.min, size_g, p.text3);
+        painter.galley(size_rect.min, size_g, p.text2);
         let when = clip.captured_at().format("Saved %-d %B at %H:%M").to_string();
         let size_tip = if clip.kept_bytes > 0 {
             format!(
@@ -1634,6 +1699,7 @@ impl App {
             }
             Action::Share(p, choice) => self.share(frame, p, choice),
             Action::OpenLink(p) => self.open_link_dialog(p),
+            Action::OpenNitroLinks => self.nitro.links_open = true,
             // Only what's here goes out: a clip only in the cloud is a
             // Download away (the button's on the toast).
             Action::DragOut(files, preview) => {
@@ -1776,7 +1842,7 @@ fn day_header(ui: &mut egui::Ui, label: &str, clips: usize, shots: usize, folded
     let id = ui.id().with(("day", label));
     let lg = ui.painter().layout_no_wrap(label.to_owned(), theme::font(14.5, W::Semibold), p.text);
     let count = count_words(clips - shots, shots);
-    let cg = ui.painter().layout_no_wrap(count, theme::font(13.0, W::Regular), p.text3);
+    let cg = ui.painter().layout_no_wrap(count, theme::font(13.0, W::Regular), p.text2);
     let w = 18.0 + lg.size().x + 8.0 + cg.size().x;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, DAY_H), Sense::click());
     let turn = theme::toggle(ui.ctx(), id.with("turn"), folded, theme::NORMAL);
@@ -1788,7 +1854,7 @@ fn day_header(ui: &mut egui::Ui, label: &str, clips: usize, shots: usize, folded
     let pts = vec![c + rot(vec2(-4.0, -2.0)), c + rot(vec2(0.0, 2.0)), c + rot(vec2(4.0, -2.0))];
     ui.painter().add(egui::Shape::line(pts, Stroke::new(1.6, theme::mix(p.text3, p.text, hv))));
     ui.painter().galley(Pos2::new(rect.left() + 18.0, rect.center().y - lg.size().y / 2.0), lg.clone(), p.text);
-    ui.painter().galley(Pos2::new(rect.left() + 18.0 + lg.size().x + 8.0, rect.center().y - cg.size().y / 2.0 + 1.0), cg, p.text3);
+    ui.painter().galley(Pos2::new(rect.left() + 18.0 + lg.size().x + 8.0, rect.center().y - cg.size().y / 2.0 + 1.0), cg, p.text2);
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 

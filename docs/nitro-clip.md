@@ -15,6 +15,7 @@ used as this fork's branding.
 | Share to Nitro (`clips.nitrocmd.app`) | written; built/tested on the gaming PC | written; CI build/tests, not run | written; CI build/tests, not run |
 | Auto-updates from fork releases | written; Velopack from fork releases | code points at fork releases; no macOS artifacts published | code points at fork releases; no Linux artifacts published |
 | NitroWake voice commands (`wake/`) | written; unit/self-tests and run on the gaming PC (Windows SAPI/System.Speech) | not provided | not provided |
+| Visual legibility/accessibility refresh | written; release cross-build, not run | written; compiled, not run | written; built and checked under Xvfb |
 
 ## What changed from upstream
 
@@ -59,22 +60,38 @@ used as this fork's branding.
   titles; chat/desktop apps like RustCord are never treated as games, and an
   open game stays recognised while alt-tabbed.
 - **Built-in clip names.** Saved clips are automatically named
-  `Game - detail - length` (`Counter-Strike 2 - 3 kills on Mirage - 0m 30s`,
-  `osu! - 412pp ... - 1m 05s`) or `Game - length` (`Geometry Dash - 1m 05s`,
-  `Desktop - 54s`). There is no setting or page for it; older
-  `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…` names are migrated once on launch,
-  and custom names stay untouched. Collections, moments, tags, shared links
-  and saved Nitro links follow renamed files.
+  `Game - detail - length · time` (`Counter-Strike 2 - 3 kills on Mirage -
+  1m 30s · 4:12 PM`, `osu! - 412pp ... - 1m 05s · 4:12 PM`) or `Game -
+  length · time` (`Geometry Dash - 1m 05s · 4:12 PM`, `Desktop - 54s · 4:12
+  PM`), so same-game/same-length clips don't collide. There is no setting or
+  page for it; older `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…` names, and
+  existing auto-names without a time, are migrated once on launch, and custom
+  names stay untouched. Collections, moments, tags, shared links and saved
+  Nitro links follow renamed files.
+- **Readability and accessibility.** Backgrounds blur across the whole window
+  and pick Light/Medium/Strong dimming from average brightness (with a
+  contrast warning in Settings → App); cards are more opaque and secondary
+  text is brighter. Settings → App adds interface scale 90–125%, text size,
+  high contrast and reduced motion. Selected options get an accent fill and
+  outline (red for destructive "Delete for good", with a first-time warning);
+  warnings use amber/icon/action styling; sticky headers have a backdrop;
+  library sort/collapse are filled controls and cards show favorite, tag and
+  Nitro-share badges with expiry. Stopping clipping with buffered footage asks
+  first; voice samples are off by default, show their location and have Delete
+  all; legacy `…/Hasteclip` folders get a one-time move offer; game icons fall
+  back to the executable. On Windows NitroClip excludes its own window from
+  captures and reports its maximize button for Windows 11 snap layouts.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.
 - **License gate robustness.** Terminal license refusals (invalid/revoked/
   expired key, device limit/mismatch, blacklist, security/update refusal) lock
   the app; rate limits, gateway/5xx, malformed/undecodable replies and unknown
-  errors retry as transport failures. A successful check writes a key-hash-only
-  offline grace stamp valid for 7 days, so offline launches keep working while
-  retrying; a terminal refusal clears it. The legacy plaintext license file is
-  removed during migration. See the privacy note in
+  errors retry as transport failures. A successful check saves a server-signed
+  Ed25519 offline lease (pinned host key; key hash, device id/hwid and license
+  expiry bound, valid up to 7 days), so offline launches keep working while
+  retrying; a terminal refusal clears it. The old unsigned stamp and legacy
+  plaintext license file are removed. See the privacy note in
   [README.md](../README.md#privacy-what-nitroclip-sends).
 - **NitroWake.** Bundled Windows-only listener (`wake/`, .NET 9
   System.Speech, offline) bundled in the installer/portable zip and started

@@ -1698,6 +1698,9 @@ pub struct RecordSettings {
     pub container: Container,
     pub rate_control: RateControl,
     pub output_dir: PathBuf,
+    /// Asked once whether to move clips from a legacy `…/Hasteclip` folder
+    /// to the new default after upgrading.
+    pub clips_location_asked: bool,
     /// Save each clip in a folder named after the game it's of (`osu!/`,
     /// `Desktop/` when there's no game), shown as categories in the library.
     pub folder_per_game: bool,
@@ -1711,6 +1714,16 @@ pub struct RecordSettings {
     pub background_image: String,
     /// How much the picture is dimmed, in percent.
     pub background_dim: u8,
+    /// Pick the default dimming from the picture's average brightness.
+    pub background_auto_dim: bool,
+    /// Interface scale in percent (Settings → App → Interface scale).
+    pub ui_scale: u16,
+    /// Text size in percent (Settings → App → Text size).
+    pub text_scale: u8,
+    /// Stronger surfaces and brighter text for legibility.
+    pub high_contrast: bool,
+    /// Turn off sliding/fading animations.
+    pub reduce_motion: bool,
     /// Closing the window keeps HasteClip running in the tray (where
     /// there is one) instead of quitting.
     pub close_to_tray: bool,
@@ -1846,6 +1859,7 @@ impl Default for RecordSettings {
             container: Container::Mp4,
             rate_control: RateControl::Cbr,
             output_dir: default_output_dir(),
+            clips_location_asked: false,
             folder_per_game: true,
             game_folders: Default::default(),
             delete_permanently: false,
@@ -1863,6 +1877,11 @@ impl Default for RecordSettings {
             theme: Theme::Dark,
             background_image: String::new(),
             background_dim: 60,
+            background_auto_dim: true,
+            ui_scale: 100,
+            text_scale: 100,
+            high_contrast: false,
+            reduce_motion: false,
             close_to_tray: true,
             start_in_tray: true,
             close_asked: false,

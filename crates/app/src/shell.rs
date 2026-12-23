@@ -141,6 +141,91 @@ pub fn page_edge(painter: &egui::Painter, page: Rect, color: Color32) {
     painter.add(egui::Shape::line(points, Stroke::new(1.0, color)));
 }
 
+/// Windows: exclude our own window from screen capture (Windows 10 2004+),
+/// so desktop clips never contain NitroClip's window or the license screen.
+#[cfg(target_os = "windows")]
+pub fn exclude_from_capture(window: &impl raw_window_handle::HasWindowHandle) {
+    use std::sync::atomic::{AtomicIsize, Ordering};
+    use windows::Win32::Foundation::HWND;
+    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
+    static DONE: AtomicIsize = AtomicIsize::new(0);
+    let Ok(handle) = window.window_handle() else { return };
+    let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let raw = h.hwnd.get();
+    if DONE.load(Ordering::Relaxed) == raw {
+        return;
+    }
+    // SAFETY: `raw` is our live top-level window.
+    if unsafe { SetWindowDisplayAffinity(HWND(raw as *mut _), WDA_EXCLUDEFROMCAPTURE) }.is_ok() {
+        DONE.store(raw, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn exclude_from_capture(_window: &impl raw_window_handle::HasWindowHandle) {}
+
+/// Windows: report the custom title bar's maximize button as `HTMAXBUTTON`
+/// so Windows 11 snap layouts open when hovering it; clicks and double-clicks
+/// toggle maximize/restore here because Windows treats HTMAXBUTTON as
+/// non-client. `ppp` is the UI scale in pixels per point (0 disables, e.g.
+/// fullscreen with no title bar).
+#[cfg(target_os = "windows")]
+pub fn titlebar_snap(window: &impl raw_window_handle::HasWindowHandle, ppp: f32) {
+    use std::sync::atomic::{AtomicIsize, AtomicU32, Ordering};
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+    use windows::Win32::Graphics::Gdi::ScreenToClient;
+    use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        GetClientRect, HTMAXBUTTON, IsZoomed, SC_MAXIMIZE, SC_RESTORE, SendMessageW, WM_NCHITTEST, WM_NCLBUTTONDBLCLK, WM_NCLBUTTONDOWN,
+        WM_SYSCOMMAND,
+    };
+    static INSTALLED: AtomicIsize = AtomicIsize::new(0);
+    static HIT_SCALE_BITS: AtomicU32 = AtomicU32::new(0);
+    HIT_SCALE_BITS.store(ppp.max(0.0).to_bits(), Ordering::Relaxed);
+    unsafe extern "system" fn proc(hwnd: HWND, msg: u32, wparam: WPARAM, lparam: LPARAM, _id: usize, _data: usize) -> LRESULT {
+        // SAFETY: Windows calls this on the window's own thread for our live
+        // top-level window.
+        unsafe {
+            let ppp = f32::from_bits(HIT_SCALE_BITS.load(Ordering::Relaxed));
+            if msg == WM_NCHITTEST && ppp > 0.0 {
+                let mut pt = POINT { x: (lparam.0 & 0xffff) as i16 as i32, y: ((lparam.0 >> 16) & 0xffff) as i16 as i32 };
+                let _ = ScreenToClient(hwnd, &mut pt);
+                let mut rc = RECT::default();
+                let _ = GetClientRect(hwnd, &mut rc);
+                let cx = rc.right as f32 - 38.0 * ppp;
+                let cy = 17.0 * ppp;
+                if pt.x as f32 >= cx - 14.0 * ppp
+                    && pt.x as f32 <= cx + 14.0 * ppp
+                    && pt.y as f32 >= 0.0
+                    && pt.y as f32 <= 34.0 * ppp
+                {
+                    return LRESULT(HTMAXBUTTON as isize);
+                }
+            } else if msg == WM_NCLBUTTONDBLCLK && wparam.0 as u32 == HTMAXBUTTON {
+                return LRESULT(0);
+            } else if msg == WM_NCLBUTTONDOWN && wparam.0 as u32 == HTMAXBUTTON {
+                let cmd = if IsZoomed(hwnd).as_bool() { SC_RESTORE } else { SC_MAXIMIZE };
+                let _ = SendMessageW(hwnd, WM_SYSCOMMAND, Some(WPARAM(cmd as usize)), Some(LPARAM(0)));
+                return LRESULT(0);
+            }
+            DefSubclassProc(hwnd, msg, wparam, lparam)
+        }
+    }
+    let Ok(handle) = window.window_handle() else { return };
+    let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else { return };
+    let raw = h.hwnd.get();
+    if INSTALLED.load(Ordering::Relaxed) == raw {
+        return;
+    }
+    // SAFETY: our live top-level window, on its own UI thread.
+    if unsafe { SetWindowSubclass(HWND(raw as *mut _), Some(proc), 2, 0) }.as_bool() {
+        INSTALLED.store(raw, Ordering::Relaxed);
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn titlebar_snap(_window: &impl raw_window_handle::HasWindowHandle, _ppp: f32) {}
+
 /// Windows: the title bar in `caption` (the rail's colour, or the page's
 /// where there's no rail) with the app's text colour, so it reads as part of
 /// the window. Runs every frame; only tells Windows when something changed.
@@ -634,7 +719,7 @@ impl App {
                 }
             }
             match stop {
-                Some(Mode::ReplayBuffer) => self.stop_clipping(),
+                Some(Mode::ReplayBuffer) => self.request_stop_clipping(),
                 Some(Mode::Record) => self.stop_recording(),
                 Some(Mode::Stream) => self.end_stream(),
                 None => {}
@@ -687,7 +772,12 @@ impl App {
         };
         let key = keys.map(|k| format!("  {}", ui_kit::key_text(&k))).unwrap_or_default();
         let resp = if enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp };
-        resp.on_hover_text(format!("{what}{key}")).clicked() && enabled
+        let tip = if mode == Mode::ReplayBuffer {
+            format!("{what} — discards up to {} of unsaved buffered footage{key}", crate::settings_ui::length_words(self.settings.replay_seconds))
+        } else {
+            format!("{what}{key}")
+        };
+        resp.on_hover_text(tip).clicked() && enabled
     }
 
     /// The recorder's ∨: the other things to start or stop now, how the
@@ -707,8 +797,15 @@ impl App {
         };
         // Starting clipping is the action itself while nothing runs.
         if state.clipping {
-            if Item::new("Stop clipping").icon(egui_phosphor::fill::STOP).keys(self.shortcut_keys(A::ToggleBuffer)).show(ui).clicked() {
-                self.stop_clipping();
+            let kept = crate::settings_ui::length_words(self.settings.replay_seconds);
+            if Item::new("Stop clipping")
+                .icon(egui_phosphor::fill::STOP)
+                .keys(self.shortcut_keys(A::ToggleBuffer))
+                .tip(format!("Discards up to {kept} of unsaved buffered footage"))
+                .show(ui)
+                .clicked()
+            {
+                self.request_stop_clipping();
             }
         } else if !state.idle() && Item::new("Start clipping").icon(egui_phosphor::fill::TIMER).keys(self.shortcut_keys(A::ToggleBuffer)).show(ui).clicked() {
             self.start_replay_buffer();
@@ -848,6 +945,15 @@ impl App {
     pub(crate) fn page_head_folding(&mut self, ui: &mut egui::Ui, title: &str, left: impl FnOnce(&mut Self, &mut egui::Ui, bool)) {
         let p = theme::pal(ui);
         let rect = Rect::from_min_size(ui.cursor().min, vec2(ui.available_width(), HEAD_H));
+        // The heading strip sits above scrolling content: a blurred/solid
+        // band with a hairline keeps text from colliding with what scrolls
+        // underneath it.
+        let showing_bg = crate::background::shown(ui.ctx());
+        let strip = if showing_bg { theme::fade(p.raise, 0.96) } else { p.base };
+        if !crate::background::paint_surface(ui.ctx(), ui.painter(), rect, 0.0, strip) {
+            ui.painter().rect_filled(rect, 0, strip);
+        }
+        ui.painter().hline(rect.x_range(), rect.bottom() - 0.5, Stroke::new(1.0, if showing_bg { p.line2 } else { p.line }));
         drag_window_area(ui, rect, "page_head");
         ui.allocate_ui_with_layout(rect.size(), egui::Layout::left_to_right(egui::Align::Center), |ui| {
             ui.set_min_height(HEAD_H);
@@ -1170,7 +1276,7 @@ pub fn window_titlebar(ui: &mut egui::Ui) {
         let hov = resp.hovered();
         let radius = if hov { 8.0 } else { 7.0 };
         ui.painter().circle_filled(c, radius, if hov { theme::mix(color, Color32::WHITE, 0.16) } else { color });
-        let glyph = Color32::from_rgba_unmultiplied(24, 10, 18, if hov { 230 } else { 185 });
+        let glyph = Color32::from_rgba_unmultiplied(24, 10, 18, if hov { 255 } else { 230 });
         let stroke = Stroke::new(1.4, glyph);
         match kind {
             0 => {

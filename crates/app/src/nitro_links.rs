@@ -257,6 +257,53 @@ pub fn set_manage_url(id: &str, url: &str) {
     }
 }
 
+/// How a saved Nitro link's expiry reads on a card: "30d left", "5h left",
+/// "expired" or "no expiry".
+pub fn expiry_label(expires_at: Option<i64>, now: i64) -> String {
+    let Some(end) = expires_at else { return "no expiry".to_owned() };
+    let left = end - now;
+    if left <= 0 {
+        return "expired".to_owned();
+    }
+    let secs = left as u64;
+    if secs >= 86_400 {
+        format!("{}d left", secs.div_ceil(86_400))
+    } else if secs >= 3_600 {
+        format!("{}h left", secs.div_ceil(3_600))
+    } else {
+        format!("{}m left", secs.div_ceil(60))
+    }
+}
+
+/// Compact expiry for narrow cards: "30d", "5h", "12m", "expired", "never".
+pub fn expiry_short(expires_at: Option<i64>, now: i64) -> String {
+    let Some(end) = expires_at else { return "never".to_owned() };
+    let left = end - now;
+    if left <= 0 {
+        return "expired".to_owned();
+    }
+    let secs = left as u64;
+    if secs >= 86_400 {
+        format!("{}d", secs.div_ceil(86_400))
+    } else if secs >= 3_600 {
+        format!("{}h", secs.div_ceil(3_600))
+    } else {
+        format!("{}m", secs.div_ceil(60))
+    }
+}
+
+/// The tooltip for a saved Nitro link: its public URL and when it expires.
+pub fn saved_tip(e: &SavedLink) -> String {
+    let state = if e.expires_at.is_some_and(|x| x <= now_unix()) {
+        format!("Expired {}", fmt_date(e.expires_at.unwrap_or(0)))
+    } else if let Some(x) = e.expires_at {
+        format!("Expires {}", fmt_date(x))
+    } else {
+        "No expiry".to_owned()
+    };
+    format!("{}\nShared to Nitro · {state}\nClick to manage shared clips", e.page_url())
+}
+
 pub fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
 }

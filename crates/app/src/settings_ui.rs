@@ -75,10 +75,10 @@ impl Pane {
             Pane::Video => f::VIDEO_CAMERA,
             Pane::Streaming => f::BROADCAST,
             Pane::Clips => f::FOLDER_SIMPLE,
-            Pane::Shortcuts => f::KEYBOARD,
+            Pane::Shortcuts => f::KEY,
             #[cfg(target_os = "macos")]
             Pane::Permissions => f::SHIELD_CHECK,
-            Pane::App => f::APP_WINDOW,
+            Pane::App => f::PALETTE,
         }
     }
 
@@ -120,14 +120,14 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "File" => f.shows(CODEC_WORDS) || f.shows(QUALITY_WORDS) || f.shows(ENCODER_WORDS) || f.shows(FORMAT_WORDS),
         "Capture" => SCREEN_CAPTURE && f.shows(SCREEN_CAPTURE_WORDS),
         "Streaming" => capture::STREAMING && f.shows(STREAM_WORDS),
-        "Clips" => f.shows(&["clips folder", "location", "directory", "folder per game", "delete", "trash", "permanently", "output", "recycle"]),
+        "Clips" => f.shows(&["clips folder", "location", "directory", "folder per game", "delete", "trash", "permanently", "output", "recycle", "bin"]),
         "Screenshots" => capture::SCREENSHOTS && f.shows(&["screenshots", "take a screenshot", "shortcut", "hotkey", "format", "png", "jpg", "jpeg", "copy", "clipboard", "paste", "keyboard"]),
         "Saved sound" => f.shows(&["play a sound when a clip is saved", "sound", "volume", "record the sound", "in clip", "add your own"]),
         "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings"]),
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
-        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence", "notifications", "overlay", "on-screen", "indicator"]),
+        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "dimming", "readability", "contrast", "scale", "text size", "font", "motion", "animation", "accessibility", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence", "notifications", "overlay", "on-screen", "indicator"]),
         "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
         _ => false,
     }
@@ -162,6 +162,7 @@ impl App {
             let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
             self.settings_panel(&mut panel_ui, &f);
         }
+        self.confirm_delete_permanently_dialog(ui.ctx());
         self.reset_dialog(ui.ctx());
     }
 
@@ -358,26 +359,30 @@ impl App {
                 l.row(Row::new("Start clipping when NitroClip opens"), |ui| ui_kit::switch(ui, &mut self.settings.auto_start_buffer));
             }
             if f.shows(STEAM_WORDS) {
-                l.row(Row::new("Pause while Steam records").tip("Pause while Steam records", STEAM_TIP).note(self.steam_note()), |ui| ui_kit::switch(ui, &mut self.settings.pause_for_steam));
+                let (note, warn) = self.steam_note();
+                l.row(Row::new("Pause while Steam records").tip("Pause while Steam records", STEAM_TIP).note(note).warn(warn).go(warn.then_some("Open Steam settings")), |ui| ui_kit::switch(ui, &mut self.settings.pause_for_steam));
             }
         });
+        if ui_kit::take_row_go(ui.ctx(), "Pause while Steam records") {
+            open_steam_settings();
+        }
     }
 
-    /// Pause while Steam records' note: what Steam is recording now, or
-    /// what its Game Recording is set to.
-    fn steam_note(&self) -> String {
+    /// Pause while Steam records' note and whether it's a problem: what Steam
+    /// is recording now, or what its Game Recording is set to.
+    fn steam_note(&self) -> (String, bool) {
         use crate::steam_recording::Mode;
         let mode = self.steam.mode();
         if let Some(r) = self.steam.recording() {
             let game = r.game.unwrap_or_else(|| "a game".into());
-            return if self.steam_pause.paused() { format!("Steam is recording {game}, so clipping is paused") } else { format!("Steam is recording {game}") };
+            return (if self.steam_pause.paused() { format!("Steam is recording {game}, so clipping is paused") } else { format!("Steam is recording {game}") }, false);
         }
         match mode {
-            None => String::new(),
-            Some(Mode::NoSteam) => "Steam isn't installed".into(),
-            Some(Mode::Off) => "Steam's Game Recording is off".into(),
-            Some(Mode::Background) => "Steam records in the background".into(),
-            Some(Mode::Manual) => "Steam records when you start it".into(),
+            None => (String::new(), false),
+            Some(Mode::NoSteam) => ("Steam isn't installed".into(), false),
+            Some(Mode::Off) => ("Steam's Game Recording is off".into(), self.settings.pause_for_steam),
+            Some(Mode::Background) => ("Steam records in the background".into(), false),
+            Some(Mode::Manual) => ("Steam records when you start it".into(), false),
         }
     }
 
@@ -530,8 +535,13 @@ impl App {
                 let per_min = human_bytes(self.estimated_bytes(60.0));
                 let rec = self.recommended_mbps();
                 let preset = rec.and_then(|r| preset_index(self.settings.video_bitrate_mbps, r));
-                let quality_note = format!("{}about {per_min} per minute", if preset.is_some() { "" } else { "Your own bitrate, " });
-                let (_, c) = l.row(Row::new("Quality").tip("Quality", "How much detail each second gets. Fast motion needs more, and files grow with it. Balanced looks good in fast motion at this size and frame rate.").note(quality_note).locked(lock.clone()), |ui| self.quality_field(ui, rec, preset));
+                let kept = crate::settings_ui::length_words(self.settings.replay_seconds);
+                let per_clip = human_bytes(self.estimated_bytes(f64::from(self.settings.replay_seconds)));
+                let quality_note = format!(
+                    "{}about {per_min} per minute on disk ({per_clip} for a {kept} clip)",
+                    if preset.is_some() { "" } else { "Your own bitrate, " }
+                );
+                let (_, c) = l.row(Row::new("Quality").tip("Quality", "How much detail each second gets. Fast motion needs more, and files grow with it. Balanced looks good in fast motion at this size and frame rate. The same bitrate decides how big recordings and saved clips are on disk.").note(quality_note).locked(lock.clone()), |ui| self.quality_field(ui, rec, preset));
                 locked_click |= c;
             }
             if f.shows(ENCODER_WORDS) {
@@ -743,10 +753,24 @@ impl App {
             }
             if f.shows(&["delete", "trash", "recycle", "permanently"]) {
                 let bin = crate::store::bin_name();
-                l.row(Row::new("When you delete a clip"), |ui| {
+                let note = if self.settings.delete_permanently {
+                    "Skips the Recycle Bin: deleted clips can't be brought back. NitroClip asks before each deletion."
+                } else {
+                    "Clips go to the Recycle Bin, where they can be brought back."
+                };
+                l.row(Row::new("When you delete a clip").note(note).warn(self.settings.delete_permanently), |ui| {
                     let opts = [Seg::from(&*format!("Move to {bin}").leak()), Seg::from("Delete for good")];
-                    if let Some(i) = ui_kit::segmented_opts(ui, "delete_mode", &opts, usize::from(self.settings.delete_permanently), None, true) {
-                        self.settings.delete_permanently = i == 1;
+                    if let Some(i) = ui_kit::segmented_opts_danger(ui, "delete_mode", &opts, usize::from(self.settings.delete_permanently), None, true, 1) {
+                        if i == 1 {
+                            if self.settings.delete_permanently {
+                                // Already confirmed.
+                            } else {
+                                ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(CONFIRM_DELETE_PERMANENT), true));
+                            }
+                        } else {
+                            self.settings.delete_permanently = false;
+                            ui.ctx().data_mut(|d| d.insert_temp(egui::Id::new(CONFIRM_DELETE_PERMANENT), false));
+                        }
                     }
                 });
             }
@@ -761,10 +785,10 @@ impl App {
             if f.shows(&["screenshots", "shortcut", "hotkey", "keyboard"]) {
                 let action = ShortcutAction::Screenshot;
                 let keys = self.shortcut_keys(action);
-                // Off says itself (its button reads Choose a key).
+                // Off says itself (its button reads Set a key).
                 let note = if keys.is_none() { "" } else { "Set under Shortcuts" };
                 l.row(Row::new("Shortcut").note(note), |ui| {
-                    if Btn::normal(if keys.is_none() { "Choose a key" } else { "Change" }).small().show(ui).clicked() {
+                    if Btn::normal(if keys.is_none() { "Set a key" } else { "Change" }).small().show(ui).clicked() {
                         self.recording_shortcut = Some((action, None));
                         self.open_settings(Pane::Shortcuts);
                     }
@@ -896,7 +920,7 @@ impl App {
                 let note = match action {
                     ShortcutAction::SaveClip if desktop => "Works everywhere. Your desktop looks after it, and may ask you to confirm. While recording, it marks the moment.",
                     ShortcutAction::SaveClip => "Works everywhere, even in a game. While recording, it marks the moment.",
-                    // Off says itself: its keys read Off.
+                    // Off says itself: its keys read Set a key.
                     ShortcutAction::Screenshot if off => "",
                     ShortcutAction::Screenshot => "Works everywhere, even in a game",
                     _ => "",
@@ -1017,6 +1041,7 @@ impl App {
         };
         let (to_hear, all) = self.voice_review.summary();
         let mut review = false;
+        let mut delete_all_samples = false;
         ui_kit::list(ui, "voice", |l| {
             #[cfg(not(windows))]
             if f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice"]) {
@@ -1081,22 +1106,57 @@ impl App {
                         if let Some(mic) = &d.mic { l.row(Row::new("Microphone").note(mic.clone()).kid(), |_| {}); }
                         if let Some(heard) = &d.last_heard { l.row(Row::new("Last heard").note(heard.clone()).kid(), |_| {}); }
                         if let Some(result) = &d.last_result { l.row(Row::new("Last result").note(result.clone()).kid(), |_| {}); }
-                        if let Some(sig) = &d.signal { l.row(Row::new("Mic signal").note(sig.clone()).kid(), |_| {}); }
+                        if let Some(sig) = &d.signal {
+                            let row = Row::new("Mic signal").note(sig.clone()).warn(true).kid().go(Some(if self.settings.voice_clip || self.settings.nitro_wake_enabled { "Raise mic level" } else { "Open sound settings" }));
+                            l.row(row, |_| {});
+                        }
                     }
                 });
                 wake_ctx.request_repaint_after(std::time::Duration::from_millis(500));
             }
             if f.shows(&["voice samples", "keep", "review", "improve"]) {
-                l.row(Row::new("Keep voice samples").tip("Keep voice samples", "Keeps about 6 seconds of your microphone each time the command saves a clip or nearly does. You can listen to them and mark which should have saved a clip, to help improve the detector. They stay on this computer."), |ui| ui_kit::switch(ui, &mut self.settings.voice_samples));
+                let where_ = crate::voice_samples::dir().map(|d| shorten_home(&d.display().to_string())).unwrap_or_else(|| "this computer".into());
+                let status = if self.settings.voice_samples { "On" } else { "Off by default" };
+                l.row(
+                    Row::new("Keep voice samples")
+                        .tip("Keep voice samples", "Off by default. Keeps about 6 seconds of your microphone each time the command saves a clip or nearly does. You can listen to them and mark which should have saved a clip, to help improve the detector. They stay on this computer and are never uploaded.")
+                        .note(format!("{status} · stored in {where_}")),
+                    |ui| ui_kit::switch(ui, &mut self.settings.voice_samples),
+                );
                 let open = self.settings.voice_samples || all > 0;
                 l.well("samples_well", open, |l| {
-                    let label = if to_hear > 0 { format!("{to_hear} samples to listen to") } else if all > 0 { format!("{all} samples") } else { "No samples yet".to_owned() };
+                    let label = if to_hear > 0 { format!("{} to listen to", sample_words(to_hear)) } else { sample_words(all) };
+                    let pending_id = egui::Id::new("confirm_delete_all_samples");
+                    let pending = l.ui.data(|d| d.get_temp::<bool>(pending_id)).unwrap_or(false);
                     l.row(Row::new(&label).kid(), |ui| {
                         review = Btn::normal("Review").small().enabled(all > 0).show(ui).clicked();
+                        if all > 0 {
+                            if pending {
+                                if Btn::new(Kind::DangerText, "Delete all").small().show(ui).clicked() {
+                                    delete_all_samples = true;
+                                    ui.data_mut(|d| d.insert_temp(pending_id, false));
+                                }
+                                if Btn::ghost("Cancel").small().show(ui).clicked() {
+                                    ui.data_mut(|d| d.insert_temp(pending_id, false));
+                                }
+                            } else if Btn::new(Kind::DangerText, "Delete all samples").small().show(ui).clicked() {
+                                ui.data_mut(|d| d.insert_temp(pending_id, true));
+                            }
+                        }
                     });
+                    if pending {
+                        l.row(Row::new("Delete every voice sample?").note("They'll be removed from this computer. This can't be undone.").warn(true).kid(), |_| {});
+                    }
                 });
             }
         });
+        if ui_kit::take_row_go(ui.ctx(), "Mic signal") {
+            open_sound_settings();
+        }
+        if delete_all_samples {
+            crate::voice_samples::delete_all();
+            self.toast_icon(icon::TRASH, "Deleted all voice samples");
+        }
         if review {
             self.open_voice_review();
         }
@@ -1104,16 +1164,17 @@ impl App {
 
     fn app_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
         ui_kit::list(ui, "app", |l| {
-            if f.shows(&["appearance", "background", "wallpaper", "image", "picture", "dim"]) {
+            if f.shows(&["appearance", "background", "wallpaper", "image", "picture", "dim", "dimming", "readability", "contrast"]) {
                 let set = !self.settings.background_image.is_empty();
-                let note = if set && crate::background::failed(l.ui.ctx()) {
+                let failed = set && crate::background::failed(l.ui.ctx());
+                let note = if failed {
                     "Couldn't open that picture. Choose another"
                 } else if set {
-                    "Your own picture"
+                    "Your own picture, blurred behind the whole app"
                 } else {
                     "The theme's"
                 };
-                l.row(Row::new("Background image").note(note), |ui| {
+                l.row(Row::new("Background image").note(note).warn(failed), |ui| {
                     if Btn::normal("Choose…").small().show(ui).clicked()
                         && let Some(path) = rfd::FileDialog::new().add_filter("Images", &crate::inspector_ui::IMAGE_EXTS).pick_file()
                     {
@@ -1121,6 +1182,7 @@ impl App {
                             Ok(name) => {
                                 crate::background::delete(&self.settings.background_image);
                                 self.settings.background_image = name;
+                                self.settings.background_auto_dim = true;
                             }
                             Err(e) => self.toast_error(format!("Couldn't use that picture: {e}")),
                         }
@@ -1131,15 +1193,72 @@ impl App {
                     }
                 });
                 if set {
+                    let suggested = crate::background::suggested_dim(l.ui.ctx(), &self.settings.background_image);
                     let levels = [35u8, 60, 80];
                     let chosen = levels.iter().position(|x| *x == self.settings.background_dim).unwrap_or(1);
+                    let auto_note = suggested.map_or_else(
+                        || "Matches dimming to the picture's brightness".to_owned(),
+                        |s| format!("Chosen from the picture: {} ({})", dim_label(s), s),
+                    );
+                    l.row(Row::new("Automatic dimming").tip("Automatic dimming", "Picks Light, Medium or Strong dimming from the picture's average brightness, so bright pictures stay readable. Turn it off to choose yourself.").note(auto_note), |ui| {
+                        if ui_kit::switch(ui, &mut self.settings.background_auto_dim).changed()
+                            && self.settings.background_auto_dim
+                            && let Some(s) = suggested
+                        {
+                            self.settings.background_dim = s;
+                        }
+                    });
                     let opts = [Seg::from("Light"), Seg::from("Medium"), Seg::from("Strong")];
                     l.row(Row::new("Background dimming").tip("Background dimming", "Stronger dimming makes text easier to read."), |ui| {
                         if let Some(i) = ui_kit::segmented_opts(ui, "background_dim", &opts, chosen, None, true) {
                             self.settings.background_dim = levels[i];
+                            self.settings.background_auto_dim = false;
                         }
                     });
+                    if let Some(s) = suggested
+                        && self.settings.background_dim < s
+                    {
+                        let want = dim_label(s);
+                        l.row(
+                            Row::new("Background contrast")
+                                .tip("Background contrast", "Bright or busy pictures can make text hard to read. Stronger dimming darkens the picture behind the interface.")
+                                .note(format!("This image may be hard to read — try {want}"))
+                                .warn(true)
+                                .go(Some(if s == 80 { "Try Strong" } else { "Use suggested dimming" })),
+                            |_| {},
+                        );
+                    }
                 }
+            }
+            if f.shows(&["interface scale", "ui scale", "scale", "text size", "font", "contrast", "high contrast", "motion", "animation", "accessibility"]) {
+                let scales = [90u16, 100, 110, 125];
+                let chosen = scales.iter().position(|x| *x == self.settings.ui_scale).unwrap_or(1);
+                let opts = [Seg::from("90%"), Seg::from("100%"), Seg::from("110%"), Seg::from("125%")];
+                l.row(Row::new("Interface scale").tip("Interface scale", "Scales the whole interface, including controls and text. Useful on high-resolution screens."), |ui| {
+                    if let Some(i) = ui_kit::segmented_opts(ui, "ui_scale", &opts, chosen, None, true) {
+                        self.settings.ui_scale = scales[i];
+                        apply_prefs(ui.ctx(), &self.settings);
+                    }
+                });
+                let sizes = [90u8, 100, 112];
+                let chosen = sizes.iter().position(|x| *x == self.settings.text_scale).unwrap_or(1);
+                let opts = [Seg::from("Small"), Seg::from("Default"), Seg::from("Large")];
+                l.row(Row::new("Text size").tip("Text size", "Scales text without changing the size of buttons and panels."), |ui| {
+                    if let Some(i) = ui_kit::segmented_opts(ui, "text_scale", &opts, chosen, None, true) {
+                        self.settings.text_scale = sizes[i];
+                        apply_prefs(ui.ctx(), &self.settings);
+                    }
+                });
+                l.row(Row::new("High contrast").tip("High contrast", "Opaque surfaces, brighter secondary text and stronger outlines for maximum legibility."), |ui| {
+                    if ui_kit::switch(ui, &mut self.settings.high_contrast).changed() {
+                        apply_prefs(ui.ctx(), &self.settings);
+                    }
+                });
+                l.row(Row::new("Reduce motion").tip("Reduce motion", "Turns off sliding, easing and fade-in animations; things change at once."), |ui| {
+                    if ui_kit::switch(ui, &mut self.settings.reduce_motion).changed() {
+                        apply_prefs(ui.ctx(), &self.settings);
+                    }
+                });
             }
             if f.shows(&["open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised"]) {
                 let mut on = crate::autostart::is_on();
@@ -1215,6 +1334,12 @@ impl App {
                 l.row(Row::new("Vertical 9:16 share copy").tip("Vertical 9:16 share copy", "Centre-crop the browser share copy to vertical 9:16 for TikTok/Shorts. The master clip stays untouched; your Discord/cloud links keep their normal shape."), |ui| ui_kit::switch(ui, &mut self.settings.nitro_share_vertical));
             }
         });
+        if ui_kit::take_row_go(ui.ctx(), "Background contrast")
+            && let Some(s) = crate::background::suggested_dim(ui.ctx(), &self.settings.background_image)
+        {
+            self.settings.background_dim = s;
+            self.settings.background_auto_dim = false;
+        }
     }
 
     /// The version and its updates, the license, and going back to the
@@ -1655,6 +1780,35 @@ impl App {
         bits_per_s / 8.0 * secs * 1.01
     }
 
+    /// First time "Delete for good" is chosen: make sure it's understood that
+    /// clips will skip the Recycle Bin (each deletion still asks first).
+    fn confirm_delete_permanently_dialog(&mut self, ctx: &egui::Context) {
+        let id = egui::Id::new(CONFIRM_DELETE_PERMANENT);
+        if !ctx.data(|d| d.get_temp::<bool>(id)).unwrap_or(false) {
+            return;
+        }
+        let bin = crate::store::bin_name();
+        let mut choose_bin = false;
+        let modal = ui_kit::dialog(ctx, "confirm_delete_permanently", 420.0, |ui| {
+            ui_kit::dialog_title(ui, "Delete clips for good?");
+            ui_kit::dialog_text(ui, &format!("Clips you delete will skip the {bin} and can't be brought back. NitroClip still asks before each deletion. You can switch back to the {bin} any time in Settings."));
+            ui_kit::dialog_buttons(ui, |ui| {
+                if ui.add(ui_kit::danger_button("Delete for good")).clicked() {
+                    self.settings.delete_permanently = true;
+                    ctx.data_mut(|d| d.insert_temp(id, false));
+                }
+                if ui.add(ui_kit::button("Keep using the bin", false).ghost()).clicked() {
+                    choose_bin = true;
+                    ctx.data_mut(|d| d.insert_temp(id, false));
+                }
+            });
+        });
+        if choose_bin || modal.dismissed() {
+            self.settings.delete_permanently = false;
+            ctx.data_mut(|d| d.insert_temp(id, false));
+        }
+    }
+
     fn reset_dialog(&mut self, ctx: &egui::Context) {
         if !self.confirm_reset {
             return;
@@ -1680,6 +1834,7 @@ impl App {
                     self.settings = fresh;
                     self.confirm_reset = false;
                     ui_kit::apply_theme(ui.ctx(), self.settings.theme);
+                    apply_prefs(ui.ctx(), &self.settings);
                     self.toast_icon(icon::ARROW_COUNTER_CLOCKWISE, "Settings reset to defaults");
                 }
                 if ui.add(ui_kit::button("Cancel", false).ghost()).clicked() {
@@ -1692,6 +1847,62 @@ impl App {
         }
     }
 
+}
+
+const CONFIRM_DELETE_PERMANENT: &str = "settings_confirm_delete_permanently";
+
+fn sample_words(n: usize) -> String {
+    if n == 1 { "1 sample".to_owned() } else { format!("{n} samples") }
+}
+
+fn dim_label(dim: u8) -> &'static str {
+    match dim {
+        0..=40 => "Light",
+        41..=70 => "Medium",
+        _ => "Strong",
+    }
+}
+
+fn shorten_home(path: &str) -> String {
+    let home = dirs::home_dir().map(|h| h.display().to_string()).unwrap_or_default();
+    if !home.is_empty() && path.starts_with(&home) { format!("~{}", &path[home.len()..]) } else { path.to_owned() }
+}
+
+fn apply_prefs(ctx: &egui::Context, settings: &crate::settings::RecordSettings) {
+    ui_kit::apply_display_prefs(ctx, settings.ui_scale, settings.text_scale, settings.high_contrast, settings.reduce_motion);
+}
+
+fn open_with_system(uri: &str) {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt as _;
+        let _ = std::process::Command::new("cmd").args(["/C", "start", "", uri]).creation_flags(0x0800_0000).spawn();
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("open").arg(uri).spawn();
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(uri).spawn();
+    }
+}
+
+fn open_sound_settings() {
+    #[cfg(target_os = "windows")]
+    open_with_system("ms-settings:sound");
+    #[cfg(target_os = "macos")]
+    open_with_system("x-apple.systempreferences:com.apple.Sound-Settings.extension");
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        if std::process::Command::new("pavucontrol").spawn().is_err() {
+            let _ = std::process::Command::new("gnome-control-center").arg("sound").spawn();
+        }
+    }
+}
+
+fn open_steam_settings() {
+    open_with_system("steam://open/settings");
 }
 
 /// A pane in the panel: its icon and name, as Clips lists its games, the
@@ -1711,6 +1922,7 @@ fn pane_row(ui: &mut egui::Ui, pane: Pane, chosen: bool, found: Option<bool>, lo
     }
     if on > 0.0 {
         ui.painter().rect_filled(rect, ui_kit::RADIUS, theme::fade(p.sb_sel, on));
+        ui.painter().rect_stroke(rect, ui_kit::RADIUS, egui::Stroke::new(1.0, theme::fade(p.primary, 0.6 * on)), egui::StrokeKind::Inside);
     }
     let rest = theme::mix(theme::mix(p.text2, p.text3, dim), p.text, lit);
     let text = theme::mix(theme::mix(rest, p.text, hv), p.text, on);

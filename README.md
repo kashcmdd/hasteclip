@@ -23,6 +23,7 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
 | Share to Nitro (`clips.nitrocmd.app`) | written; built and tested on the gaming PC | written; CI build/tests, not run | written; CI build/tests, not run |
 | License gate (OpelaAuth `opela.nitrocmd.app`) | written; built and tested on the gaming PC | compiled but not run | compiled but not run |
 | NitroWake voice commands (`nitro …`) | written; built and tested on the gaming PC (Windows SAPI/System.Speech) | not provided (Windows-only speech engine) | not provided |
+| Visual legibility/accessibility (adaptive background, UI/text scale, high contrast, reduced motion, warnings, badges, stop confirm, clips-folder offer) | written; release cross-build, not run | written; compiled, not run | written; built and checked under Xvfb |
 
 ## What this fork changes
 
@@ -64,11 +65,29 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   `MAX_CLIPS`, `DEFAULT_EXPIRY_HOURS` and rate limits on the server side; see
   `docs/nitro-clip.md`.
 - **Built-in clip names.** Every clip is automatically named
-  **`Game - detail - length`** when a supported game reports an event
-  (`Counter-Strike 2 - 3 kills on Mirage - 0m 30s`, `osu! - 412pp ... - 1m
-  05s`) or **`Game - length`** otherwise (`Geometry Dash - 1m 05s`, `Desktop
-  - 54s`). This is always on with no setting; older timestamp-named clips are
-  migrated once on launch, and custom names stay untouched.
+  **`Game - detail - length · time`** when a supported game reports an event
+  (`Counter-Strike 2 - 3 kills on Mirage - 1m 30s · 4:12 PM`, `osu! - 412pp
+  ... - 1m 05s · 4:12 PM`) or **`Game - length · time`** otherwise (`Geometry
+  Dash - 1m 05s · 4:12 PM`, `Desktop - 54s · 4:12 PM`). This is always on
+  with no setting; the time of day keeps same-game/same-length names from
+  colliding. Older timestamp-named clips, and existing auto-names without a
+  time, are migrated once on launch with their tags/favorites/collections/links
+  following; custom names stay untouched.
+- **Readability and accessibility.** Custom backgrounds are blurred across
+  the whole window and dimmed automatically from the picture's average
+  brightness (bright photo → Strong), with a contrast warning/action in
+  Settings → App; glass cards are more opaque and helper text uses the
+  second-level text colour. Settings → App adds interface scale (90–125%),
+  text size, high contrast and reduced motion. Selected options use an accent
+  fill and outline (red for "Delete for good", which warns first), warnings
+  are amber with an icon and action where one helps, sticky page headers have
+  a backdrop and divider, library sort/collapse are real controls, and card
+  badges show favorite, tags, Nitro share + expiry. Long buffer stop-clipping
+  asks before discarding unsaved footage; "Keep voice samples" is off by
+  default with its location and Delete all; a one-time offer moves clips out
+  of a legacy `…/Hasteclip` folder; game icons fall back to the executable.
+  Windows excludes NitroClip's own window from capture and reports the custom
+  maximize button for Windows 11 snap layouts.
 - **Library, tray and notifications.** Favorites and custom tags (kept in
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
   filters; bulk delete, move and export; tray menu entries for Share last clip,

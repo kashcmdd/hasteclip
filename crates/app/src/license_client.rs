@@ -259,7 +259,6 @@ struct StoredLease {
 /// A lease whose signature, key hash and device binding have been checked.
 #[derive(Debug, Clone)]
 pub(crate) struct VerifiedLease {
-    pub(crate) product_id: String,
     pub(crate) issued_at: u64,
     pub(crate) expires_at: u64,
     pub(crate) license_expires_at: Option<String>,
@@ -354,7 +353,6 @@ fn verify_lease_with_pub(
         }
     };
     Ok(VerifiedLease {
-        product_id: p.product_id,
         issued_at: p.iat,
         expires_at: p.exp,
         license_expires_at,
@@ -1147,7 +1145,6 @@ mod tests {
         });
         let (raw, sig) = signed_lease(&kp, &payload);
         let lease = verify_lease_with_pub(&raw, &sig, &pub_hex, "ABCD-EFGH", "hw-1", "dev-1").unwrap();
-        assert_eq!(lease.product_id, "nitroclip");
         assert_eq!(lease.issued_at, now - 10);
         assert_eq!(lease_remaining(&lease, now), Some(Duration::from_secs(1000)));
         assert_eq!(lease_remaining(&lease, now + 1000), None);

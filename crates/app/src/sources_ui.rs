@@ -899,7 +899,7 @@ impl App {
                 ui.add_space(8.0);
                 ui.horizontal(|ui| {
                     ui.add_space(10.0);
-                    ui.label(theme::text("No sound yet: add your microphone, or what your computer plays.", 12.5, W::Regular).color(pal.text3));
+                    ui.label(theme::text("No sound yet: add your microphone, or what your computer plays.", 12.5, W::Regular).color(pal.text2));
                 });
                 ui.add_space(8.0);
             }
@@ -2588,7 +2588,7 @@ fn volume_value(ui: &mut egui::Ui, db: &mut f32, start: bool, id: &str) {
         Some(text) => {
             ui.painter().rect_filled(r, 4, pal.control);
             let font = theme::font(12.5, W::Medium);
-            let unit = ui.painter().layout_no_wrap("dB".to_owned(), font.clone(), pal.text3);
+            let unit = ui.painter().layout_no_wrap("dB".to_owned(), font.clone(), pal.text2);
             let field = egui::Rect::from_min_max(r.left_top() + egui::vec2(5.0, 0.0), egui::pos2(r.right() - 6.0 - unit.size().x - 4.0, r.bottom()));
             let mut fui = ui.new_child(egui::UiBuilder::new().max_rect(field).layout(egui::Layout::right_to_left(egui::Align::Center)));
             // A volume as it's said: "-7.5", "+3", "4,5 dB", and "−∞" or
@@ -2603,7 +2603,7 @@ fn volume_value(ui: &mut egui::Ui, db: &mut f32, start: bool, id: &str) {
                 .desired_width(field.width())
                 .margin(egui::Margin::ZERO)
                 .show(&mut fui);
-            ui.painter().galley(egui::pos2(r.right() - 6.0 - unit.size().x, r.center().y - unit.size().y / 2.0), unit, pal.text3);
+            ui.painter().galley(egui::pos2(r.right() - 6.0 - unit.size().x, r.center().y - unit.size().y / 2.0), unit, pal.text2);
             ui.painter().rect_stroke(r, 4, egui::Stroke::new(1.5, pal.text2), egui::StrokeKind::Inside);
             if started {
                 // All of it chosen: what's typed replaces it.

@@ -118,41 +118,81 @@ pub const DARK: Pal = Pal {
 
 
 /// Nitro Night Chart over a custom background: same ink-navy colours with
-/// translucent surfaces so the picture shows through like liquid glass.
+/// translucent surfaces so the picture shows through like liquid glass, but
+/// opaque enough that helper text and settings stay easy to read over bright
+/// pictures (the whole backdrop is blurred and dimmed too).
 pub const DARK_GLASS: Pal = Pal {
     dark: true,
-    ground: rgba(0x070A10, 0.10),
-    base: rgba(0x0B111B, 0.12),
-    raise: rgba(0x0E1623, 0.16),
-    raise2: rgba(0x121D2E, 0.24),
-    control: rgba(0x162338, 0.22),
-    control_h: rgba(0x1E2F48, 0.34),
-    sel: rgba(0x86D8C6, 0.18),
-    seg_on: rgba(0x243A52, 0.30),
-    line: rgba(0xC8E4FF, 0.16),
-    line2: rgba(0xC8E4FF, 0.26),
-    text: rgb(0xF2F6FB),
-    text2: rgb(0xB4C5D8),
-    text3: rgb(0x8397B0),
+    ground: rgba(0x070A10, 0.56),
+    base: rgba(0x0B111B, 0.66),
+    raise: rgba(0x0E1623, 0.80),
+    raise2: rgba(0x121D2E, 0.88),
+    control: rgba(0x162338, 0.76),
+    control_h: rgba(0x1E2F48, 0.88),
+    sel: rgba(0x86D8C6, 0.22),
+    seg_on: rgba(0x255466, 0.92),
+    line: rgba(0xC8E4FF, 0.18),
+    line2: rgba(0xC8E4FF, 0.30),
+    text: rgb(0xF4F8FC),
+    text2: rgb(0xC6D5E6),
+    text3: rgb(0xA2B4CA),
     primary: rgb(0x86D8C6),
     primary_fg: rgb(0x041512),
     live: rgb(0x86D8C6),
     rec: rgb(0xF07167),
     stream: rgb(0x9B8CFF),
-    warn: rgb(0xD9A45C),
-    danger: rgb(0xF07167),
-    well: rgba(0x000000, 0.12),
+    warn: rgb(0xE6B36A),
+    danger: rgb(0xF0786E),
+    well: rgba(0x000000, 0.34),
     stage: rgb(0x03060B),
-    pop: rgba(0x101A2A, 0.78),
-    dim: rgba(0x03060B, 0.42),
-    meter_bg: rgba(0xFFFFFF, 0.10),
+    pop: rgba(0x101A2A, 0.96),
+    dim: rgba(0x03060B, 0.50),
+    meter_bg: rgba(0xFFFFFF, 0.12),
     meter_g: rgb(0x86D8C6),
     meter_y: rgb(0xD9A45C),
     meter_r: rgb(0xF07167),
     wave_hi: rgb(0xA8C8E8),
-    sb_sel: rgba(0x000000, 0.12),
-    sb_hover: rgba(0x86D8C6, 0.12),
-    scrim: rgba(0x02050A, 0.40),
+    sb_sel: rgba(0x86D8C6, 0.16),
+    sb_hover: rgba(0x86D8C6, 0.16),
+    scrim: rgba(0x02050A, 0.58),
+};
+
+/// High-contrast variant of Nitro Night Chart: opaque surfaces and brighter
+/// secondary text, for anyone who asks for maximum legibility.
+pub const DARK_HIGH: Pal = Pal {
+    dark: true,
+    ground: rgb(0x04070C),
+    base: rgb(0x060A11),
+    raise: rgb(0x0C1320),
+    raise2: rgb(0x162135),
+    control: rgb(0x1A2940),
+    control_h: rgb(0x293E5C),
+    sel: rgba(0x86D8C6, 0.28),
+    seg_on: rgb(0x28606B),
+    line: rgba(0xC8E4FF, 0.26),
+    line2: rgba(0xC8E4FF, 0.46),
+    text: rgb(0xFFFFFF),
+    text2: rgb(0xE2ECF7),
+    text3: rgb(0xC2D0E0),
+    primary: rgb(0x9AF2E0),
+    primary_fg: rgb(0x041512),
+    live: rgb(0x9AF2E0),
+    rec: rgb(0xFF8A80),
+    stream: rgb(0xB4A8FF),
+    warn: rgb(0xFFC66F),
+    danger: rgb(0xFF8A80),
+    well: rgb(0x000000),
+    stage: rgb(0x000000),
+    pop: rgb(0x101A2A),
+    dim: rgba(0x000000, 0.72),
+    meter_bg: rgba(0xFFFFFF, 0.22),
+    meter_g: rgb(0x9AF2E0),
+    meter_y: rgb(0xFFC66F),
+    meter_r: rgb(0xFF8A80),
+    wave_hi: rgb(0xBAD8F5),
+    sb_sel: rgba(0x86D8C6, 0.28),
+    sb_hover: rgba(0x86D8C6, 0.20),
+    scrim: rgba(0x000000, 0.75),
 };
 
 pub const LIGHT: Pal = Pal {
@@ -226,6 +266,9 @@ pub fn active(ctx: &egui::Context) -> PalId {
 
 /// The colours of the look this `Ui` is drawn in.
 pub fn pal(ui: &egui::Ui) -> &'static Pal {
+    if high_contrast() {
+        return &DARK_HIGH;
+    }
     let id = active(ui.ctx());
     let dark = matches!(id, PalId::Dark) || (matches!(id, PalId::System) && ui.visuals().dark_mode);
     if dark && crate::background::shown(ui.ctx()) {
@@ -236,10 +279,16 @@ pub fn pal(ui: &egui::Ui) -> &'static Pal {
 }
 
 pub fn of(v: &egui::Visuals) -> &'static Pal {
+    if high_contrast() {
+        return &DARK_HIGH;
+    }
     if v.dark_mode { &DARK } else { &LIGHT }
 }
 
 pub fn ctx_pal(ctx: &egui::Context) -> &'static Pal {
+    if high_contrast() {
+        return &DARK_HIGH;
+    }
     let id = active(ctx);
     let dark = matches!(id, PalId::Dark) || (matches!(id, PalId::System) && ctx.global_style().visuals.dark_mode);
     if dark && crate::background::shown(ctx) {
@@ -247,6 +296,39 @@ pub fn ctx_pal(ctx: &egui::Context) -> &'static Pal {
     } else {
         id.pal(ctx.global_style().visuals.dark_mode)
     }
+}
+
+// --- Accessibility / appearance preferences (app-wide) ---
+
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+
+static HIGH_CONTRAST: AtomicBool = AtomicBool::new(false);
+static REDUCE_MOTION: AtomicBool = AtomicBool::new(false);
+static FONT_SCALE_BITS: AtomicU32 = AtomicU32::new(0x3f80_0000); // 1.0f32
+
+pub fn set_high_contrast(on: bool) {
+    HIGH_CONTRAST.store(on, Ordering::Relaxed);
+}
+
+pub fn high_contrast() -> bool {
+    HIGH_CONTRAST.load(Ordering::Relaxed)
+}
+
+pub fn set_reduce_motion(on: bool) {
+    REDUCE_MOTION.store(on, Ordering::Relaxed);
+}
+
+pub fn reduce_motion() -> bool {
+    REDUCE_MOTION.load(Ordering::Relaxed)
+}
+
+/// Scale every font size (Settings → App → Text size). 1.0 is default.
+pub fn set_font_scale(scale: f32) {
+    FONT_SCALE_BITS.store(scale.clamp(0.7, 1.6).to_bits(), Ordering::Relaxed);
+}
+
+pub fn font_scale() -> f32 {
+    f32::from_bits(FONT_SCALE_BITS.load(Ordering::Relaxed))
 }
 
 // --- Type ---
@@ -277,7 +359,8 @@ pub fn family(w: W) -> FontFamily {
 }
 
 pub fn font(size: f32, w: W) -> FontId {
-    FontId::new(size, family(w))
+    let scaled = (size * font_scale() * 2.0).round() / 2.0;
+    FontId::new(scaled, family(w))
 }
 
 /// Text at a size and weight.
@@ -358,9 +441,9 @@ struct Tween {
 pub fn value(ctx: &egui::Context, id: Id, target: f32, secs: f32) -> f32 {
     let now = ctx.input(|i| i.time);
     let id = id.with("tween");
-    // No time: there at once (a drag follows the pointer exactly).
+    // No time, or reduce motion: there at once (a drag follows the pointer exactly).
     let tween = ctx.data(|d| d.get_temp::<Tween>(id));
-    if secs <= 0.0 {
+    if secs <= 0.0 || reduce_motion() {
         if !tween.is_some_and(|tw| tw.from == target && tw.to == target) {
             ctx.data_mut(|d| d.insert_temp(id, Tween { from: target, to: target, start: now, secs: 1.0 }));
         }
@@ -396,6 +479,9 @@ pub fn toggle(ctx: &egui::Context, id: Id, on: bool, secs: f32) -> f32 {
 /// How far along something is that started `since` (seconds, egui time),
 /// eased: for things that appear.
 pub fn since(ctx: &egui::Context, start: f64, secs: f32) -> f32 {
+    if reduce_motion() {
+        return 1.0;
+    }
     let t = ((ctx.input(|i| i.time) - start) as f32 / secs).clamp(0.0, 1.0);
     if t < 1.0 {
         ctx.request_repaint();

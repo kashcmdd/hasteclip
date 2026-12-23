@@ -277,6 +277,8 @@ pub(crate) enum Action {
     Share(PathBuf, ShareChoice),
     /// Open the existing share-link dialog for a clip without uploading.
     OpenLink(PathBuf),
+    /// Open the Nitro shared-links dialog from a card's shared badge.
+    OpenNitroLinks,
     /// Write these clips, with their edits, markers and collections, to a
     /// `.hasteclip` file (for another library).
     Export(Vec<PathBuf>),
@@ -970,10 +972,23 @@ impl App {
         }
     }
 
-    /// The game's picture for one of the library's folders, when Discord knows
-    /// the game (also after the folder's been renamed).
+    /// The game's picture for one of the library's folders: first its
+    /// executable's own icon (running or cached, from Discord's executable
+    /// names or the open windows), then Discord's CDN picture when the list
+    /// knows the game (also after the folder's been renamed).
     pub(crate) fn folder_icon(&mut self, ctx: &egui::Context, folder: &str) -> Option<egui::TextureHandle> {
         let game = self.settings.game_folders.iter().find(|(_, f)| *f == folder).map_or(folder, |(game, _)| game.as_str());
+        let key = clips::folder_name(game).to_lowercase();
+        let stem = |s: &str| s.trim_end_matches(".exe").to_lowercase();
+        let open_exe = capture::list_windowed_apps().into_iter().find_map(|d| {
+            (clips::folder_name(&d.name).to_lowercase() == key || stem(&d.id) == key).then_some(d.id)
+        });
+        let exe = crate::discord::exe_for_folder(game).or(open_exe).or_else(|| capture::process_names().into_iter().find(|e| stem(e) == key));
+        if let Some(exe) = exe
+            && let Some(tex) = self.app_icons.get(ctx, &exe)
+        {
+            return Some(tex);
+        }
         let url = crate::discord::game_for_folder(game)?.icon?;
         self.web_images.icon(ctx, &url)
     }

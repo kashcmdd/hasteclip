@@ -50,6 +50,17 @@ pub struct NitroShare {
     manage: Option<ManageJob>,
     pub(crate) links_open: bool,
     links_error: Option<String>,
+    /// Cached saved links for card badges (refreshed every couple of seconds
+    /// and after uploads/revokes, so the keychain/file isn't read every frame).
+    pub(crate) saved_links: Vec<crate::nitro_links::SavedLink>,
+    saved_links_at: Option<Instant>,
+}
+
+impl NitroShare {
+    /// Force the card badges to reload saved links on the next frame.
+    pub(crate) fn saved_at_clear(&mut self) {
+        self.saved_links_at = None;
+    }
 }
 
 /// A share waiting for the active upload to finish.
@@ -1034,6 +1045,10 @@ impl App {
     /// Each frame: collect finished uploads and revokes, and repaint while
     /// the dialog has a busy state or copy confirmation.
     pub(crate) fn pump_nitro(&mut self) {
+        if self.nitro.saved_links_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+            self.nitro.saved_links = crate::nitro_links::load();
+            self.nitro.saved_links_at = Some(Instant::now());
+        }
         let upload_result = self.nitro.job.as_ref().and_then(|job| match job.done.try_recv() {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("the upload stopped unexpectedly".to_owned())),
@@ -1045,6 +1060,7 @@ impl App {
             let clip = self.nitro.job.take().map(|j| j.clip);
             match result {
                 Ok(shared) => {
+                    self.nitro.saved_links_at = None;
                     if let Some(t) = &shared.new_token {
                         store_token(&mut self.settings, t);
                     }
@@ -1077,6 +1093,7 @@ impl App {
                 Ok(()) => {
                     if let Some(id) = &id {
                         crate::nitro_links::remove(id);
+                        self.nitro.saved_links_at = None;
                         let dead = matches!(&self.nitro.dialog, Some(d) if matches!(&d.view, View::Shared { id: did, .. } if did == id));
                         if dead {
                             self.nitro.dialog = None;
@@ -1108,6 +1125,7 @@ impl App {
             match result {
                 Ok(url) => {
                     crate::nitro_links::set_manage_url(&id, &url);
+                    self.nitro.saved_links_at = None;
                     self.ctx().copy_text(url.clone());
                     if let Some(d) = &mut self.nitro.dialog
                         && let View::Shared { id: did, manage_url, .. } = &mut d.view
