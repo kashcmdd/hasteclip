@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 
 use crate::license_client::{
-    Failure, clear_verified, connect_and_auth, has_verification_stamp, load_key, offline_grace_remaining, record_verified, store_key,
+    Failure, clear_verified, connect_and_auth, has_verification_stamp, load_key, offline_grace_remaining, record_lease, store_key,
     verification_info,
 };
 use crate::theme::{self, W};
@@ -243,9 +243,7 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
         }
         match connect_and_auth(&key) {
             Ok(v) => {
-                if let Err(err) = record_verified(&key, &v.1.expires_at) {
-                    log::warn!("license: couldn't save verification time: {err}");
-                }
+                save_lease(&v.1);
                 break v;
             }
             Err(Failure::Remote(msg)) => {
@@ -286,6 +284,7 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
         log::warn!("license: couldn't save the key: {err}");
     }
     let mut expires_at = conn.1.expires_at.clone();
+    let mut latest_lease = conn.1.lease.clone();
     let mut last_refresh = Instant::now();
     set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
 
@@ -299,8 +298,12 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
         };
         let Some(failure) = failed else {
             if last_refresh.elapsed() >= Duration::from_secs(3600) {
-                if let Err(err) = record_verified(&key, &expires_at) {
-                    log::debug!("license: couldn't refresh verification time: {err}");
+                if let Some(lease) = &latest_lease {
+                    if lease.effective_expiry() > offline_now() {
+                        if let Err(err) = record_lease(lease) {
+                            log::debug!("license: couldn't refresh offline lease: {err}");
+                        }
+                    }
                 }
                 last_refresh = Instant::now();
             }
@@ -317,9 +320,8 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
             Ok(v) => {
                 conn = v;
                 expires_at = conn.1.expires_at.clone();
-                if let Err(err) = record_verified(&key, &expires_at) {
-                    log::debug!("license: couldn't refresh verification time: {err}");
-                }
+                latest_lease = conn.1.lease.clone();
+                save_lease(&conn.1);
                 last_refresh = Instant::now();
                 set(Phase::Active { expires_at: expires_at.clone() }, &state, &ctx);
                 log::info!("license: session renewed");
@@ -349,6 +351,23 @@ fn worker(key: String, stop: Arc<AtomicBool>, state: Arc<Mutex<Phase>>, ctx: egu
             }
         }
     }
+}
+
+fn save_lease(info: &crate::license_client::AuthInfo) {
+    if let Some(lease) = &info.lease {
+        if let Err(err) = record_lease(lease) {
+            log::warn!("license: couldn't save the offline lease: {err}");
+        }
+    } else {
+        log::warn!("license: server reply had no signed offline lease; offline grace needs server deployment");
+    }
+}
+
+fn offline_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn sleep_interruptible(stop: &AtomicBool, dur: Duration) -> bool {

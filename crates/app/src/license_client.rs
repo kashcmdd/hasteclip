@@ -48,6 +48,7 @@ const VERSION: u8 = 1;
 
 pub(crate) struct AuthInfo {
     pub(crate) expires_at: String,
+    pub(crate) lease: Option<VerifiedLease>,
 }
 
 #[derive(Debug)]
@@ -116,9 +117,27 @@ fn authenticate(mut client: OnpClient, key: &str) -> Result<(OnpClient, AuthInfo
         Some(serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
         _ => "Lifetime".into(),
     };
+    let lease = parse_lease_response(&auth, key, &hwid, &device_id)?;
     client.session_token = session_token;
     client.active_key = key.trim().to_owned();
-    Ok((client, AuthInfo { expires_at }))
+    Ok((client, AuthInfo { expires_at, lease }))
+}
+
+fn parse_lease_response(
+    auth: &serde_json::Value,
+    key: &str,
+    hwid: &str,
+    device_id: &str,
+) -> Result<Option<VerifiedLease>, Failure> {
+    let raw = auth.get("lease").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    let sig = auth.get("leaseSig").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
+    match (raw, sig) {
+        (None, None) => Ok(None),
+        (Some(raw), Some(sig)) => verify_lease_with_pub(raw, sig, HOST_PUBLIC_KEY_HEX, key, hwid, device_id)
+            .map(Some)
+            .map_err(|e| Failure::Transport(format!("The license server sent an invalid offline lease: {e}"))),
+        _ => Err(Failure::Transport("The license server sent an incomplete offline lease".into())),
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -208,23 +227,66 @@ pub(crate) fn migrate_legacy_key(old_path: &Path) {
 }
 
 // ---------------------------------------------------------------------------
-// Offline grace stamp
+// Signed offline lease
 // ---------------------------------------------------------------------------
 //
-// After a successful authentication, keep a small stamp tied to the key's
-// hash (never the key itself). If the network is down at launch, a key with
-// a stamp younger than OFFLINE_GRACE can still start the app while the
-// worker keeps retrying. Terminal server refusals delete the stamp.
+// Every successful AuthenticateKey reply carries a short lease signed with
+// the pinned Ed25519 host key (the same key that signs the ONP handshake).
+// It binds the offline grace window to the key hash, this PC's device id and
+// hwid, and any license expiry. Only a valid signed lease grants offline
+// grace; the old unsigned stamp is never trusted and is removed.
 
-#[derive(serde::Serialize, serde::Deserialize)]
-struct VerificationStamp {
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct LeasePayload {
+    v: u8,
     key_hash: String,
-    verified_at: u64,
+    hwid: String,
+    device_id: String,
+    product_id: String,
+    iat: u64,
+    exp: u64,
     #[serde(default)]
-    expires_at: Option<String>,
+    license_expires_at: Option<String>,
 }
 
-/// What the local verification stamp says about a saved key (for Settings).
+#[derive(serde::Serialize, serde::Deserialize)]
+struct StoredLease {
+    lease: String,
+    lease_sig: String,
+}
+
+/// A lease whose signature, key hash and device binding have been checked.
+#[derive(Debug, Clone)]
+pub(crate) struct VerifiedLease {
+    pub(crate) product_id: String,
+    pub(crate) issued_at: u64,
+    pub(crate) expires_at: u64,
+    pub(crate) license_expires_at: Option<String>,
+    license_expires_unix: Option<u64>,
+    raw: String,
+    sig: String,
+}
+
+impl VerifiedLease {
+    pub(crate) fn effective_expiry(&self) -> u64 {
+        match self.license_expires_unix {
+            Some(license_end) => self.expires_at.min(license_end),
+            None => self.expires_at,
+        }
+    }
+}
+
+fn lease_remaining(lease: &VerifiedLease, now: u64) -> Option<Duration> {
+    // A clock rolled back well before the lease was issued doesn't get extra time.
+    if now.saturating_add(300) < lease.issued_at {
+        return None;
+    }
+    let end = lease.effective_expiry();
+    (now < end).then(|| Duration::from_secs(end - now))
+}
+
+/// What the local signed lease says about a saved key (for Settings).
 #[derive(Debug, Clone)]
 pub(crate) struct VerificationInfo {
     pub verified_at: u64,
@@ -232,7 +294,12 @@ pub(crate) struct VerificationInfo {
     pub grace_remaining: Option<Duration>,
 }
 
-fn grace_path() -> Option<PathBuf> {
+fn lease_path() -> Option<PathBuf> {
+    dirs::config_dir().map(|d| d.join("nitroclip").join("license-lease.json"))
+}
+
+/// The old unsigned stamp file is ignored and removed once a lease is saved.
+fn legacy_stamp_path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("nitroclip").join("license-verified.json"))
 }
 
@@ -247,8 +314,72 @@ fn unix_now() -> u64 {
     SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
 }
 
-fn read_stamp(path: &Path) -> Option<VerificationStamp> {
-    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+fn verify_lease_with_pub(
+    raw_hex: &str,
+    sig_hex: &str,
+    host_public_key_hex: &str,
+    key: &str,
+    hwid: &str,
+    device_id: &str,
+) -> Result<VerifiedLease, String> {
+    let raw = hex_to_bytes(raw_hex.trim())?;
+    let sig = hex_to_bytes(sig_hex.trim())?;
+    let host_key = hex_to_bytes(host_public_key_hex)?;
+    ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &host_key)
+        .verify(&raw, &sig)
+        .map_err(|_| "signature mismatch".to_string())?;
+    let p: LeasePayload = serde_json::from_slice(&raw).map_err(|e| format!("bad payload: {e}"))?;
+    if p.v != 1 {
+        return Err(format!("unsupported lease version {}", p.v));
+    }
+    if p.key_hash != key_hash(key) {
+        return Err("lease is for a different license key".into());
+    }
+    if p.hwid != hwid || p.device_id != device_id {
+        return Err("lease is for a different device".into());
+    }
+    if p.product_id.trim().is_empty() {
+        return Err("lease has no product".into());
+    }
+    if p.iat == 0 || p.exp <= p.iat || p.exp > p.iat.saturating_add(OFFLINE_GRACE.as_secs() + 300) {
+        return Err("lease time window is invalid".into());
+    }
+    let (license_expires_at, license_expires_unix) = match p.license_expires_at.as_deref() {
+        None => (None, None),
+        Some(s) if s.trim().is_empty() || s.trim().eq_ignore_ascii_case("lifetime") => (None, None),
+        Some(s) => {
+            let dt = chrono::DateTime::parse_from_rfc3339(s.trim()).map_err(|e| format!("bad license expiry: {e}"))?;
+            let secs = u64::try_from(dt.timestamp()).map_err(|_| "license expiry is before 1970".to_string())?;
+            (Some(s.trim().to_owned()), Some(secs))
+        }
+    };
+    Ok(VerifiedLease {
+        product_id: p.product_id,
+        issued_at: p.iat,
+        expires_at: p.exp,
+        license_expires_at,
+        license_expires_unix,
+        raw: raw_hex.trim().to_ascii_lowercase(),
+        sig: sig_hex.trim().to_ascii_lowercase(),
+    })
+}
+
+fn read_lease_at(
+    path: &Path,
+    host_public_key_hex: &str,
+    key: &str,
+    hwid: &str,
+    device_id: &str,
+) -> Option<VerifiedLease> {
+    let stored: StoredLease = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
+    verify_lease_with_pub(&stored.lease, &stored.lease_sig, host_public_key_hex, key, hwid, device_id).ok()
+}
+
+fn stored_lease_for(key: &str) -> Option<VerifiedLease> {
+    let path = lease_path()?;
+    let dev = device_id();
+    let hw = hwid(&dev);
+    read_lease_at(&path, HOST_PUBLIC_KEY_HEX, key, &hw, &dev)
 }
 
 fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
@@ -275,57 +406,52 @@ fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     Ok(())
 }
 
-pub(crate) fn record_verified(key: &str, expires_at: &str) -> Result<(), String> {
-    let path = grace_path().ok_or_else(|| "no config directory".to_string())?;
-    let expires_at = (!expires_at.trim().is_empty()).then(|| expires_at.trim().to_owned());
-    let bytes = serde_json::to_vec(&VerificationStamp { key_hash: key_hash(key), verified_at: unix_now(), expires_at }).map_err(|e| e.to_string())?;
-    write_private(&path, &bytes).map_err(|e| e.to_string())
+impl VerifiedLease {
+    fn envelope(&self) -> StoredLease {
+        StoredLease { lease: self.raw.clone(), lease_sig: self.sig.clone() }
+    }
+}
+
+pub(crate) fn record_lease(lease: &VerifiedLease) -> Result<(), String> {
+    let path = lease_path().ok_or_else(|| "no config directory".to_string())?;
+    let bytes = serde_json::to_vec(&lease.envelope()).map_err(|e| e.to_string())?;
+    write_private(&path, &bytes).map_err(|e| e.to_string())?;
+    if let Some(old) = legacy_stamp_path() {
+        let _ = std::fs::remove_file(old);
+    }
+    Ok(())
 }
 
 pub(crate) fn clear_verified() {
-    if let Some(path) = grace_path() {
+    if let Some(path) = lease_path() {
+        let _ = std::fs::remove_file(path);
+    }
+    if let Some(path) = legacy_stamp_path() {
         let _ = std::fs::remove_file(path);
     }
 }
 
-fn has_stamp_for(key: &str) -> bool {
-    grace_path().and_then(|p| read_stamp(&p)).is_some_and(|s| s.key_hash == key_hash(key))
-}
-
-fn grace_remaining_at(path: &Path, key: &str, now: u64) -> Option<Duration> {
-    let stamp = read_stamp(path)?;
-    if stamp.key_hash != key_hash(key) {
-        return None;
-    }
-    // A clock rolled back well before the last check doesn't get extra time.
-    if now.saturating_add(300) < stamp.verified_at {
-        return None;
-    }
-    let elapsed = now.saturating_sub(stamp.verified_at);
-    let grace = OFFLINE_GRACE.as_secs();
-    (elapsed < grace).then(|| Duration::from_secs(grace - elapsed))
-}
-
-/// How much offline grace this key still has, if any.
+/// How much offline grace this key's signed lease still has, if any.
 pub(crate) fn offline_grace_remaining(key: &str) -> Option<Duration> {
-    grace_path().and_then(|p| grace_remaining_at(&p, key, unix_now()))
+    let lease = stored_lease_for(key)?;
+    lease_remaining(&lease, unix_now())
 }
 
-/// Whether a stamp for this key exists (even if expired).
+/// Whether a signed lease for this key exists (even if expired).
 pub(crate) fn has_verification_stamp(key: &str) -> bool {
-    has_stamp_for(key)
+    stored_lease_for(key).is_some()
 }
 
-/// Read the local verification stamp for `key`: when it was last verified,
-/// what the server said about expiry, and how much offline grace is left.
+/// Read the local signed lease for `key`: when it was issued, what the
+/// server said about license expiry, and how much offline grace is left.
 pub(crate) fn verification_info(key: &str) -> Option<VerificationInfo> {
-    let path = grace_path()?;
-    let stamp = read_stamp(&path)?;
-    if stamp.key_hash != key_hash(key) {
-        return None;
-    }
-    let remaining = grace_remaining_at(&path, key, unix_now());
-    Some(VerificationInfo { verified_at: stamp.verified_at, expires_at: stamp.expires_at, grace_remaining: remaining })
+    let lease = stored_lease_for(key)?;
+    let remaining = lease_remaining(&lease, unix_now());
+    Some(VerificationInfo {
+        verified_at: lease.issued_at,
+        expires_at: lease.license_expires_at.clone(),
+        grace_remaining: remaining,
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -989,23 +1115,99 @@ mod tests {
         ));
     }
 
+    fn test_signer() -> (ring::signature::Ed25519KeyPair, String) {
+        use ring::signature::KeyPair as _;
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let pub_hex: String = kp.public_key().as_ref().iter().map(|b| format!("{b:02x}")).collect();
+        (kp, pub_hex)
+    }
+
+    fn signed_lease(kp: &ring::signature::Ed25519KeyPair, payload: &serde_json::Value) -> (String, String) {
+        let raw = serde_json::to_vec(payload).unwrap();
+        let sig = kp.sign(&raw);
+        let hex = |b: &[u8]| b.iter().map(|x| format!("{x:02x}")).collect::<String>();
+        (hex(&raw), hex(sig.as_ref()))
+    }
+
     #[test]
-    fn offline_grace_stamp_is_tied_to_key_and_expires() {
-        let dir = std::env::temp_dir().join(format!("nitroclip-license-test-{}", uuid::Uuid::new_v4()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("license-verified.json");
+    fn signed_lease_is_bound_to_key_device_and_window() {
+        let (kp, pub_hex) = test_signer();
         let now = 1_800_000_000u64;
-        let stamp = VerificationStamp { key_hash: key_hash("abcd-efgh"), verified_at: now, expires_at: Some("Lifetime".into()) };
-        write_private(&path, &serde_json::to_vec(&stamp).unwrap()).unwrap();
-        assert_eq!(grace_remaining_at(&path, "abcd-efgh", now + 10), Some(OFFLINE_GRACE - Duration::from_secs(10)));
-        assert_eq!(grace_remaining_at(&path, "ABCD-EFGH", now + 10), Some(OFFLINE_GRACE - Duration::from_secs(10)));
-        assert!(grace_remaining_at(&path, "other-key", now + 10).is_none());
-        assert!(grace_remaining_at(&path, "abcd-efgh", now + OFFLINE_GRACE.as_secs()).is_none());
-        assert!(grace_remaining_at(&path, "abcd-efgh", now + OFFLINE_GRACE.as_secs() + 1).is_none());
-        assert!(grace_remaining_at(&path, "abcd-efgh", now.saturating_sub(301)).is_none());
-        // Clock moved back a little is tolerated.
-        assert!(grace_remaining_at(&path, "abcd-efgh", now.saturating_sub(60)).is_some());
+        let payload = serde_json::json!({
+            "v": 1,
+            "keyHash": key_hash("abcd-efgh"),
+            "hwid": "hw-1",
+            "deviceId": "dev-1",
+            "productId": "nitroclip",
+            "iat": now - 10,
+            "exp": now + 1000,
+            "licenseExpiresAt": null
+        });
+        let (raw, sig) = signed_lease(&kp, &payload);
+        let lease = verify_lease_with_pub(&raw, &sig, &pub_hex, "ABCD-EFGH", "hw-1", "dev-1").unwrap();
+        assert_eq!(lease.product_id, "nitroclip");
+        assert_eq!(lease.issued_at, now - 10);
+        assert_eq!(lease_remaining(&lease, now), Some(Duration::from_secs(1000)));
+        assert_eq!(lease_remaining(&lease, now + 1000), None);
+        // Clock rolled back well before the lease was issued gets no grace.
+        assert_eq!(lease_remaining(&lease, now - 400), None);
+        // A little clock skew is tolerated.
+        assert!(lease_remaining(&lease, now - 100).is_some());
+
+        assert!(verify_lease_with_pub(&raw, &sig, &pub_hex, "other-key", "hw-1", "dev-1").is_err());
+        assert!(verify_lease_with_pub(&raw, &sig, &pub_hex, "ABCD-EFGH", "other-hw", "dev-1").is_err());
+        assert!(verify_lease_with_pub(&raw, &sig, &pub_hex, "ABCD-EFGH", "hw-1", "other-dev").is_err());
+        let (_, other_pub) = test_signer();
+        assert!(verify_lease_with_pub(&raw, &sig, &other_pub, "ABCD-EFGH", "hw-1", "dev-1").is_err());
+        let mut tampered = raw.clone();
+        tampered.replace_range(0..2, "7a");
+        assert!(verify_lease_with_pub(&tampered, &sig, &pub_hex, "ABCD-EFGH", "hw-1", "dev-1").is_err());
+    }
+
+    #[test]
+    fn signed_lease_respects_license_expiry_and_storage() {
+        let (kp, pub_hex) = test_signer();
+        let now = 1_800_000_000u64;
+        let license_end = now + 500;
+        let payload = serde_json::json!({
+            "v": 1,
+            "keyHash": key_hash("KEY-1"),
+            "hwid": "hw",
+            "deviceId": "dev",
+            "productId": "nitroclip",
+            "iat": now,
+            "exp": now + 7 * 24 * 3600,
+            "licenseExpiresAt": chrono::DateTime::from_timestamp(license_end as i64, 0).unwrap().to_rfc3339()
+        });
+        let (raw, sig) = signed_lease(&kp, &payload);
+        let lease = verify_lease_with_pub(&raw, &sig, &pub_hex, "key-1", "hw", "dev").unwrap();
+        assert_eq!(lease.effective_expiry(), license_end);
+        assert_eq!(lease_remaining(&lease, now), Some(Duration::from_secs(500)));
+
+        let dir = std::env::temp_dir().join(format!("nitroclip-lease-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("license-lease.json");
+        let stored = StoredLease { lease: raw, lease_sig: sig };
+        write_private(&path, &serde_json::to_vec(&stored).unwrap()).unwrap();
+        let read = read_lease_at(&path, &pub_hex, "KEY-1", "hw", "dev").unwrap();
+        assert_eq!(read.effective_expiry(), license_end);
+        assert!(read_lease_at(&path, &pub_hex, "KEY-1", "hw", "other").is_none());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        }
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn lease_response_requires_both_fields() {
+        let auth = serde_json::json!({"lease": "aa"});
+        assert!(matches!(parse_lease_response(&auth, "KEY", "hw", "dev"), Err(Failure::Transport(_))));
+        let auth = serde_json::json!({"success": true});
+        assert!(parse_lease_response(&auth, "KEY", "hw", "dev").unwrap().is_none());
     }
 
     #[test]

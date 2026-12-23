@@ -418,7 +418,15 @@ fn main() -> eframe::Result<()> {
     // Started with the computer: straight to the tray, unless it's set to
     // open its window then (Settings' Start in the tray), so the settings
     // are read before the window opens.
-    let settings = RecordSettings::load();
+    let mut settings = RecordSettings::load();
+    let had_inline_share_token = !settings.nitro_share_token.is_empty();
+    crate::nitro_share::migrate_token(&mut settings);
+    if had_inline_share_token
+        && settings.nitro_share_token.is_empty()
+        && std::env::var_os("HASTECLIP_SETTINGS").is_none()
+    {
+        RecordSettings::save_json(&settings.to_json());
+    }
     if !test_instance {
         // Updates can rename/move the executable: keep Start with the computer current.
         autostart::refresh_path();

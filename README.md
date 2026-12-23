@@ -38,9 +38,12 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   `%APPDATA%\nitroclip\license.json` mode 0600), and kept alive with a
   20-second heartbeat. Only terminal server refusals (invalid/revoked/expired
   key, device limit/mismatch, blacklist) lock the app; rate limits, gateway/5xx
-  and malformed replies retry. A successfully checked key gets a **7-day
-  offline grace** (a stamp tied to the key hash, never the key itself), so an
-  offline launch still works while the client keeps trying. A native Rust ONP
+  and malformed replies retry. A successfully checked key gets a signed
+  **7-day offline lease** from the license server (Ed25519-signed with the
+  pinned host key, bound to the key hash, this PC's device id/hwid and any
+  license expiry; never contains the raw key), so an offline launch still
+  works while the client keeps trying. The old unsigned stamp is not trusted
+  and is removed. A native Rust ONP
   client is in `crates/app/src/license_client.rs`; the gate screen is
   `license.rs`. The key is not logged. Manage keys in the panel at
   `https://opela.nitrocmd.app`.
@@ -151,8 +154,9 @@ No telemetry or analytics. Network requests happen only for these features:
   MachineGuid/`/etc/machine-id` (never the raw ID), an `hwid` that is a
   SHA-256 hash of `deviceId|computer name|username|OS|arch`, and the app
   version/owner/product IDs. A heartbeat goes every 20 seconds while running;
-  after one successful check the client may run offline for up to 7 days and
-  retry in the background. The original computer name/username are hashed
+  after one successful check the client may run offline for up to 7 days under
+  a server-signed lease bound to the key hash, device id/hwid and license
+  expiry (the raw key isn't in the lease), retrying in the background. The original computer name/username are hashed
   before leaving the PC and never sent in clear.
 - **Update checks** (`api.github.com` / `github.com`, repo
   `kashcmdd/hasteclip`): fetches the latest release JSON, the signed
@@ -160,8 +164,8 @@ No telemetry or analytics. Network requests happen only for these features:
   releases only.
 - **Share to Nitro** (`https://clips.nitrocmd.app`, only when you share a
   clip): uploads the browser copy, thumbnail, title/game metadata and an
-  anonymous or saved uploader token; the returned link and token stay in local
-  settings.
+  anonymous or saved uploader token; the upload token and saved links' tokens
+  and manage URLs stay in the OS keychain where available (file fallback).
 - **Legacy Share with a link** (upstream `https://api.hasteclip.com`, only if
   you choose that menu item): uploads a shared copy to upstream HasteClip's
   link service and stores its token/link locally; NitroClip share does not use

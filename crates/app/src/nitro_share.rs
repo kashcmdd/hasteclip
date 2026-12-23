@@ -156,6 +156,38 @@ fn token_of(raw: &str) -> Result<String, String> {
     Ok(token)
 }
 
+const SHARE_TOKEN_SECRET: &str = "nitro-share-token";
+
+/// Move the upload token from settings.json into the OS keychain when
+/// available, so it isn't saved in plain text there.
+pub(crate) fn migrate_token(settings: &mut crate::settings::RecordSettings) {
+    if crate::secret::load(SHARE_TOKEN_SECRET).is_some_and(|t| !t.trim().is_empty()) {
+        if !settings.nitro_share_token.is_empty() {
+            settings.nitro_share_token.clear();
+        }
+        return;
+    }
+    let token = settings.nitro_share_token.trim().to_owned();
+    if !token.is_empty() && crate::secret::save(SHARE_TOKEN_SECRET, &token) {
+        settings.nitro_share_token.clear();
+    }
+}
+
+/// The saved upload token from the keychain, or the legacy settings field.
+fn stored_token(settings: &crate::settings::RecordSettings) -> String {
+    crate::secret::load(SHARE_TOKEN_SECRET)
+        .filter(|t| !t.trim().is_empty())
+        .unwrap_or_else(|| settings.nitro_share_token.trim().to_owned())
+}
+
+fn store_token(settings: &mut crate::settings::RecordSettings, token: &str) {
+    if crate::secret::save(SHARE_TOKEN_SECRET, token) {
+        settings.nitro_share_token.clear();
+    } else {
+        settings.nitro_share_token = token.to_owned();
+    }
+}
+
 /// Standard base64 (the server decodes clip metadata from headers this way,
 /// so titles and games can be any Unicode).
 fn b64(text: &str) -> String {
@@ -753,7 +785,7 @@ impl Drop for Scratch {
 fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Named, phase: Arc<AtomicU8>, size: Arc<std::sync::atomic::AtomicU64>, progress: Arc<crate::links::Progress>, expiry_hours: u32, vertical: bool) -> Result<Shared, String> {
     phase.store(PHASE_PREPARE, Ordering::Relaxed);
     let mut new_token = None;
-    let token = if configured_token.trim().is_empty() {
+    let mut token = if configured_token.trim().is_empty() {
         let t = register_uploader(&base)?;
         new_token = Some(t.clone());
         t
@@ -796,9 +828,25 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     progress.sent.store(0, Ordering::Relaxed);
     phase.store(PHASE_UPLOAD, Ordering::Relaxed);
     let duration_ms = (info.duration.max(0.0) * 1000.0).round() as u64;
-    let mut shared = match upload_video_resumable(&base, &token, &video, &named, duration_ms, expiry_hours, &progress)? {
-        Some(shared) => shared,
-        None => upload_video(&base, &token, &video, &named, duration_ms, expiry_hours, &progress)?,
+    let mut shared = loop {
+        let attempt = match upload_video_resumable(&base, &token, &video, &named, duration_ms, expiry_hours, &progress) {
+            Ok(Some(shared)) => Ok(shared),
+            Ok(None) => upload_video(&base, &token, &video, &named, duration_ms, expiry_hours, &progress),
+            Err(e) => Err(e),
+        };
+        match attempt {
+            Ok(shared) => break shared,
+            // A saved uploader token can be revoked or expire, or the server
+            // may have lost its old registry: register a fresh token once and
+            // replace the saved one when it succeeds.
+            Err(e) if new_token.is_none() && e == "The share server refused the upload token" => {
+                let fresh = register_uploader(&base)?;
+                log::info!("nitro share: saved upload token was refused; registered a fresh one");
+                token = fresh.clone();
+                new_token = Some(fresh);
+            }
+            Err(e) => return Err(e),
+        }
     };
     if progress.cancel.load(Ordering::Relaxed) {
         let _ = revoke_server(&base, &token, &shared.id);
@@ -847,6 +895,7 @@ fn human_size(bytes: u64) -> String {
 impl App {
     /// Share `clip` with a link through the configured share server.
     pub(crate) fn share_to_nitro(&mut self, clip: PathBuf) {
+        migrate_token(&mut self.settings);
         let base = match clean_base(&self.settings.nitro_share_url) {
             Ok(b) => b,
             Err(e) => {
@@ -856,7 +905,7 @@ impl App {
         };
         // No token configured: the upload thread registers an anonymous
         // uploader token automatically, so sharing works out of the box.
-        let token = match token_of(&self.settings.nitro_share_token) {
+        let token = match token_of(&stored_token(&self.settings)) {
             Ok(t) => t,
             Err(_) => String::new(),
         };
@@ -893,8 +942,9 @@ impl App {
     /// the share dialog with this job's busy state (false when auto-starting a
     /// queued share while the previous result dialog is still up).
     fn start_share_job(&mut self, mut queued: Queued, show_dialog: bool) {
+        migrate_token(&mut self.settings);
         if queued.token.trim().is_empty() {
-            queued.token = token_of(&self.settings.nitro_share_token).unwrap_or_default();
+            queued.token = token_of(&stored_token(&self.settings)).unwrap_or_default();
         }
         let phase = Arc::new(AtomicU8::new(PHASE_PREPARE));
         let size = Arc::new(std::sync::atomic::AtomicU64::new(0));
@@ -948,6 +998,7 @@ impl App {
         if self.nitro.revoke.is_some() {
             return;
         }
+        migrate_token(&mut self.settings);
         let saved = crate::nitro_links::load().into_iter().find(|e| e.id == id);
         let base = match saved.as_ref().map(|e| e.server.clone()).unwrap_or_else(|| self.settings.nitro_share_url.clone()).trim_end_matches('/').to_owned() {
             b if b.starts_with("http://") || b.starts_with("https://") => b,
@@ -956,7 +1007,7 @@ impl App {
                 return;
             }
         };
-        let token = saved.as_ref().map(|e| e.token.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| self.settings.nitro_share_token.trim().to_owned());
+        let token = saved.as_ref().map(|e| e.token.clone()).filter(|t| !t.trim().is_empty()).unwrap_or_else(|| stored_token(&self.settings));
         if token.is_empty() {
             self.toast_error("The upload token is missing");
             return;
@@ -995,7 +1046,7 @@ impl App {
             match result {
                 Ok(shared) => {
                     if let Some(t) = &shared.new_token {
-                        self.settings.nitro_share_token = t.clone();
+                        store_token(&mut self.settings, t);
                     }
                     self.ctx().copy_text(shared.page_url.clone());
                     self.toast_icon(icon::LINK, format!("Link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));

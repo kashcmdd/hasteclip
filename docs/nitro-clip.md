@@ -31,8 +31,10 @@ used as this fork's branding.
   registration. Uploads queue when several clips are shared at once, retry
   transient failures and resume chunked sessions from the server offset
   (falling back to a single POST if the server is older). Saved links are kept
-  in `nitro_links.json`; unchanged clips reuse their link, and links can be
-  revealed, copied (page/direct MP4/Markdown variants), opened or revoked.
+  in `nitro_links.json`; per-link upload tokens and management URLs go to the
+  OS keychain where available (file fallback). Unchanged clips reuse their
+  link, and links can be revealed, copied (page/direct MP4/Markdown variants),
+  opened or revoked.
   Server-issued manage URLs open an HttpOnly-cookie dashboard to extend expiry
   or revoke without the app. The dialog supports expiry (default 30 days;
   24h/7d/30d or Never) and an optional vertical 9:16 copy. Uploads use `curl`

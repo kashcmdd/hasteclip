@@ -71,9 +71,27 @@ fn path() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("nitroclip").join("nitro_links.json"))
 }
 
+const TOKEN_SECRET_PREFIX: &str = "nitro-link-token-";
+const MANAGE_SECRET_PREFIX: &str = "nitro-link-manage-";
+
+fn secret_name(prefix: &str, id: &str) -> String {
+    format!("{prefix}{id}")
+}
+
+fn load_secret(name: &str) -> Option<String> {
+    crate::secret::load(name).filter(|s| !s.trim().is_empty())
+}
+
+fn store_secret(name: &str, value: &str) -> bool {
+    !value.trim().is_empty() && crate::secret::save(name, value.trim())
+}
+
+/// Fill per-link secrets from the OS keychain, migrating any still stored in
+/// `nitro_links.json` (and scrubbing them from the file once they're in the
+/// keychain). Fallback platforms keep them in the 0600-able config file.
 pub fn load() -> Vec<SavedLink> {
     let Some(p) = path() else { return Vec::new() };
-    let Ok(raw) = std::fs::read_to_string(p) else { return Vec::new() };
+    let Ok(raw) = std::fs::read_to_string(&p) else { return Vec::new() };
     let mut list: Vec<SavedLink> = serde_json::from_str(&raw).unwrap_or_default();
     for e in &mut list {
         // Links saved before the direct .mp4 route: use it so Discord plays inline.
@@ -95,10 +113,45 @@ pub fn load() -> Vec<SavedLink> {
             }
         }
     }
+    let mut scrub = false;
+    for e in &mut list {
+        let tn = secret_name(TOKEN_SECRET_PREFIX, &e.id);
+        if let Some(token) = load_secret(&tn) {
+            if !e.token.is_empty() {
+                scrub = true;
+            }
+            e.token = token;
+        } else if store_secret(&tn, &e.token) {
+            scrub = true;
+        }
+        let mn = secret_name(MANAGE_SECRET_PREFIX, &e.id);
+        if let Some(url) = load_secret(&mn) {
+            if e.manage_url.is_some() {
+                scrub = true;
+            }
+            e.manage_url = Some(url);
+        } else if let Some(url) = e.manage_url.clone()
+            && store_secret(&mn, &url)
+        {
+            scrub = true;
+        }
+    }
+    if scrub {
+        let mut scrubbed = list.clone();
+        for e in &mut scrubbed {
+            if load_secret(&secret_name(TOKEN_SECRET_PREFIX, &e.id)).is_some() {
+                e.token.clear();
+            }
+            if load_secret(&secret_name(MANAGE_SECRET_PREFIX, &e.id)).is_some() {
+                e.manage_url = None;
+            }
+        }
+        write_file(&scrubbed);
+    }
     list
 }
 
-fn save(list: &[SavedLink]) {
+fn write_file(list: &[SavedLink]) {
     let Some(p) = path() else { return };
     if let Some(dir) = p.parent() {
         let _ = std::fs::create_dir_all(dir);
@@ -108,6 +161,28 @@ fn save(list: &[SavedLink]) {
     if std::fs::write(&tmp, &json).is_ok() && std::fs::rename(&tmp, &p).is_err() {
         let _ = std::fs::remove_file(&tmp);
     }
+}
+
+/// Keep per-link secrets in the OS keychain when available, and never write
+/// them into `nitro_links.json` on platforms where the keychain accepted them.
+fn save(list: &mut [SavedLink]) {
+    let mut on_disk = Vec::with_capacity(list.len());
+    for e in list.iter_mut() {
+        let tn = secret_name(TOKEN_SECRET_PREFIX, &e.id);
+        if store_secret(&tn, &e.token) {
+            e.token.clear();
+        }
+        let mn = secret_name(MANAGE_SECRET_PREFIX, &e.id);
+        if let Some(url) = e.manage_url.clone() {
+            if url.trim().is_empty() {
+                e.manage_url = None;
+            } else if store_secret(&mn, &url) {
+                e.manage_url = None;
+            }
+        }
+        on_disk.push(e.clone());
+    }
+    write_file(&on_disk);
 }
 
 
@@ -136,7 +211,7 @@ pub fn find_for_clip(clip: &std::path::Path, expiry_hours: u32, vertical: bool) 
 pub fn add(entry: SavedLink) {
     let mut list = load();
     if let Some(e) = list.iter_mut().find(|e| e.id == entry.id) { *e = entry; } else { list.insert(0, entry); }
-    save(&list);
+    save(&mut list);
 }
 
 /// A clip was renamed or moved: its saved Nitro link follows it.
@@ -151,14 +226,26 @@ pub fn follow(from: &std::path::Path, to: &std::path::Path) {
         }
     }
     if changed {
-        save(&list);
+        save(&mut list);
     }
 }
 
 pub fn remove(id: &str) {
     let mut list = load();
-    list.retain(|e| e.id != id);
-    save(&list);
+    let mut removed = false;
+    list.retain(|e| {
+        if e.id == id {
+            removed = true;
+            false
+        } else {
+            true
+        }
+    });
+    if removed {
+        crate::secret::delete(&secret_name(TOKEN_SECRET_PREFIX, id));
+        crate::secret::delete(&secret_name(MANAGE_SECRET_PREFIX, id));
+    }
+    save(&mut list);
 }
 
 /// Remember the web management URL returned by the server (or generate later).
@@ -166,7 +253,7 @@ pub fn set_manage_url(id: &str, url: &str) {
     let mut list = load();
     if let Some(e) = list.iter_mut().find(|e| e.id == id) {
         e.manage_url = Some(url.to_owned());
-        save(&list);
+        save(&mut list);
     }
 }
 
