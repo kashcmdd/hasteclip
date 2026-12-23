@@ -860,7 +860,7 @@ fn obs_profile_folders(ini: &str) -> Vec<PathBuf> {
 /// Steam's game recording folders: each account's own, or where it's been
 /// moved to (`localconfig.vdf`, GameRecording → BackgroundRecordPath).
 pub(crate) fn steam_folders() -> Vec<PathBuf> {
-    let Some(steam) = crate::game_events::steam_dir() else { return Vec::new() };
+    let Some(steam) = crate::games::steam_dir() else { return Vec::new() };
     let Ok(users) = std::fs::read_dir(steam.join("userdata")) else { return Vec::new() };
     let mut out = Vec::new();
     for user in users.flatten() {
@@ -943,7 +943,7 @@ fn steam_stream_dir(dir: &Path) -> Option<PathBuf> {
 /// Installed Steam games' names, by app id.
 pub(crate) fn steam_game_names() -> HashMap<String, String> {
     let mut names = HashMap::new();
-    for lib in crate::game_events::steam_libraries() {
+    for lib in crate::games::steam_libraries() {
         let Ok(entries) = std::fs::read_dir(lib.join("steamapps")) else { continue };
         for e in entries.flatten() {
             let file = e.file_name().to_string_lossy().into_owned();

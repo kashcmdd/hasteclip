@@ -62,9 +62,7 @@ mod feedback;
 mod filmstrip;
 mod free_up;
 mod logfile;
-mod game_events;
 mod games;
-mod osu_plays;
 mod library;
 mod license;
 mod license_client;
@@ -943,11 +941,9 @@ struct App {
     pub(crate) selection: library::Selection,
     /// What's typed in the library's search.
     pub(crate) library_query: String,
-    /// What's typed in Settings' search, the pane shown, and whether the
-    /// Clips pane's Clip names page is open.
+    /// What's typed in Settings' search and the pane shown.
     pub(crate) settings_query: String,
     pub(crate) settings_pane: settings_ui::Pane,
-    pub(crate) naming_open: bool,
     /// New clips whose dot has been seen (pointed at).
     pub(crate) seen_new: std::collections::HashSet<PathBuf>,
     /// A clip brought back into view, and when: it flashes.
@@ -1017,10 +1013,9 @@ struct App {
     close_dialog: bool,
     /// macOS: the permissions screen is up (once, at the first launch).
     setup_open: bool,
-    /// What was shown last frame (page, library filter, Settings' pane and
-    /// whether Clip names was open), to scroll a new view back to the top and
-    /// bring its content in.
-    last_view: Option<(Page, library::Filter, Option<(settings_ui::Pane, bool)>)>,
+    /// What was shown last frame (page, library filter, Settings' pane), to
+    /// scroll a new view back to the top and bring its content in.
+    last_view: Option<(Page, library::Filter, Option<settings_ui::Pane>)>,
     /// Library auto-refresh: last folder poll + when the library's folders
     /// last changed, as last seen.
     last_poll: Option<Instant>,
@@ -1087,8 +1082,8 @@ impl App {
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
         let saved_settings = settings.to_json();
-        if !test_instance() && !demo::on() && clips::migrate_auto_names(&settings.output_dir) > 0 {
-            log::info!("renamed older clips to the new Game - detail/length names");
+        if !test_instance() && !demo::on() {
+            games::remove_game_configs();
         }
         let mut clips = clips::scan(&settings.output_dir);
         if store::restore_edit_dates(&clips) > 0 {
@@ -1244,7 +1239,6 @@ impl App {
             library_query: String::new(),
             settings_query: String::new(),
             settings_pane: settings_ui::Pane::default(),
-            naming_open: false,
             seen_new: Default::default(),
             flash_clip: None,
             hover_play: None,
@@ -1410,16 +1404,11 @@ impl App {
             app.open_voice_review();
         }
         // `HASTECLIP_OPEN_SETTINGS=1` opens on Settings; `=video` (any
-        // pane's name) on that pane; `=names` on the Clips pane's
-        // Clip names page, any other value searches for it.
+        // pane's name) on that pane; any other value searches for it.
         if let Some(v) = std::env::var_os("HASTECLIP_OPEN_SETTINGS") {
             app.page = Page::Settings;
             match v.to_string_lossy().as_ref() {
                 "1" | "" => {}
-                "names" => {
-                    app.settings_pane = settings_ui::Pane::Clips;
-                    app.naming_open = true;
-                }
                 q => match settings_ui::Pane::ALL.into_iter().find(|p| p.label().eq_ignore_ascii_case(q)) {
                     Some(pane) => app.settings_pane = pane,
                     None => app.settings_query = q.to_owned(),
@@ -2001,16 +1990,16 @@ impl eframe::App for App {
         // Another page, game, collection or Settings pane starts at the top.
         // Back from the player or editor, the library stays where it was (and
         // shows the clip).
-        let view = (self.page, self.library_filter.clone(), (self.page == Page::Settings).then_some((self.settings_pane, self.naming_open)));
+        let view = (self.page, self.library_filter.clone(), (self.page == Page::Settings).then_some(self.settings_pane));
         let reset = self.last_view.as_ref().is_some_and(|(page, filter, settings)| {
             (*page != view.0 && !matches!(page, Page::Edit | Page::View))
                 || (*filter != view.1 && view.0 == Page::Clips)
-                || (settings.map(|s| s.0) != view.2.map(|s| s.0) && view.0 == Page::Settings)
+                || (*settings != view.2 && view.0 == Page::Settings)
         });
         ui_kit::set_scroll_reset(&ctx, reset);
         // Another page's content fades in and rises, and so does another
-        // Settings pane or Clip names. (Another game or collection doesn't:
-        // the grid rearranges itself.)
+        // Settings pane. (Another game or collection doesn't: the grid
+        // rearranges itself.)
         let arrived = self.last_view.as_ref().is_some_and(|(page, _, settings)| *page != view.0 || *settings != view.2);
         if arrived {
             ui_kit::page_changed(&ctx);
@@ -2430,7 +2419,6 @@ impl App {
         self.follow_steam();
         let capturing = games::Capturing { buffer: self.rec_state.clipping.then_some(self.settings.replay_seconds), record: self.rec_state.recording };
         self.games.set(capturing, &self.listed_apps());
-        self.games.events.set_options(self.settings.game_details.then(|| self.settings.game_titles.clone()));
         let armed = (self.rec_state.clipping && self.recording_shortcut.is_none()).then(|| service::Armed {
             library: self.settings.output_dir.clone(),
             folder_per_game: self.settings.folder_per_game,
@@ -3624,9 +3612,7 @@ impl App {
         // Its moment is taken at once; the Saved event lands it in the library.
         // Another can be saved while it's still being written.
         let dir = self.clip_folder();
-        let mut details = self.games.clip_details();
-        details.game = self.games.clip_game();
-        self.service.save_clip(dir, details, secs);
+        self.service.save_clip(dir, secs);
         sound::play_saved(&self.settings.save_sound);
         self.voice.saved_by_hand();
         self.clip_saving();
@@ -3681,15 +3667,14 @@ impl App {
         if !self.rec_state.has(mode) {
             return;
         }
-        let (mut dir, mut details) = (None, games::Details::default());
+        let (mut dir, mut marks) = (None, Vec::new());
         if mode == capture::Mode::Record {
             self.saving += 1; // finishing the file
             dir = Some(self.recording_folder());
-            details = self.games.recording_details();
-            details.game = self.games.recording_game();
+            marks = self.games.recording_marks();
             self.sessions.let_go();
         }
-        self.service.stop(mode, dir, details);
+        self.service.stop(mode, dir, marks);
         self.rec_state = self.rec_state.with(mode, false);
         match mode {
             capture::Mode::Record => self.rec_started = None,

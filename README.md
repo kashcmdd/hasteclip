@@ -64,11 +64,6 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   filters; bulk delete, move and export; tray menu entries for Share last clip
   and Mute mic; an optional always-on-top indicator pill for capture/save/
   share events (hidden on Wayland, toggle in Settings).
-- **Auto clip names.** New clips are named **`Game - detail - length`** when a
-  supported game reports an event (`Counter-Strike 2 - 3 kills on Mirage - 0m
-  30s`, `osu! - 412pp ... - 1m 05s`) or **`Game - length`** otherwise
-  (`Geometry Dash - 1m 05s`). Existing automatically named clips are migrated
-  once on launch (custom names and collections/moments/links follow).
 - **NitroWake voice commands.** On Windows the bundled `NitroWake.exe` listens
   offline for `nitro clip that`, `nitro screenshot that`, `nitro mark that`,
   `nitro start/stop clipping`, `nitro start/stop recording`,

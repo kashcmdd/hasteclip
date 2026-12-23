@@ -381,9 +381,9 @@ pub fn day_label(day: NaiveDate) -> String {
 
 /// Friendly title for a file stem: "clip_2026-10-01_14-51-01" → "14:51:01",
 /// "recording_…" → "Recording 14:51:01", "screenshot_…" → "Screenshot
-/// 14:51:01", and with what happened in the game ("clip_… - 3 kills on
-/// Mirage") → "3 kills on Mirage · 14:51:01"; anything else (a renamed clip)
-/// as is.
+/// 14:51:01"; a detail suffix from older auto-named clips ("clip_… - 3 kills
+/// on Mirage") → "3 kills on Mirage · 14:51:01"; anything else (a renamed
+/// clip) as is.
 pub fn title_for_stem(stem: &str) -> String {
     let (kind, rest) = if let Some(r) = stem.strip_prefix("clip_") {
         ("", r)
@@ -415,121 +415,6 @@ pub fn sanitize_name(name: &str) -> String {
         .trim()
         .trim_start_matches('.')
         .to_owned()
-}
-
-/// The automatic file name for a clip: "Game - what happened - duration" when
-/// there's a game event summary ("Counter-Strike 2 - 3 kills on Mirage - 0m
-/// 30s"), otherwise "Game - duration" ("Geometry Dash - 1m 05s").
-pub fn auto_stem(game: Option<&str>, details: Option<&str>, seconds: Option<f64>) -> Option<String> {
-    let clean = |s: &str| {
-        let s = sanitize_name(s);
-        s.trim().trim_end_matches('.').trim().to_owned()
-    };
-    let game = game.map(clean).filter(|g| !g.is_empty()).unwrap_or_else(|| "Desktop".to_owned());
-    let details = details.map(clean).filter(|d| !d.is_empty());
-    let length = seconds.filter(|s| s.is_finite() && *s > 0.0).map(duration_name);
-    match (details, length) {
-        (Some(details), Some(length)) => Some(clean(&format!("{game} - {details} - {length}"))),
-        (Some(details), None) => Some(clean(&format!("{game} - {details}"))),
-        (None, Some(length)) => Some(clean(&format!("{game} - {length}"))),
-        (None, None) => None,
-    }
-}
-
-/// Imported MedalTV/ShadowPlay style suffixes aren't game events; ignore them
-/// when deciding a clip's automatic name.
-fn noisy_detail(details: &str) -> bool {
-    let d = details.trim().to_ascii_lowercase();
-    d.starts_with("medaltv") || d.starts_with("medal") || d.starts_with("nvidia") || d.starts_with("shadowplay")
-}
-
-/// A clip length for a file name: "42s", "1m 05s", "1h 02m 05s".
-pub fn duration_name(seconds: f64) -> String {
-    let total = seconds.round().max(1.0) as u64;
-    let (h, m, s) = (total / 3600, (total / 60) % 60, total % 60);
-    if h > 0 {
-        format!("{h}h {m:02}m {s:02}s")
-    } else if m > 0 {
-        format!("{m}m {s:02}s")
-    } else {
-        format!("{s}s")
-    }
-}
-
-/// The old automatic name's details, if `stem` is one:
-/// `clip_YYYY-MM-DD_HH-MM-SS`, optional `-N` for same-second saves, and the
-/// old optional `" - details"` suffix. Renamed clips don't match.
-pub fn old_auto_details(stem: &str) -> Option<Option<String>> {
-    let rest = stem.strip_prefix("clip_").or_else(|| stem.strip_prefix("recording_"))?;
-    let ts = rest.get(..19)?;
-    NaiveDateTime::parse_from_str(ts, "%Y-%m-%d_%H-%M-%S").ok()?;
-    let tail = &rest[19..];
-    if tail.is_empty() {
-        Some(None)
-    } else if let Some(d) = tail.strip_prefix(" - ") {
-        let d = d.trim();
-        Some((!d.is_empty()).then(|| d.to_owned()))
-    } else if let Some(n) = tail.strip_prefix('-') {
-        n.chars().all(|c| c.is_ascii_digit()).then_some(None)
-    } else {
-        None
-    }
-}
-
-/// Rename old automatic-named clips in `lib` to the new "Game - …" scheme
-/// (once; already-renamed clips don't match and are left alone). Their
-/// collections, moments and links follow. Returns how many moved.
-pub fn migrate_auto_names(lib: &Path) -> usize {
-    let clips = scan(lib);
-    if clips.is_empty() {
-        return 0;
-    }
-    let mut cols = crate::collections::Collections::load(lib);
-    let mut tags = crate::tags::Tags::load(lib);
-    let mut links = crate::links::Links::load(lib);
-    let mut changed = 0;
-    for clip in clips {
-        if clip.cloud_only() || clip.is_image() {
-            continue;
-        }
-        let Some(stem) = clip.path.file_stem().map(|s| s.to_string_lossy().into_owned()) else { continue };
-        let game = clip.folder.as_deref().filter(|f| !f.is_empty()).unwrap_or("Desktop");
-        // Old `clip_…`/`recording_…` names, and the previous migration's
-        // `Game - MedalTV…` imported noise names, are re-done with durations.
-        let (details, needs_duration) = if let Some(details) = old_auto_details(&stem) {
-            let details = details.filter(|d| !noisy_detail(d));
-            (details, true)
-        } else if let Some(rest) = stem.strip_prefix(&format!("{game} - ")) {
-            if noisy_detail(rest) {
-                (None, true)
-            } else {
-                continue;
-            }
-        } else {
-            continue;
-        };
-        let duration = if needs_duration { media::probe(&clip.path).ok().map(|i| i.duration) } else { None };
-        let Some(new_stem) = auto_stem(Some(game), details.as_deref(), duration) else { continue };
-        if new_stem == stem {
-            continue;
-        }
-        let Some(ext) = clip.path.extension().map(|e| e.to_string_lossy().into_owned()) else { continue };
-        let Some(dir) = clip.path.parent() else { continue };
-        let to = free_path(dir, &format!("{new_stem}.{ext}"));
-        if to == clip.path {
-            continue;
-        }
-        if std::fs::rename(&clip.path, &to).is_err() {
-            continue;
-        }
-        crate::moments::follow(&clip.path, &to);
-        tags.follow(&clip.path, &to);
-        cols.follow(&clip.path, &to);
-        links.follow(&clip.path, &to);
-        crate::nitro_links::follow(&clip.path, &to);
-        changed += 1;
-    }
-    changed
 }
 
 /// Check a name the user typed for a clip and turn it into a path next to

@@ -11,7 +11,7 @@
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use egui::{Align2, Color32, FontId, Pos2, Rect, Stroke, StrokeKind, ViewportBuilder, ViewportId, Vec2, vec2};
+use egui::{Align2, Color32, FontId, Pos2, Stroke, StrokeKind, ViewportBuilder, ViewportId, vec2};
 
 use crate::theme::{self, W};
 
@@ -40,8 +40,6 @@ struct Notice {
 
 struct Shared {
     notice: Option<Notice>,
-    /// The main window's current monitor size (for top-right placement).
-    monitor: (f32, f32),
 }
 
 pub struct Overlay {
@@ -51,7 +49,7 @@ pub struct Overlay {
 impl Default for Overlay {
     fn default() -> Self {
         Self {
-            shared: Arc::new(Mutex::new(Shared { notice: None, monitor: (1920.0, 1080.0) })),
+            shared: Arc::new(Mutex::new(Shared { notice: None })),
         }
     }
 }
@@ -92,7 +90,6 @@ impl Overlay {
             .unwrap_or(egui::vec2(1280.0, 720.0));
         let active = {
             let mut s = self.shared.lock().unwrap();
-            s.monitor = (monitor.x, monitor.y);
             let now = Instant::now();
             if let Some(n) = &s.notice
                 && now.duration_since(n.at) >= n.duration
@@ -123,18 +120,18 @@ impl Overlay {
 
 fn draw(ui: &mut egui::Ui, shared: &Arc<Mutex<Shared>>) {
     let now = Instant::now();
-    let (notice, monitor) = {
+    let notice = {
         let mut s = shared.lock().unwrap();
         if let Some(n) = &s.notice
             && now.duration_since(n.at) >= n.duration
         {
             s.notice = None;
         }
-        (s.notice.clone(), s.monitor)
+        s.notice.clone()
     };
     let Some(n) = notice else {
         // Hidden transparent window when idle.
-        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Visible(false));
+        ui.ctx().send_viewport_cmd_to(viewport_id(), egui::ViewportCommand::Visible(false));
         return;
     };
     let elapsed = now.duration_since(n.at).as_secs_f32();
@@ -142,15 +139,11 @@ fn draw(ui: &mut egui::Ui, shared: &Arc<Mutex<Shared>>) {
     let fade_in = (elapsed / 0.16).clamp(0.0, 1.0);
     let fade_out = ((total - elapsed) / 0.28).clamp(0.0, 1.0);
     let alpha = fade_in.min(fade_out).clamp(0.0, 1.0);
-    let slide = (1.0 - fade_in) * 10.0;
+    // `ui.max_rect()` is this little viewport's own rect, not the monitor's:
+    // draw the pill across the whole viewport. The window itself is placed
+    // top-right on the monitor in `root_ui`.
     let screen = ui.max_rect();
-    let w = 392.0f32.min(screen.width());
-    let h = 64.0f32.min(screen.height());
-    let target_x = screen.left() + (screen.width() - w).max(0.0) * 0.5;
-    let target_y = screen.top() + 22.0;
-    let pos = Pos2::new(target_x, target_y - slide);
-    let rect = Rect::from_min_size(pos, Vec2::new(w, h));
-    let _ = monitor;
+    let rect = screen;
     let p = ui.painter().clone();
     let bg = Color32::from_rgba_unmultiplied(11, 17, 27, (236.0 * alpha) as u8);
     let border = Color32::from_rgba_unmultiplied(134, 216, 198, (70.0 * alpha) as u8);
@@ -159,9 +152,10 @@ fn draw(ui: &mut egui::Ui, shared: &Arc<Mutex<Shared>>) {
     // Shadows don't composite well in a transparent window; a crisp glass pill does.
     p.rect_filled(rect, 14.0, bg);
     p.rect_stroke(rect, 14.0, Stroke::new(1.0, border), StrokeKind::Inside);
+    let slide = (1.0 - fade_in) * 4.0;
     let ix = rect.left() + 24.0;
     p.text(
-        Pos2::new(ix, rect.center().y),
+        Pos2::new(ix, rect.center().y - slide),
         Align2::LEFT_CENTER,
         n.icon,
         FontId::new(21.0, theme::fill_family()),
@@ -170,8 +164,8 @@ fn draw(ui: &mut egui::Ui, shared: &Arc<Mutex<Shared>>) {
     let tx = rect.left() + 52.0;
     let max_w = rect.width() - 68.0;
     let galley = p.layout(n.text.clone(), theme::font(14.5, W::Medium), text_col, max_w);
-    p.galley(Pos2::new(tx, rect.center().y - galley.size().y / 2.0), galley, text_col);
+    p.galley(Pos2::new(tx, rect.center().y - galley.size().y / 2.0 - slide), galley, text_col);
     if elapsed < total {
-        ui.ctx().request_repaint_after(Duration::from_millis(16));
+        ui.ctx().request_repaint_after_for(Duration::from_millis(16), viewport_id());
     }
 }

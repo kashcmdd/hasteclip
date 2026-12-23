@@ -188,7 +188,7 @@ impl Watcher {
 
 /// Steam's recording folders, and what its Game Recording is set to.
 fn read_steam() -> (Vec<PathBuf>, Mode) {
-    let Some(steam) = crate::game_events::steam_dir() else { return (Vec::new(), Mode::NoSteam) };
+    let Some(steam) = crate::games::steam_dir() else { return (Vec::new(), Mode::NoSteam) };
     // The account signed in last: its settings were written last.
     let newest = std::fs::read_dir(steam.join("userdata"))
         .into_iter()

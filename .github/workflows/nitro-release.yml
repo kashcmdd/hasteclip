@@ -148,6 +148,7 @@ jobs:
           - Share to Nitro uploads to https://clips.nitrocmd.app with zero setup, upload queue/retry/resume, copy variants (direct .mp4/page/Markdown), and server-side manage link + dashboard for expiry/revoke. Upload tokens only over HTTPS/private HTTP, 30-day default expiry, server quotas/rate limits/MP4 validation.
           - Library: favorites, tags and sidebar filters, bulk delete/move/export; tray Share last clip and Mute mic; optional on-screen indicator pill (disabled on Wayland).
           - Data migration copies only settings/background/key state (and sounds/links/voice samples in the background), removing old plaintext hasteclip/license.json; caches/thumbnails/proxies/old account tokens are skipped.
+          - Clip names use standard timestamp names; automatic game-event clip naming and its game-state integration are removed (old integration configs cleaned up on launch; existing clip names untouched).
           - App/binary renamed to nitroclip.exe; startup entries and shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default.
           '@ | Set-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
           Get-ChildItem Releases | Select-Object Name,Length

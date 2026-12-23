@@ -1440,48 +1440,6 @@ fn migrate(old: &[LegacyAudioTrack]) -> Vec<AudioSourceCfg> {
     out
 }
 
-/// Which games name clips after what happened, and what osu!'s names show.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(default)]
-pub struct GameTitles {
-    pub cs2: bool,
-    pub dota2: bool,
-    pub league: bool,
-    pub osu: bool,
-    /// Geometry Dash level and percent (reported by the NitroProgress Geode mod).
-    pub geometry_dash: bool,
-    /// Accuracy and FC (and the combo mid-play).
-    pub osu_accuracy: bool,
-    pub osu_misses: bool,
-    pub osu_pp: bool,
-    pub osu_mods: bool,
-    pub osu_stars: bool,
-    pub osu_map: bool,
-    pub osu_artist: bool,
-    /// The order of the parts of an osu! name, as dragged in Settings.
-    pub osu_order: Vec<OsuPart>,
-}
-
-impl Default for GameTitles {
-    fn default() -> Self {
-        Self {
-            cs2: true,
-            dota2: true,
-            league: true,
-            osu: true,
-            geometry_dash: true,
-            osu_accuracy: true,
-            osu_misses: true,
-            osu_pp: true,
-            osu_mods: true,
-            osu_stars: false,
-            osu_map: true,
-            osu_artist: false,
-            osu_order: OsuPart::ALL.to_vec(),
-        }
-    }
-}
-
 /// The part of the screen kept, in its pixels: `w`×`h`, its top-left
 /// corner at `at`, or in the middle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1502,69 +1460,6 @@ impl ScreenCrop {
 impl From<ScreenCrop> for capture::Crop {
     fn from(c: ScreenCrop) -> Self {
         capture::Crop { w: c.w, h: c.h, at: c.at.map(|[x, y]| (x, y)) }
-    }
-}
-
-/// A part of an osu! clip's name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum OsuPart {
-    Pp,
-    Misses,
-    Accuracy,
-    Mods,
-    Stars,
-    Map,
-}
-
-impl OsuPart {
-    pub const ALL: [OsuPart; 6] = [OsuPart::Pp, OsuPart::Misses, OsuPart::Accuracy, OsuPart::Mods, OsuPart::Stars, OsuPart::Map];
-
-    pub fn label(self) -> &'static str {
-        match self {
-            OsuPart::Pp => "pp",
-            OsuPart::Misses => "Misses",
-            OsuPart::Accuracy => "Accuracy",
-            OsuPart::Mods => "Mods",
-            OsuPart::Stars => "Star rating",
-            OsuPart::Map => "Map",
-        }
-    }
-}
-
-impl GameTitles {
-    /// The parts in their order: each once, any missing (an older settings
-    /// file) at the end.
-    pub fn osu_parts(&self) -> Vec<OsuPart> {
-        let mut parts: Vec<OsuPart> = Vec::new();
-        for p in self.osu_order.iter().chain(OsuPart::ALL.iter()) {
-            if !parts.contains(p) {
-                parts.push(*p);
-            }
-        }
-        parts
-    }
-
-    pub fn osu_on(&self, part: OsuPart) -> bool {
-        match part {
-            OsuPart::Pp => self.osu_pp,
-            OsuPart::Misses => self.osu_misses,
-            OsuPart::Accuracy => self.osu_accuracy,
-            OsuPart::Mods => self.osu_mods,
-            OsuPart::Stars => self.osu_stars,
-            OsuPart::Map => self.osu_map,
-        }
-    }
-
-    pub fn osu_on_mut(&mut self, part: OsuPart) -> &mut bool {
-        match part {
-            OsuPart::Pp => &mut self.osu_pp,
-            OsuPart::Misses => &mut self.osu_misses,
-            OsuPart::Accuracy => &mut self.osu_accuracy,
-            OsuPart::Mods => &mut self.osu_mods,
-            OsuPart::Stars => &mut self.osu_stars,
-            OsuPart::Map => &mut self.osu_map,
-        }
     }
 }
 
@@ -1766,11 +1661,6 @@ pub struct RecordSettings {
     /// With a plan: clips not opened (nor saved) in this many days go to the
     /// cloud only, freeing their room here. `None`: every clip stays.
     pub keep_local_days: Option<u32>,
-    /// Name clips after what happened in the game ("3 kills on Mirage"), for
-    /// games that report it (CS2, Dota 2, League of Legends, osu!).
-    pub game_details: bool,
-    /// Which games, and what goes in osu!'s names.
-    pub game_titles: GameTitles,
 
     // --- Sources page ---
     pub audio_sources: Vec<AudioSourceCfg>,
@@ -1870,7 +1760,6 @@ impl Default for RecordSettings {
             output_dir: default_output_dir(),
             folder_per_game: true,
             game_folders: Default::default(),
-            game_details: true,
             delete_permanently: false,
             nitro_share_url: crate::nitro_share::DEFAULT_URL.to_owned(),
             nitro_share_token: String::new(),
@@ -1890,7 +1779,6 @@ impl Default for RecordSettings {
             start_in_tray: true,
             close_asked: false,
             setup_shown: 0,
-            game_titles: GameTitles::default(),
             audio_sources: default_sources(),
             limiter: true,
             game_capture: None,
@@ -3464,7 +3352,7 @@ impl RecordSettings {
 
 /// Settings that change by themselves or by the way, not by being set:
 /// left out of the log's "settings changed" lines.
-const NOT_TOLD: [&str; 7] = ["star", "player_volume", "player_muted", "idle_apps", "game_titles", "close_asked", "setup_shown"];
+const NOT_TOLD: [&str; 6] = ["star", "player_volume", "player_muted", "idle_apps", "close_asked", "setup_shown"];
 
 /// What changed between two saved settings (`to_json`'s), for the log:
 /// "settings changed: fps 60 → 120; audio_sources[1].volume_db -3.0 →

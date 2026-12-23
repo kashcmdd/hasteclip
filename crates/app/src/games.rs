@@ -56,32 +56,16 @@ struct State {
     listed_open: bool,
 }
 
-/// What happened in the game in a clip, as it's saved.
-#[derive(Debug, Clone, Default)]
-pub struct Details {
-    /// The game the clip is of ("Geometry Dash", "Counter-Strike 2"), for
-    /// the first part of its automatic name.
-    pub game: Option<String>,
-    /// For its name: "3 kills on Mirage".
-    pub summary: Option<String>,
-    /// Each kill: how long before the clip's end, and what it was.
-    pub moments: Vec<(Duration, String)>,
-    /// A recording's marks: how long before its end each was.
-    pub marks: Vec<Duration>,
-}
-
 /// Notes what's in focus while capture runs.
 #[derive(Clone)]
 pub struct Tracker {
     state: Arc<Mutex<State>>,
-    /// What happens in the games that report it, for clip names.
-    pub events: crate::game_events::Events,
 }
 
 impl Tracker {
     pub fn new() -> Self {
         let state: Arc<Mutex<State>> = Default::default();
-        let tracker = Self { state, events: crate::game_events::Events::new() };
+        let tracker = Self { state };
         let t = tracker.clone();
         std::thread::Builder::new()
             .name("games".into())
@@ -135,24 +119,15 @@ impl Tracker {
         longest(counts.into_iter().map(|(g, n)| (g.clone(), n)))
     }
 
-    /// What happened in the game in a replay clip saved now ("3 kills on
-    /// Mirage", and when each kill was), if the game reports it.
-    pub fn clip_details(&self) -> Details {
-        let Some(secs) = self.state.lock().unwrap().capturing.buffer else { return Details::default() };
-        let now = std::time::Instant::now();
-        let Some(since) = now.checked_sub(Duration::from_secs(secs.into())) else { return Details::default() };
-        Details { game: None, summary: self.events.summary(since), moments: self.events.moments(since, now), marks: Vec::new() }
-    }
-
-    /// What happened in the game during the recording that's being stopped,
-    /// and the moments marked in it.
-    pub fn recording_details(&self) -> Details {
+    /// The moments marked in the recording that's being stopped: how long
+    /// before its end each was.
+    pub fn recording_marks(&self) -> Vec<Duration> {
         let s = self.state.lock().unwrap();
-        let Some(started) = s.started else { return Details::default() };
+        if s.started.is_none() {
+            return Vec::new();
+        }
         let now = std::time::Instant::now();
-        let marks = s.marks.iter().map(|at| now.saturating_duration_since(*at)).collect();
-        drop(s);
-        Details { game: None, summary: self.events.summary(started), moments: self.events.moments(started, now), marks }
+        s.marks.iter().map(|at| now.saturating_duration_since(*at)).collect()
     }
 
     /// Mark this moment in the recording, if one runs. Whether it did.
@@ -296,6 +271,94 @@ pub fn installed_game(exe: &Path) -> Option<String> {
         return folder(i);
     }
     None
+}
+
+/// Steam's library folders: Steam's own, and those in its `libraryfolders.vdf`.
+pub(crate) fn steam_libraries() -> Vec<PathBuf> {
+    let Some(steam) = steam_dir() else { return Vec::new() };
+    let mut libs = vec![steam.clone()];
+    if let Ok(text) = std::fs::read_to_string(steam.join("steamapps").join("libraryfolders.vdf")) {
+        libs.extend(vdf_paths(&text));
+    }
+    let mut seen = Vec::new();
+    libs.retain(|l| {
+        let key = l.to_string_lossy().replace('\\', "/").to_lowercase();
+        let new = !seen.contains(&key);
+        seen.push(key);
+        new
+    });
+    libs
+}
+
+/// The `"path"` values of a `libraryfolders.vdf` (backslashes are escaped).
+fn vdf_paths(text: &str) -> Vec<PathBuf> {
+    text.lines()
+        .filter_map(|line| {
+            let quoted: Vec<&str> = line.split('"').skip(1).step_by(2).collect();
+            match quoted[..] {
+                [key, value] if key.eq_ignore_ascii_case("path") => Some(PathBuf::from(value.replace("\\\\", "\\"))),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+pub(crate) fn steam_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_SZ, RegGetValueW};
+        use windows::core::{HSTRING, PCWSTR};
+        let mut buf = [0u16; 520];
+        let mut size = (buf.len() * 2) as u32;
+        let (key, name) = (HSTRING::from(r"Software\Valve\Steam"), HSTRING::from("SteamPath"));
+        // SAFETY: the buffer and its size in bytes match.
+        let found = unsafe { RegGetValueW(HKEY_CURRENT_USER, PCWSTR(key.as_ptr()), PCWSTR(name.as_ptr()), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) }.is_ok();
+        let dir = found.then(|| {
+            let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+            PathBuf::from(String::from_utf16_lossy(&buf[..len]))
+        });
+        dir.or_else(|| Some(PathBuf::from(r"C:\Program Files (x86)\Steam"))).filter(|d| d.is_dir())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        dirs::data_dir().map(|d| d.join("Steam")).filter(|d| d.is_dir())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        // Steam's own install, then Flathub's and the Snap Store's (each
+        // keeps Steam in a home of its own).
+        let home = dirs::home_dir()?;
+        [
+            home.join(".steam").join("steam"),
+            home.join(".local").join("share").join("Steam"),
+            home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam"),
+            home.join("snap/steam/common/.local/share/Steam"),
+        ]
+        .into_iter()
+        .find(|d| d.is_dir())
+    }
+}
+
+/// Remove the game-state config files older NitroClip versions put in CS2 and
+/// Dota 2 for auto-naming clips.
+pub fn remove_game_configs() {
+    for lib in steam_libraries() {
+        let common = lib.join("steamapps").join("common");
+        let dirs = [
+            common.join("Counter-Strike Global Offensive").join("game").join("csgo").join("cfg"),
+            common.join("dota 2 beta").join("game").join("dota").join("cfg").join("gamestate_integration"),
+        ];
+        for dir in dirs {
+            for name in ["gamestate_integration_nitroclip.cfg", "gamestate_integration_hasteclip.cfg"] {
+                let path = dir.join(name);
+                match std::fs::remove_file(&path) {
+                    Ok(()) => log::info!("removed old game integration config: {}", path.display()),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                    Err(e) => log::warn!("couldn't remove old game integration config {}: {e}", path.display()),
+                }
+            }
+        }
+    }
 }
 
 #[cfg(test)]

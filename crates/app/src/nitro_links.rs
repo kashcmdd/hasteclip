@@ -137,22 +137,6 @@ pub fn add(entry: SavedLink) {
     save(&list);
 }
 
-/// A clip was renamed or moved: its saved Nitro link follows it.
-pub fn follow(from: &std::path::Path, to: &std::path::Path) {
-    let mut list = load();
-    let (from, to) = (from.to_string_lossy(), to.to_string_lossy());
-    let mut changed = false;
-    for e in &mut list {
-        if e.clip == from {
-            e.clip = to.to_string();
-            changed = true;
-        }
-    }
-    if changed {
-        save(&list);
-    }
-}
-
 pub fn remove(id: &str) {
     let mut list = load();
     list.retain(|e| e.id != id);

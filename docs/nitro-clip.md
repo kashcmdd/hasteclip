@@ -47,14 +47,6 @@ used as this fork's branding.
   sources + capture sync). An optional always-on-top click-through indicator
   pill shows capture/save/share states on Windows/macOS/X11; Wayland says it is
   unavailable.
-- **Auto clip names.** Saved clips become `Game - detail - length` when a
-  supported game reports an event (`Counter-Strike 2 - 3 kills on Mirage - 0m
-  30s`, `osu! - 412pp ... - 1m 05s`) or `Game - length` otherwise
-  (`Geometry Dash - 1m 05s`). Old
-  `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…` auto names are migrated once on
-  launch to the new scheme; manually renamed clips stay untouched, and
-  collections, moments, shared links and saved Nitro links follow renamed
-  files.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.

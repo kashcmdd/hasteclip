@@ -13,7 +13,7 @@
 //! last on their pane.
 
 use crate::ui_kit::Dismissed as _;
-use egui::{Align2, Color32, FontId, Pos2, Rect, vec2};
+use egui::{Align2, FontId, Pos2, Rect, vec2};
 
 use crate::settings::{self, Container, Encoder, OutputResolution, ShortcutAction, StreamDestination, StreamService};
 use crate::theme::{self, W, icon};
@@ -120,7 +120,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "File" => f.shows(CODEC_WORDS) || f.shows(QUALITY_WORDS) || f.shows(ENCODER_WORDS) || f.shows(FORMAT_WORDS),
         "Capture" => SCREEN_CAPTURE && f.shows(SCREEN_CAPTURE_WORDS),
         "Streaming" => capture::STREAMING && f.shows(STREAM_WORDS),
-        "Clips" => f.shows(&["clips folder", "location", "directory", "folder per game", "name clips after what happened", "game events", "osu", "names", "delete", "trash", "permanently", "output", "titles", "recycle"]),
+        "Clips" => f.shows(&["clips folder", "location", "directory", "folder per game", "delete", "trash", "permanently", "output", "recycle"]),
         "Screenshots" => capture::SCREENSHOTS && f.shows(&["screenshots", "take a screenshot", "shortcut", "hotkey", "format", "png", "jpg", "jpeg", "copy", "clipboard", "paste", "keyboard"]),
         "Saved sound" => f.shows(&["play a sound when a clip is saved", "sound", "volume", "record the sound", "in clip", "add your own"]),
         "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings"]),
@@ -134,13 +134,11 @@ fn group_matches(name: &str, f: &Filter) -> bool {
 }
 
 impl App {
-    /// Settings at `pane`, as the panel opens it: the search cleared and
-    /// Clip names closed.
+    /// Settings at `pane`, as the panel opens it: the search cleared.
     pub(crate) fn open_settings(&mut self, pane: Pane) {
         self.page = Page::Settings;
         self.settings_pane = pane;
         self.settings_query.clear();
-        self.naming_open = false;
     }
 
     pub(crate) fn settings_page(&mut self, ui: &mut egui::Ui) {
@@ -159,13 +157,7 @@ impl App {
         let page = Rect::from_min_max(Pos2::new(if wide { panel.right() + 24.0 } else { full.left() }, full.top()), full.max);
         let mut page_ui = ui.new_child(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)));
         self.settings_head(&mut page_ui, wide, searching);
-        ui_kit::arrive(&mut page_ui, |ui| {
-            if self.naming_open && !searching {
-                self.naming_page(ui);
-            } else {
-                self.settings_content(ui, &f);
-            }
-        });
+        ui_kit::arrive(&mut page_ui, |ui| self.settings_content(ui, &f));
         if wide {
             let mut panel_ui = ui.new_child(egui::UiBuilder::new().max_rect(panel).layout(egui::Layout::top_down(egui::Align::Min)));
             self.settings_panel(&mut panel_ui, &f);
@@ -211,18 +203,11 @@ impl App {
     }
 
     /// The heading beside the panel: the pane's name (Video's says it's
-    /// locked while capturing), Clip names with the way back, or Results
-    /// while searching. Narrow, the panes are in a menu on it, beside the
-    /// search.
+    /// locked while capturing), or Results while searching. Narrow, the panes
+    /// are in a menu on it, beside the search.
     fn settings_head(&mut self, ui: &mut egui::Ui, wide: bool, searching: bool) {
-        let mut back = false;
         self.page_head_folding(ui, "", |app, ui, tight| {
             let p = theme::pal(ui);
-            if app.naming_open && !searching {
-                back = Btn::icon(Kind::Ghost, icon::CARET_LEFT).tip("Back  (Esc)").show(ui).clicked();
-                ui.label(theme::text("Clip names", 15.0, W::Semibold).color(p.text));
-                return;
-            }
             let title = if searching { "Results" } else { app.settings_pane.label() };
             if wide {
                 ui.label(theme::text(title, 15.0, W::Semibold).color(p.text));
@@ -234,9 +219,6 @@ impl App {
                 app.video_lock(ui, tight);
             }
         });
-        if back {
-            self.naming_open = false;
-        }
     }
 
     /// The panes in a menu on the heading, when the window is too narrow for
@@ -726,8 +708,6 @@ impl App {
 
     fn clips_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
         let p = theme::pal(ui);
-        let t = &self.settings.game_titles;
-        let example = if t.geometry_dash { "91% on Bloodlust".to_owned() } else if t.cs2 { "3 kills on Mirage".to_owned() } else if t.osu { crate::osu_plays::example(t) } else if t.league { "Pentakill as Jinx".to_owned() } else { "Rampage as Juggernaut".to_owned() };
         ui_kit::list(ui, "clips", |l| {
             if f.shows(&["clips folder", "location", "directory", "output"]) {
                 let path = self.settings.output_dir.display().to_string();
@@ -760,19 +740,6 @@ impl App {
             }
             if f.shows(&["folder per game"]) {
                 l.row(Row::new("Folder per game").tip("Folder per game", "Clips go in a folder named after the game, like osu!. Clips with no game go in Desktop."), |ui| ui_kit::switch(ui, &mut self.settings.folder_per_game));
-            }
-            if f.shows(&["name clips after what happened", "game events", "osu", "names", "titles", "tosu"]) {
-                let note = if self.settings.game_details { format!("Like “{example}”") } else { "Clips are named by game and length".to_owned() };
-                l.row(Row::new("Name clips after what happened").tip("Name clips after what happened", "Clips get named “Game - what happened - length” like “Counter-Strike 2 - 3 kills on Mirage - 0m 30s”. Clips without a game event are named “Game - length” (for example “Geometry Dash - 1m 05s”).").note(note), |ui| {
-                    ui_kit::switch(ui, &mut self.settings.game_details);
-                    let shown = theme::toggle(ui.ctx(), egui::Id::new("names_customize"), self.settings.game_details, theme::NORMAL);
-                    if shown > 0.0 {
-                        ui.multiply_opacity(shown);
-                        if Btn::normal("Customize").trail(icon::CARET_RIGHT).small().show(ui).clicked() && self.settings.game_details {
-                            self.naming_open = true;
-                        }
-                    }
-                });
             }
             if f.shows(&["delete", "trash", "recycle", "permanently"]) {
                 let bin = crate::store::bin_name();
@@ -1727,75 +1694,6 @@ impl App {
         }
     }
 
-    /// Clip names, a page of the Clips pane's (its heading has the way
-    /// back): what your clips will be called, then a card per game you turn
-    /// on, with what it needs; osu!'s parts in the order they're joined,
-    /// dragged or moved with the arrows, each on or off.
-    fn naming_page(&mut self, ui: &mut egui::Ui) {
-        // Esc, or the panel, goes back.
-        if !ui_kit::overlay_open(ui.ctx()) && !ui.ctx().egui_wants_keyboard_input() && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape)) {
-            self.naming_open = false;
-        }
-        let width = ui.available_width().min(COLUMN);
-        ui_kit::scroll(ui, "naming_page", |ui| {
-            ui.vertical(|ui| {
-                ui.set_width(width);
-                let p = theme::pal(ui);
-                let t = self.settings.game_titles.clone();
-                ui.add(egui::Label::new(theme::text("Clips get named after what happened in the game, for games that tell NitroClip. Clips where nothing happened keep their time.", 13.5, W::Regular).color(p.text2)).wrap());
-                ui.add_space(18.0);
-                ui.label(theme::text("Your clips will be called", 13.0, W::Semibold).color(p.text2));
-                ui.add_space(6.0);
-                egui::Frame::new().fill(p.raise).corner_radius(8).inner_margin(egui::Margin::symmetric(0, 4)).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    let examples = [
-                        ("Geometry Dash", false, String::new()),
-                        ("Counter-Strike 2", t.cs2, "3 kills on Mirage".to_owned()),
-                        ("Dota 2", t.dota2, "Rampage as Juggernaut".to_owned()),
-                        ("League of Legends", t.league, "Pentakill as Jinx".to_owned()),
-                        ("osu!", t.osu, crate::osu_plays::example(&t)),
-                    ];
-                    for (game, on, ex) in examples {
-                        ui.horizontal(|ui| {
-                            ui.set_min_height(38.0);
-                            ui.add_space(16.0);
-                            let text = if on && !ex.is_empty() { ex } else { "14.51.07".to_owned() };
-                            let c = if on { p.text } else { p.text3 };
-                            let room = (ui.available_width() - 150.0).max(60.0);
-                            ui.label(ui_kit::single_line_job(&text, theme::font(13.5, if on { W::Medium } else { W::Regular }), c, room));
-                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                ui.add_space(16.0);
-                                ui.label(theme::text(game, 12.0, W::Regular).color(p.text3));
-                            });
-                        });
-                    }
-                });
-                ui.add_space(22.0);
-                ui.label(theme::text("Games", 13.0, W::Semibold).color(p.text2));
-                ui.add_space(6.0);
-                let tt = &mut self.settings.game_titles;
-                game_card(ui, "Counter-Strike 2", &mut tt.cs2, "Kills, headshots and aces", Some("A small file goes in the game's cfg folder. Restart the game after turning this on."));
-                game_card(ui, "Dota 2", &mut tt.dota2, "Kills and streaks", Some("Restart the game after turning this on, and add -gamestateintegration to its launch options."));
-                game_card(ui, "League of Legends", &mut tt.league, "Kills and multikills", None);
-                game_card(ui, "osu!", &mut tt.osu, "The play on screen longest in the clip", Some("Scores need tosu running. Without it, osu! stable clips get the map's name only."));
-                let shown = theme::toggle(ui.ctx(), egui::Id::new("osu_parts_shown"), tt.osu, theme::NORMAL);
-                if shown > 0.0 {
-                    ui.add_space(4.0);
-                    ui.horizontal(|ui| {
-                        ui.add_space(4.0);
-                        ui.label(theme::text("In osu! names", 12.5, W::Semibold).color(p.text2));
-                        ui.label(theme::text("in the order they're joined", 12.5, W::Regular).color(p.text3));
-                    });
-                    ui.add_space(6.0);
-                    ui.scope(|ui| {
-                        ui.multiply_opacity(shown);
-                        osu_parts_editor(ui, tt);
-                    });
-                }
-                ui.add_space(28.0);
-            });
-        });
-    }
 }
 
 /// A pane in the panel: its icon and name, as Clips lists its games, the
@@ -1830,157 +1728,6 @@ fn pane_row(ui: &mut egui::Ui, pane: Pane, chosen: bool, found: Option<bool>, lo
         }
         None => resp,
     }
-}
-
-/// A game on the Clip names page: its switch, what it names, what it needs.
-fn game_card(ui: &mut egui::Ui, game: &str, on: &mut bool, what: &str, setup: Option<&str>) {
-    let p = theme::pal(ui);
-    let frame = egui::Frame::new().fill(p.raise).corner_radius(8).inner_margin(egui::Margin { left: 16, right: 16, top: 12, bottom: 12 });
-    ui_kit::eased_frame(ui, egui::Id::new(("game_card", game)), frame, |ui| {
-        ui.set_width(ui.available_width());
-        ui.horizontal(|ui| {
-            ui.spacing_mut().item_spacing.x = 12.0;
-            ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing.y = 1.0;
-                ui.label(theme::text(game, 14.0, W::Medium).color(if *on { p.text } else { p.text2 }));
-                ui.label(theme::text(what, 12.5, W::Regular).color(p.text3));
-            });
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| ui_kit::switch(ui, on));
-        });
-        if let (Some(s), true) = (setup, *on) {
-            ui.add_space(8.0);
-            ui.horizontal_wrapped(|ui| {
-                ui.spacing_mut().item_spacing.x = 6.0;
-                ui.label(theme::ic(icon::INFO, 13.0).color(p.text3));
-                ui.add(egui::Label::new(theme::text(s, 12.5, W::Regular).color(p.text3)).wrap());
-            });
-        }
-    });
-    ui.add_space(8.0);
-}
-
-/// The parts of an osu! clip's name, in a recessed list: each on or off,
-/// in the order they're joined. Drag a row by its grip (the others slide out
-/// of the way), or move it with the arrows that show on hover.
-fn osu_parts_editor(ui: &mut egui::Ui, t: &mut crate::settings::GameTitles) {
-    use crate::settings::OsuPart;
-    const ROW: f32 = 42.0;
-    let p = theme::pal(ui);
-    let parts = t.osu_parts();
-    let drag_id = egui::Id::new("osu_parts_drag");
-    // The part being dragged, and how far below its top it was grabbed.
-    let mut dragging: Option<(OsuPart, f32)> = ui.data(|d| d.get_temp(drag_id));
-    let mut order = parts.clone();
-    let mut swap: Option<(usize, usize)> = None;
-    egui::Frame::new().fill(p.well).corner_radius(6).inner_margin(egui::Margin::same(3)).show(ui, |ui| {
-        ui.set_width(ui.available_width());
-        let w = ui.available_width();
-        let (area, _) = ui.allocate_exact_size(egui::vec2(w, ROW * parts.len() as f32), egui::Sense::hover());
-        let top = area.top();
-        let pointer_y = ui.input(|i| i.pointer.latest_pos()).map(|p| p.y);
-        for (i, part) in parts.iter().enumerate() {
-            // Where it sits: it slides there (the dragged one follows the pointer).
-            let target = top + i as f32 * ROW;
-            let is_drag = dragging.is_some_and(|(d, _)| d == *part);
-            let y = match (dragging, pointer_y) {
-                (Some((d, grab)), Some(py)) if d == *part => (py - grab).clamp(top, top + (parts.len() - 1) as f32 * ROW),
-                _ => theme::value(ui.ctx(), egui::Id::new(("osu_part_y", *part as u8)), target - top, theme::NORMAL) + top,
-            };
-            let rect = egui::Rect::from_min_size(egui::pos2(area.left(), y), egui::vec2(w, ROW));
-            let hovered = ui.rect_contains_pointer(rect) && dragging.is_none();
-            let hv = theme::toggle(ui.ctx(), egui::Id::new(("osu_part_hv", *part as u8)), hovered, theme::FAST);
-            let layer = if is_drag { egui::LayerId::new(egui::Order::Tooltip, egui::Id::new("osu_drag")) } else { ui.layer_id() };
-            let painter = ui.ctx().layer_painter(layer);
-            if is_drag {
-                let shadow = egui::Shadow { offset: [0, 6], blur: 18, spread: 0, color: Color32::from_black_alpha(90) };
-                painter.add(shadow.as_shape(rect, 5));
-                painter.rect_filled(rect, 5, p.pop);
-            } else if hv > 0.0 {
-                painter.rect_filled(rect, 5, theme::fade(p.sel, hv));
-            }
-            if i > 0 && dragging.is_none() {
-                painter.hline(rect.left() + 34.0..=rect.right() - 8.0, rect.top(), egui::Stroke::new(1.0, p.line));
-            }
-            // The grip.
-            let grip = egui::Rect::from_min_size(rect.min + egui::vec2(4.0, 6.0), egui::vec2(22.0, 30.0));
-            let gr = ui.interact(grip, egui::Id::new(("osu_grip", *part as u8)), egui::Sense::drag()).on_hover_cursor(egui::CursorIcon::Grab).on_hover_text("Drag to reorder");
-            painter.text(grip.center(), egui::Align2::CENTER_CENTER, icon::DOTS_SIX_VERTICAL, egui::FontId::proportional(16.0), if gr.hovered() || is_drag { p.text2 } else { p.text3 });
-            if gr.drag_started()
-                && let Some(py) = pointer_y
-            {
-                dragging = Some((*part, py - target));
-            }
-            let on = t.osu_on(*part);
-            // The part as it reads, then its name.
-            let sample = match part {
-                OsuPart::Pp => "412pp",
-                OsuPart::Misses => "FC",
-                OsuPart::Accuracy => "98.52%",
-                OsuPart::Mods => "+HDDT",
-                OsuPart::Stars => "7.83★",
-                OsuPart::Map if t.osu_artist => "xi - FREEDOM DiVE",
-                OsuPart::Map => "FREEDOM DiVE",
-            };
-            let sc = if on { p.text } else { p.text3 };
-            let sg = painter.layout_no_wrap(sample.to_owned(), theme::font(13.0, if on { W::Semibold } else { W::Medium }), sc);
-            let sx = rect.left() + 34.0;
-            let sw = sg.size().x;
-            painter.galley(egui::pos2(sx, rect.center().y - sg.size().y / 2.0), sg, sc);
-            if !on {
-                painter.hline(sx..=sx + sw, rect.center().y, egui::Stroke::new(1.0, p.line2));
-            }
-            painter.text(egui::pos2(sx + 150.0, rect.center().y), egui::Align2::LEFT_CENTER, part.label(), theme::font(12.5, W::Regular), p.text3);
-            // Its switch, "With the artist" for the map, and ↑ ↓ on hover.
-            let mut cui = ui.new_child(egui::UiBuilder::new().max_rect(rect.shrink2(egui::vec2(8.0, 0.0))).layout(egui::Layout::right_to_left(egui::Align::Center)));
-            cui.spacing_mut().item_spacing.x = 4.0;
-            let mut v = on;
-            if ui_kit::switch(&mut cui, &mut v).changed() {
-                *t.osu_on_mut(*part) = v;
-            }
-            if *part == OsuPart::Map && on {
-                cui.add_space(4.0);
-                let artist = t.osu_artist;
-                if Btn::new(if artist { Kind::On } else { Kind::Ghost }, "With the artist").small().show(&mut cui).clicked() {
-                    t.osu_artist = !artist;
-                }
-            }
-            if hv > 0.0 {
-                cui.multiply_opacity(hv);
-                if Btn::icon(Kind::Ghost, icon::ARROW_DOWN).small().enabled(i + 1 < parts.len()).tip("Move down").show(&mut cui).clicked() {
-                    swap = Some((i, i + 1));
-                }
-                if Btn::icon(Kind::Ghost, icon::ARROW_UP).small().enabled(i > 0).tip("Move up").show(&mut cui).clicked() {
-                    swap = Some((i, i - 1));
-                }
-            }
-        }
-        // While dragging, the part moves to where the pointer is.
-        if let Some((part, grab)) = dragging {
-            if ui.input(|i| i.pointer.primary_down()) {
-                ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);
-                if let (Some(py), Some(from)) = (pointer_y, order.iter().position(|p| *p == part)) {
-                    let to = (((py - grab - top) / ROW).round().max(0.0) as usize).min(order.len() - 1);
-                    if to != from {
-                        let moved = order.remove(from);
-                        order.insert(to, moved);
-                        t.osu_order = order.clone();
-                    }
-                }
-            } else {
-                dragging = None;
-            }
-        }
-    });
-    if let Some((a, b)) = swap {
-        order.swap(a, b);
-        t.osu_order = order;
-    }
-    ui.data_mut(|d| match dragging {
-        Some(v) => {
-            d.insert_temp(drag_id, v);
-        }
-        None => d.remove::<(OsuPart, f32)>(drag_id),
-    });
 }
 
 /// Blend's tips: how each frame's pictures are weighed (Settings, and Export
