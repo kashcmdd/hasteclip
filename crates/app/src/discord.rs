@@ -19,10 +19,10 @@ use discord_rich_presence::activity::{Activity, Assets, Button, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::{Deserialize, Serialize};
 
-/// The application in Discord's developer portal. Discord takes the activity's
-/// title and app icon from this application (the activity's own `name` field
-/// is ignored), so this must be a NitroClip application, not HasteClip's.
-const CLIENT_ID: &str = "1556434870572679198";
+/// The NitroClip application in Discord's developer portal. Discord takes the
+/// activity's title and app icon from this application (the activity's own
+/// `name` field is ignored).
+const CLIENT_ID: &str = "1585180136515444736";
 /// NitroClip's mark as an external Rich Presence image, so it needs no
 /// uploaded asset on the Discord application.
 const LOGO: &str = "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png";
