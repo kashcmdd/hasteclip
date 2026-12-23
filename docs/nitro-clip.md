@@ -33,9 +33,10 @@ used as this fork's branding.
   transient failures and resume chunked sessions from the server offset
   (falling back to a single POST if the server is older). Saved links are kept
   in `nitro_links.json`; per-link upload tokens and management URLs go to the
-  OS keychain where available (file fallback). Unchanged clips reuse their
-  link, and links can be revealed, copied (page/direct MP4/Markdown variants),
-  opened or revoked.
+  OS keychain where available (file fallback), only changed links rewrite
+  their keychain entries, and expired saved links are pruned with their
+  keychain entries. Unchanged clips reuse their link, and links can be
+  revealed, copied (page/direct MP4/Markdown variants), opened or revoked.
   Server-issued manage URLs open an HttpOnly-cookie dashboard to extend expiry
   or revoke without the app. The dialog supports expiry (default 30 days;
   24h/7d/30d or Never) and an optional vertical 9:16 copy. Uploads use `curl`
@@ -61,17 +62,19 @@ used as this fork's branding.
   open game stays recognised while alt-tabbed.
 - **Built-in clip names.** Saved clips are automatically named
   `Game - detail - length · time` (`Counter-Strike 2 - 3 kills on Mirage -
-  1m 30s · 4:12 PM`, `osu! - 412pp ... - 1m 05s · 4:12 PM`) or `Game -
-  length · time` (`Geometry Dash - 1m 05s · 4:12 PM`, `Desktop - 54s · 4:12
-  PM`), so same-game/same-length clips don't collide. There is no setting or
-  page for it; older `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…` names, and
-  existing auto-names without a time, are migrated once on launch, and custom
-  names stay untouched. Collections, moments, tags, shared links and saved
-  Nitro links follow renamed files.
+  1m 30s · 16.12.05`, `osu! - 412pp ... - 1m 05s · 16.12.05`) or `Game -
+  length · time` (`Geometry Dash - 1m 05s · 16.12.05`, `Desktop - 54s ·
+  16.12.05`), so same-game/same-length clips don't collide and sort
+  chronologically. Older `4.12 PM` names still display as `4:12 PM`. There is
+  no setting or page for it; older `clip_YYYY-MM-DD_HH-MM-SS` / `recording_…`
+  names, and existing auto-names without a time, are migrated once on launch,
+  and custom names stay untouched. Collections, moments, tags, shared links
+  and saved Nitro links follow renamed files.
 - **Readability and accessibility.** The custom background stays sharp with
-  translucent frosted-glass panels; dimming can follow average brightness with
-  a contrast warning in Settings → App, and secondary text is brighter.
-  Settings → App adds interface scale 90–125%, text size,
+  translucent frosted-glass panels; dimming is continuous 0–90% and can follow
+  the picture's bright areas (90th-percentile luma) with a contrast warning in
+  Settings → App, and secondary text is brighter. Palette contrast has WCAG
+  tests, and Settings → App adds interface scale 90–125%, text size,
   high contrast and reduced motion. Selected options get an accent fill and
   outline (red for destructive "Delete for good", with a first-time warning);
   warnings use amber/icon/action styling; sticky headers have a backdrop;
@@ -79,8 +82,11 @@ used as this fork's branding.
   Nitro-share badges with expiry. Stopping clipping with buffered footage asks
   first; voice samples are off by default, show their location and have Delete
   all; legacy `…/Hasteclip` folders get a one-time move offer; game icons fall
-  back to the executable. On Windows the custom maximize button is reported
-  for Windows 11 snap layouts.
+  back to the executable. Tags survive mtime-only changes, unreadable
+  `tags.json` is never overwritten (with backup restore), and an offline/empty
+  clips folder keeps tags and collections behind a Retry banner. Settings →
+  Clips exports/imports tags, favorites and collections as JSON. On Windows the
+  custom maximize button is reported for Windows 11 snap layouts.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.
@@ -89,9 +95,11 @@ used as this fork's branding.
   the app; rate limits, gateway/5xx, malformed/undecodable replies and unknown
   errors retry as transport failures. A successful check saves a server-signed
   Ed25519 offline lease (pinned host key; key hash, device id/hwid and license
-  expiry bound, valid up to 7 days), so offline launches keep working while
-  retrying; a terminal refusal clears it. The old unsigned stamp and legacy
-  plaintext license file are removed. See the privacy note in
+  expiry bound, valid up to 7 days; a persisted `seen_at` high-water mark
+  stops clock rollback from stretching it), so offline launches keep working
+  while retrying; an invalid lease is logged and ignored without blocking
+  online authentication, and a terminal refusal clears it. The old unsigned
+  stamp and legacy plaintext license file are removed. See the privacy note in
   [README.md](../README.md#privacy-what-nitroclip-sends).
 - **NitroWake.** Bundled Windows-only listener (`wake/`, .NET 9
   System.Speech, offline) bundled in the installer/portable zip and started

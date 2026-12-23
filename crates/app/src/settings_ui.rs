@@ -748,6 +748,43 @@ impl App {
                     }
                 });
             }
+            if f.shows(&["backup", "export tags", "import tags", "tags backup", "collections backup", "favorites backup", "metadata"]) {
+                l.row(Row::new("Backup tags & collections").note("Favorites, tags and collections in a JSON file; clips stay where they are"), |ui| {
+                    if Btn::normal("Export…").small().id("settings_export_meta").show(ui).clicked() {
+                        let lib = self.settings.output_dir.clone();
+                        let ext = crate::metadata_backup::EXT;
+                        if let Some(mut out) = rfd::FileDialog::new()
+                            .set_title("Export tags & collections")
+                            .set_file_name(format!("nitroclip-tags-collections.{ext}"))
+                            .add_filter("JSON", &[ext])
+                            .save_file()
+                        {
+                            if !out.extension().is_some_and(|e| e.eq_ignore_ascii_case(ext)) {
+                                out.set_extension(ext);
+                            }
+                            match crate::metadata_backup::export(&lib, &out) {
+                                Ok(n) => self.toast_icon(icon::EXPORT, format!("Exported labels for {} clips and {} collections", n.tags, n.collections)),
+                                Err(e) => self.toast_error(format!("Couldn't export tags & collections: {e}")),
+                            }
+                        }
+                    }
+                    if Btn::normal("Import…").small().id("settings_import_meta").show(ui).clicked() {
+                        let ext = crate::metadata_backup::EXT;
+                        if let Some(file) = rfd::FileDialog::new().set_title("Import tags & collections").add_filter("JSON", &[ext]).pick_file() {
+                            let lib = self.settings.output_dir.clone();
+                            match crate::metadata_backup::import(&lib, &file) {
+                                Ok(n) => {
+                                    self.tags = crate::tags::Tags::load(&lib);
+                                    self.collections = crate::collections::Collections::load(&lib);
+                                    self.library_version += 1;
+                                    self.toast_icon(icon::DOWNLOAD_SIMPLE, format!("Imported labels for {} clips and {} collections", n.tags, n.collections));
+                                }
+                                Err(e) => self.toast_error(format!("Couldn't import tags & collections: {e}")),
+                            }
+                        }
+                    }
+                });
+            }
             if f.shows(&["folder per game"]) {
                 l.row(Row::new("Folder per game").tip("Folder per game", "Clips go in a folder named after the game, like osu!. Clips with no game go in Desktop."), |ui| ui_kit::switch(ui, &mut self.settings.folder_per_game));
             }
@@ -1194,13 +1231,11 @@ impl App {
                 });
                 if set {
                     let suggested = crate::background::suggested_dim(l.ui.ctx(), &self.settings.background_image);
-                    let levels = [35u8, 60, 80];
-                    let chosen = levels.iter().position(|x| *x == self.settings.background_dim).unwrap_or(1);
                     let auto_note = suggested.map_or_else(
-                        || "Matches dimming to the picture's brightness".to_owned(),
-                        |s| format!("Chosen from the picture: {} ({})", dim_label(s), s),
+                        || "Matches dimming to the picture's bright areas".to_owned(),
+                        |s| format!("Chosen from the picture's bright areas: {s}%"),
                     );
-                    l.row(Row::new("Automatic dimming").tip("Automatic dimming", "Picks Light, Medium or Strong dimming from the picture's average brightness, so bright pictures stay readable. Turn it off to choose yourself.").note(auto_note), |ui| {
+                    l.row(Row::new("Automatic dimming").tip("Automatic dimming", "Picks dimming (25–90%) from the picture's bright areas, so bright pictures stay readable. Turn it off to choose yourself.").note(auto_note), |ui| {
                         if ui_kit::switch(ui, &mut self.settings.background_auto_dim).changed()
                             && self.settings.background_auto_dim
                             && let Some(s) = suggested
@@ -1208,23 +1243,39 @@ impl App {
                             self.settings.background_dim = s;
                         }
                     });
-                    let opts = [Seg::from("Light"), Seg::from("Medium"), Seg::from("Strong")];
-                    l.row(Row::new("Background dimming").tip("Background dimming", "Stronger dimming makes text easier to read."), |ui| {
-                        if let Some(i) = ui_kit::segmented_opts(ui, "background_dim", &opts, chosen, None, true) {
-                            self.settings.background_dim = levels[i];
+                    l.row(Row::new("Background dimming").tip("Background dimming", "How much the picture is darkened behind the interface, in percent (0–90). Stronger dimming makes text easier to read."), |ui| {
+                        let field = ValueField {
+                            id: egui::Id::new("vf_bg_dim"),
+                            value: f64::from(self.settings.background_dim),
+                            decimals: 0,
+                            range: 0.0..=90.0,
+                            unit: "%",
+                            width: 100.0,
+                            hint: "0 to 90 percent; stronger darkens the picture behind the interface",
+                            presets: [
+                                (35.0, "Light"),
+                                (60.0, "Medium"),
+                                (80.0, "Strong"),
+                            ]
+                            .into_iter()
+                            .map(|(v, n)| Preset::new(n, v).note(format!("{v:.0}%")))
+                            .collect(),
+                        };
+                        if let Some(v) = field.show(ui) {
+                            self.settings.background_dim = v.round() as u8;
                             self.settings.background_auto_dim = false;
                         }
                     });
                     if let Some(s) = suggested
                         && self.settings.background_dim < s
                     {
-                        let want = dim_label(s);
+                        let action = format!("Use {s}%");
                         l.row(
                             Row::new("Background contrast")
                                 .tip("Background contrast", "Bright or busy pictures can make text hard to read. Stronger dimming darkens the picture behind the interface.")
-                                .note(format!("This image may be hard to read — try {want}"))
+                                .note(format!("This image may be hard to read — try {s}% dimming"))
                                 .warn(true)
-                                .go(Some(if s == 80 { "Try Strong" } else { "Use suggested dimming" })),
+                                .go(Some(action.as_str())),
                             |_| {},
                         );
                     }
@@ -1317,7 +1368,16 @@ impl App {
                 }
             }
             if f.shows(&["my shared clips", "shared links", "nitro share", "links", "revoke"]) {
-                l.row(Row::new("My shared clips").note("Links you shared with Nitro, with Copy, Open and Revoke"), |ui| {
+                self.ensure_nitro_links();
+                let n = self.nitro.saved_links.len();
+                let note = if n == 0 {
+                    "No Nitro share links saved. Shared links appear here with Copy, Open and Revoke.".to_owned()
+                } else if n == 1 {
+                    "1 shared link with Nitro, with Copy, Open and Revoke".to_owned()
+                } else {
+                    format!("{n} shared links with Nitro, with Copy, Open and Revoke")
+                };
+                l.row(Row::new("My shared clips").note(note), |ui| {
                     if Btn::normal("Manage").small().show(ui).clicked() { self.nitro.links_open = true; }
                 });
             }
@@ -1853,14 +1913,6 @@ const CONFIRM_DELETE_PERMANENT: &str = "settings_confirm_delete_permanently";
 
 fn sample_words(n: usize) -> String {
     if n == 1 { "1 sample".to_owned() } else { format!("{n} samples") }
-}
-
-fn dim_label(dim: u8) -> &'static str {
-    match dim {
-        0..=40 => "Light",
-        41..=70 => "Medium",
-        _ => "Strong",
-    }
 }
 
 fn shorten_home(path: &str) -> String {

@@ -515,3 +515,141 @@ pub fn mix(a: Color32, b: Color32, t: f32) -> Color32 {
 pub fn fade(c: Color32, opacity: f32) -> Color32 {
     c.gamma_multiply(opacity.clamp(0.0, 1.0))
 }
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn blend(fg: Color32, bg: [f32; 3]) -> [f32; 3] {
+        let [r, g, b, a] = fg.to_srgba_unmultiplied();
+        let a = f32::from(a) / 255.0;
+        [
+            f32::from(r) / 255.0 * a + bg[0] * (1.0 - a),
+            f32::from(g) / 255.0 * a + bg[1] * (1.0 - a),
+            f32::from(b) / 255.0 * a + bg[2] * (1.0 - a),
+        ]
+    }
+
+    fn solid(c: Color32) -> [f32; 3] {
+        let [r, g, b, _] = c.to_srgba_unmultiplied();
+        [f32::from(r) / 255.0, f32::from(g) / 255.0, f32::from(b) / 255.0]
+    }
+
+    fn luminance(c: [f32; 3]) -> f32 {
+        fn lin(v: f32) -> f32 {
+            if v <= 0.03928 { v / 12.92 } else { ((v + 0.055) / 1.055).powf(2.4) }
+        }
+        0.2126 * lin(c[0]) + 0.7152 * lin(c[1]) + 0.0722 * lin(c[2])
+    }
+
+    fn contrast(a: [f32; 3], b: [f32; 3]) -> f32 {
+        let (l1, l2) = (luminance(a), luminance(b));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    /// The glass palette is translucent: judge it over the solid dark base it
+    /// sits on when no picture is behind it.
+    fn backdrop(p: &Pal) -> [f32; 3] {
+        if p.base.a() < 255 { solid(DARK.base) } else { solid(p.base) }
+    }
+
+    fn ratio(p: &Pal, fg: Color32, surface: Color32) -> f32 {
+        let bg = blend(surface, backdrop(p));
+        let fg = blend(fg, bg);
+        contrast(fg, bg)
+    }
+
+    const PALETTES: &[(&str, &Pal)] = &[
+        ("DARK", &DARK),
+        ("DARK_GLASS", &DARK_GLASS),
+        ("DARK_HIGH", &DARK_HIGH),
+        ("LIGHT", &LIGHT),
+    ];
+
+    /// Primary copy is comfortably above WCAG AAA (7:1).
+    #[test]
+    fn primary_text_meets_aaa_on_every_surface() {
+        for (name, p) in PALETTES {
+            for (sname, s) in [
+                ("base", p.base),
+                ("raise", p.raise),
+                ("raise2", p.raise2),
+                ("control", p.control),
+                ("control_h", p.control_h),
+                ("sel", p.sel),
+                ("seg_on", p.seg_on),
+                ("well", p.well),
+                ("pop", p.pop),
+            ] {
+                let r = ratio(p, p.text, s);
+                assert!(r >= 7.0, "{name}.text on {sname} is {r:.2}:1 (need 7:1)");
+            }
+        }
+    }
+
+    /// Secondary copy meets WCAG AA (4.5:1) on every surface.
+    #[test]
+    fn secondary_text_meets_aa_on_every_surface() {
+        for (name, p) in PALETTES {
+            for (sname, s) in [
+                ("base", p.base),
+                ("raise", p.raise),
+                ("raise2", p.raise2),
+                ("control", p.control),
+                ("control_h", p.control_h),
+                ("sel", p.sel),
+                ("seg_on", p.seg_on),
+                ("well", p.well),
+                ("pop", p.pop),
+            ] {
+                let r = ratio(p, p.text2, s);
+                assert!(r >= 4.5, "{name}.text2 on {sname} is {r:.2}:1 (need 4.5:1)");
+            }
+        }
+    }
+
+    /// Tertiary hints/icons keep at least 3:1 on the main reading surfaces.
+    #[test]
+    fn tertiary_text_meets_ui_contrast_on_reading_surfaces() {
+        for (name, p) in PALETTES {
+            for (sname, s) in [
+                ("base", p.base),
+                ("raise", p.raise),
+                ("well", p.well),
+                ("pop", p.pop),
+            ] {
+                let r = ratio(p, p.text3, s);
+                assert!(r >= 3.0, "{name}.text3 on {sname} is {r:.2}:1 (need 3:1)");
+            }
+        }
+    }
+
+    /// Accents and status colours stay readable as text.
+    #[test]
+    fn accent_and_status_text_meets_aa() {
+        for (name, p) in PALETTES {
+            for (tname, fg) in [
+                ("primary", p.primary),
+                ("warn", p.warn),
+                ("danger", p.danger),
+            ] {
+                for (sname, s) in [("base", p.base), ("raise", p.raise), ("pop", p.pop)] {
+                    let r = ratio(p, fg, s);
+                    assert!(r >= 4.5, "{name}.{tname} on {sname} is {r:.2}:1 (need 4.5:1)");
+                }
+            }
+        }
+    }
+
+    /// Text on a primary-coloured button.
+    #[test]
+    fn primary_button_text_is_readable() {
+        for (name, p) in PALETTES {
+            let bg = solid(p.primary);
+            let fg = blend(p.primary_fg, bg);
+            let r = contrast(fg, bg);
+            assert!(r >= 4.5, "{name}.primary_fg on primary is {r:.2}:1 (need 4.5:1)");
+        }
+    }
+}

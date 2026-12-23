@@ -58,10 +58,10 @@ pub fn has_saved_key() -> bool {
 impl License {
     /// Load a saved key (if any) and start verifying it in the background.
     pub fn new(ctx: &egui::Context) -> Self {
-        // Dev aid (debug builds only): HASTECLIP_SKIP_LICENSE=1 opens the UI
+        // Dev aid (debug builds only): NITROCLIP_SKIP_LICENSE=1 opens the UI
         // without a key, for layout screenshots and visual checks.
         #[cfg(debug_assertions)]
-        if std::env::var_os("HASTECLIP_SKIP_LICENSE").is_some() {
+        if std::env::var_os("NITROCLIP_SKIP_LICENSE").is_some() {
             return Self {
                 state: Arc::new(Mutex::new(Phase::Active { expires_at: "Lifetime".into() })),
                 key: String::new(),

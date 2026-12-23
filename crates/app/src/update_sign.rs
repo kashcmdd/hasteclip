@@ -35,7 +35,7 @@ pub struct Manifest {
 
 fn hex_bytes(text: &str) -> Option<Vec<u8>> {
     let clean: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if clean.len() % 2 != 0 {
+    if !clean.len().is_multiple_of(2) {
         return None;
     }
     let mut out = Vec::with_capacity(clean.len() / 2);
@@ -46,54 +46,87 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Why a release manifest wasn't accepted. A bad signature must refuse the
+/// update outright; a missing/malformed asset or manifest is an older or
+/// broken release that can be skipped.
+#[derive(Debug, Clone)]
+pub enum SignError {
+    InvalidSignature(String),
+    Invalid(String),
+}
+
+impl SignError {
+    pub fn is_invalid_signature(&self) -> bool {
+        matches!(self, SignError::InvalidSignature(_))
+    }
+}
+
+impl std::fmt::Display for SignError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SignError::InvalidSignature(m) | SignError::Invalid(m) => f.write_str(m),
+        }
+    }
+}
+
+impl std::error::Error for SignError {}
+
+fn invalid(msg: impl Into<String>) -> SignError {
+    SignError::Invalid(msg.into())
+}
+
+fn bad_signature(msg: impl Into<String>) -> SignError {
+    SignError::InvalidSignature(msg.into())
+}
+
 /// Decode a detached signature: raw 64 bytes from `openssl pkeyutl`, or hex.
-fn signature_bytes(signature: &[u8]) -> Result<Vec<u8>, String> {
+fn signature_bytes(signature: &[u8]) -> Result<Vec<u8>, SignError> {
     let sig = if signature.len() == 64 {
         signature.to_vec()
     } else {
-        let text = std::str::from_utf8(signature).map_err(|_| "release signature isn't valid text".to_string())?;
-        hex_bytes(text).ok_or_else(|| "release signature is malformed".to_string())?
+        let text = std::str::from_utf8(signature).map_err(|_| bad_signature("release signature isn't valid text"))?;
+        hex_bytes(text).ok_or_else(|| bad_signature("release signature is malformed"))?
     };
     if sig.len() != 64 {
-        return Err("release signature has the wrong length".into());
+        return Err(bad_signature("release signature has the wrong length"));
     }
     Ok(sig)
 }
 
-fn verify_signature(manifest_bytes: &[u8], signature: &[u8], public_key_hex: &str) -> Result<(), String> {
+fn verify_signature(manifest_bytes: &[u8], signature: &[u8], public_key_hex: &str) -> Result<(), SignError> {
     let sig = signature_bytes(signature)?;
-    let key = hex_bytes(public_key_hex).ok_or_else(|| "built-in update key is malformed".to_string())?;
+    let key = hex_bytes(public_key_hex).ok_or_else(|| invalid("built-in update key is malformed"))?;
     if key.len() != 32 {
-        return Err("built-in update key has the wrong length".into());
+        return Err(invalid("built-in update key has the wrong length"));
     }
     let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, key);
-    verifier.verify(manifest_bytes, &sig).map_err(|_| "release manifest signature is invalid".to_string())
+    verifier.verify(manifest_bytes, &sig).map_err(|_| bad_signature("release manifest signature is invalid"))
 }
 
-fn parse_manifest(manifest_bytes: &[u8]) -> Result<Manifest, String> {
-    let manifest: Manifest = serde_json::from_slice(manifest_bytes).map_err(|e| format!("release manifest is malformed: {e}"))?;
+fn parse_manifest(manifest_bytes: &[u8]) -> Result<Manifest, SignError> {
+    let manifest: Manifest = serde_json::from_slice(manifest_bytes).map_err(|e| invalid(format!("release manifest is malformed: {e}")))?;
     if manifest.version.trim().is_empty() || manifest.assets.is_empty() {
-        return Err("release manifest is incomplete".into());
+        return Err(invalid("release manifest is incomplete"));
     }
     if manifest.created_at.trim().is_empty() {
-        return Err("release manifest has no signed timestamp".into());
+        return Err(invalid("release manifest has no signed timestamp"));
     }
-    chrono::DateTime::parse_from_rfc3339(&manifest.created_at).map_err(|_| "release manifest's timestamp is malformed".to_string())?;
+    chrono::DateTime::parse_from_rfc3339(&manifest.created_at).map_err(|_| invalid("release manifest's timestamp is malformed"))?;
     if !matches!(manifest.channel.as_str(), "stable" | "beta") {
-        return Err("release manifest's channel is unknown".into());
+        return Err(invalid("release manifest's channel is unknown"));
     }
     Ok(manifest)
 }
 
 /// Verify a manifest against one public key (hex). For tests and rotation.
 #[allow(dead_code)]
-pub(crate) fn verify_with_key(manifest_bytes: &[u8], signature: &[u8], public_key_hex: &str) -> Result<Manifest, String> {
+pub(crate) fn verify_with_key(manifest_bytes: &[u8], signature: &[u8], public_key_hex: &str) -> Result<Manifest, SignError> {
     verify_signature(manifest_bytes, signature, public_key_hex)?;
     parse_manifest(manifest_bytes)
 }
 
 /// Verify a manifest against any of `keys` (hex). At least one must match.
-pub(crate) fn verify_with_keys(manifest_bytes: &[u8], signature: &[u8], keys: &[&str]) -> Result<Manifest, String> {
+pub(crate) fn verify_with_keys(manifest_bytes: &[u8], signature: &[u8], keys: &[&str]) -> Result<Manifest, SignError> {
     let sig = signature_bytes(signature)?;
     let mut matched = false;
     for key_hex in keys {
@@ -103,19 +136,19 @@ pub(crate) fn verify_with_keys(manifest_bytes: &[u8], signature: &[u8], keys: &[
         }
     }
     if !matched {
-        return Err("release manifest signature is invalid".into());
+        return Err(bad_signature("release manifest signature is invalid"));
     }
     parse_manifest(manifest_bytes)
 }
 
 /// Verify a release manifest with the app's built-in current/next keys.
-pub fn verify(manifest_bytes: &[u8], signature: &[u8]) -> Result<Manifest, String> {
+pub fn verify(manifest_bytes: &[u8], signature: &[u8]) -> Result<Manifest, SignError> {
     verify_with_keys(manifest_bytes, signature, &TRUSTED_KEYS)
 }
 
-fn check_version(manifest: &Manifest, tag_version: &str) -> Result<(), String> {
+fn check_version(manifest: &Manifest, tag_version: &str) -> Result<(), SignError> {
     if manifest.version != tag_version {
-        return Err(format!("release manifest is for {} but the release is v{tag_version}", manifest.version));
+        return Err(invalid(format!("release manifest is for {} but the release is v{tag_version}", manifest.version)));
     }
     Ok(())
 }
@@ -133,10 +166,10 @@ pub fn get_bytes(url: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Fetch and verify the signed manifest attached to a GitHub release JSON object.
-pub fn from_github_release(release: &serde_json::Value) -> Result<Manifest, String> {
+pub fn from_github_release(release: &serde_json::Value) -> Result<Manifest, SignError> {
     let version = release["tag_name"].as_str().unwrap_or("").trim().trim_start_matches('v').to_owned();
     if version.is_empty() {
-        return Err("GitHub release has no tag".into());
+        return Err(invalid("GitHub release has no tag"));
     }
     let url = |name: &str| {
         release["assets"]
@@ -146,10 +179,10 @@ pub fn from_github_release(release: &serde_json::Value) -> Result<Manifest, Stri
             .as_str()
             .map(str::to_owned)
     };
-    let manifest_url = url(MANIFEST_ASSET).ok_or_else(|| format!("release v{version} has no signed manifest"))?;
-    let sig_url = url(SIGNATURE_ASSET).ok_or_else(|| format!("release v{version} has no manifest signature"))?;
-    let manifest_bytes = get_bytes(&manifest_url)?;
-    let sig = get_bytes(&sig_url)?;
+    let manifest_url = url(MANIFEST_ASSET).ok_or_else(|| invalid(format!("release v{version} has no signed manifest")))?;
+    let sig_url = url(SIGNATURE_ASSET).ok_or_else(|| invalid(format!("release v{version} has no manifest signature")))?;
+    let manifest_bytes = get_bytes(&manifest_url).map_err(invalid)?;
+    let sig = get_bytes(&sig_url).map_err(invalid)?;
     let manifest = verify(&manifest_bytes, &sig)?;
     check_version(&manifest, &version)?;
     Ok(manifest)
@@ -166,17 +199,17 @@ pub fn allowed_channel(manifest: &Manifest, channel: crate::settings::UpdateChan
 /// Verify the newest release eligible for `channel` and return its manifest.
 /// Stable skips GitHub prereleases and beta manifests; beta accepts the newest
 /// signed release whether stable or beta.
-pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result<Manifest, String> {
+pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result<Manifest, SignError> {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
     let releases: Vec<serde_json::Value> = agent()
         .get(&url)
         .header("User-Agent", "NitroClip-updater")
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| format!("GitHub didn't answer: {e}"))?
+        .map_err(|e| invalid(format!("GitHub didn't answer: {e}")))?
         .body_mut()
         .read_json()
-        .map_err(|e| format!("GitHub's answer didn't make sense: {e}"))?;
+        .map_err(|e| invalid(format!("GitHub's answer didn't make sense: {e}")))?;
     for release in releases {
         if release["draft"].as_bool() == Some(true) {
             continue;
@@ -188,7 +221,7 @@ pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result
         let manifest = match from_github_release(&release) {
             Ok(manifest) => manifest,
             // A bad signature is never skipped: someone may be tampering.
-            Err(e) if e.contains("signature is invalid") => return Err(e),
+            Err(e) if e.is_invalid_signature() => return Err(e),
             // Older releases may have no manifest/signature assets or a
             // malformed manifest: skip them and try the next release.
             Err(e) => {
@@ -200,12 +233,12 @@ pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result
             return Ok(manifest);
         }
     }
-    Err("No signed release was found for this update channel.".into())
+    Err(invalid("No signed release was found for this update channel."))
 }
 
 /// Stable-channel release check (kept for callers that don't select a channel).
 #[allow(dead_code)]
-pub fn latest(repo: &str) -> Result<Manifest, String> {
+pub fn latest(repo: &str) -> Result<Manifest, SignError> {
     latest_for(repo, crate::settings::UpdateChannel::Stable)
 }
 
@@ -353,5 +386,29 @@ mod tests {
     #[test]
     fn rejects_unsigned_or_wrong_length() {
         assert!(super::verify(b"{\"version\":\"1\",\"created_at\":\"2026-12-23T12:00:00Z\",\"assets\":{\"a\":\"b\"}}", b"bad").is_err());
+    }
+
+    #[test]
+    fn bad_signatures_are_typed_and_not_skippable() {
+        let (pair, pub_hex) = keypair();
+        let (_, other_hex) = keypair();
+        let bytes = manifest("1.2.3");
+        let sig = pair.sign(&bytes);
+        let wrong_key = super::verify_with_key(&bytes, sig.as_ref(), &other_hex).unwrap_err();
+        assert!(wrong_key.is_invalid_signature(), "{wrong_key:?}");
+        assert!(matches!(wrong_key, super::SignError::InvalidSignature(_)));
+        let mut tampered = bytes.clone();
+        tampered.push(b' ');
+        let tampered_err = super::verify_with_key(&tampered, sig.as_ref(), &pub_hex).unwrap_err();
+        assert!(tampered_err.is_invalid_signature());
+        let short_sig = super::verify_with_key(&bytes, b"bad", &pub_hex).unwrap_err();
+        assert!(short_sig.is_invalid_signature(), "{short_sig:?}");
+        // A correctly signed but malformed manifest is Invalid (skippable),
+        // not an invalid signature (which refuses the update).
+        let malformed_bytes = b"{";
+        let malformed_sig = pair.sign(malformed_bytes);
+        let malformed = super::verify_with_key(malformed_bytes, malformed_sig.as_ref(), &pub_hex).unwrap_err();
+        assert!(!malformed.is_invalid_signature(), "{malformed:?}");
+        assert!(matches!(malformed, super::SignError::Invalid(_)));
     }
 }

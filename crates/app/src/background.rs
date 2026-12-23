@@ -14,7 +14,7 @@ const MAX_SIDE: usize = 2560;
 struct Ready {
     sharp: egui::TextureHandle,
     blurred: egui::TextureHandle,
-    /// The dimming level (35/60/80) chosen from the picture's brightness.
+    /// The dimming level (25–90%) chosen from the picture's bright areas.
     suggested_dim: u8,
 }
 
@@ -73,34 +73,34 @@ pub fn delete(name: &str) {
     }
 }
 
-/// Dimming (percent towards the theme's base) from a picture's average
-/// luminance (0–255). Bright pictures get the strongest dimming.
-pub fn dim_for_luma(luma: f32) -> u8 {
-    if luma >= 150.0 {
-        80
-    } else if luma >= 80.0 {
-        60
-    } else {
-        35
-    }
+/// Dimming (percent towards the theme's base) from a picture's bright-area
+/// luma (the 90th percentile, 0–255). Continuous: bright patches get stronger
+/// dimming instead of falling into three coarse buckets.
+pub fn dim_for_percentile(p90: f32) -> u8 {
+    (25.0 + (p90.clamp(0.0, 255.0) / 255.0) * 65.0).round().clamp(20.0, 90.0) as u8
 }
 
-/// The average luma of a decoded picture (sampled, 0–255).
-fn average_luma(rgba: &image::RgbaImage) -> f32 {
+/// A percentile of the decoded picture's luminance (sampled, 0–255).
+fn percentile_luma(rgba: &image::RgbaImage, fraction: f32) -> f32 {
     let raw = rgba.as_raw();
-    let mut sum = 0.0f64;
-    let mut n = 0u64;
-    for px in raw.chunks_exact(4).step_by(13) {
-        let l = 0.2126 * f64::from(px[0]) + 0.7152 * f64::from(px[1]) + 0.0722 * f64::from(px[2]);
-        sum += l;
-        n += 1;
+    let mut values: Vec<f32> = raw
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .step_by(13)
+        .map(|px| 0.2126 * f32::from(px[0]) + 0.7152 * f32::from(px[1]) + 0.0722 * f32::from(px[2]))
+        .collect();
+    if values.is_empty() {
+        return 0.0;
     }
-    if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
+    values.sort_by(f32::total_cmp);
+    let at = ((values.len() - 1) as f32 * fraction.clamp(0.0, 1.0)).round() as usize;
+    values[at.min(values.len() - 1)]
 }
 
 /// Decode the picture into the sharp backdrop and a small, heavily blurred
 /// copy for frosted-glass panels, and choose a dimming suggestion from its
-/// average brightness.
+/// bright areas (90th-percentile luma).
 fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, egui::ColorImage, u8), image::ImageError> {
     use image::ImageDecoder as _;
     let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
@@ -115,7 +115,7 @@ fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, egui::Color
     let rgba = picture.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
     let sharp = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
-    let suggested = dim_for_luma(average_luma(&rgba));
+    let suggested = dim_for_percentile(percentile_luma(&rgba, 0.90));
     // A small, heavily blurred copy for frosted-glass panels. Keeping it
     // coarse also keeps the paint cheap and makes the blur silky when scaled
     // across the window.
@@ -268,13 +268,49 @@ fn rounded_mesh(texture: egui::TextureId, rect: egui::Rect, radius: f32, uv: egu
 
 #[cfg(test)]
 mod tests {
-    use super::dim_for_luma;
+    use super::{dim_for_percentile, percentile_luma};
 
     #[test]
     fn bright_pictures_get_stronger_default_dimming() {
-        assert_eq!(dim_for_luma(20.0), 35);
-        assert_eq!(dim_for_luma(120.0), 60);
-        assert_eq!(dim_for_luma(220.0), 80);
-        assert_eq!(dim_for_luma(150.0), 80);
+        assert!(dim_for_percentile(20.0) < dim_for_percentile(120.0));
+        assert!(dim_for_percentile(120.0) < dim_for_percentile(220.0));
+        assert_eq!(dim_for_percentile(0.0), 25);
+        assert_eq!(dim_for_percentile(255.0), 90);
+    }
+
+    #[test]
+    fn dimming_is_continuous_not_three_buckets() {
+        let mut previous = -1;
+        for p in (0..=250).step_by(5) {
+            let d = i32::from(dim_for_percentile(p as f32));
+            assert!(d > previous, "dimming did not rise from {previous} at {p}");
+            previous = d;
+        }
+        assert!(dim_for_percentile(90.0) < dim_for_percentile(150.0));
+        assert!(dim_for_percentile(150.0) < dim_for_percentile(200.0));
+        // Fractional brightness moves the result in between integer steps.
+        assert_ne!(dim_for_percentile(100.0), dim_for_percentile(110.0));
+    }
+
+    #[test]
+    fn percentile_luma_uses_bright_areas() {
+        let mut dark = image::RgbaImage::new(20, 10);
+        for px in dark.pixels_mut() {
+            *px = image::Rgba([0, 0, 0, 255]);
+        }
+        assert_eq!(percentile_luma(&dark, 0.90), 0.0);
+        let white = image::RgbaImage::from_pixel(20, 10, image::Rgba([255, 255, 255, 255]));
+        assert!((percentile_luma(&white, 0.90) - 255.0).abs() < 0.01);
+        // A small very bright area barely changes the average but dominates
+        // the 90th percentile; a bright picture dims by the 90th percentile,
+        // not by its darker majority.
+        let mut mostly_dark = image::RgbaImage::new(20, 10);
+        for (i, px) in mostly_dark.pixels_mut().enumerate() {
+            let v = if i % 4 == 0 { 255 } else { 0 };
+            *px = image::Rgba([v, v, v, 255]);
+        }
+        let p90 = percentile_luma(&mostly_dark, 0.90);
+        assert!(p90 > 200.0, "{p90}");
+        assert!(dim_for_percentile(p90) > dim_for_percentile(40.0));
     }
 }

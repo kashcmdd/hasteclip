@@ -66,17 +66,20 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   `docs/nitro-clip.md`.
 - **Built-in clip names.** Every clip is automatically named
   **`Game - detail - length · time`** when a supported game reports an event
-  (`Counter-Strike 2 - 3 kills on Mirage - 1m 30s · 4:12 PM`, `osu! - 412pp
-  ... - 1m 05s · 4:12 PM`) or **`Game - length · time`** otherwise (`Geometry
-  Dash - 1m 05s · 4:12 PM`, `Desktop - 54s · 4:12 PM`). This is always on
-  with no setting; the time of day keeps same-game/same-length names from
-  colliding. Older timestamp-named clips, and existing auto-names without a
-  time, are migrated once on launch with their tags/favorites/collections/links
-  following; custom names stay untouched.
+  (`Counter-Strike 2 - 3 kills on Mirage - 1m 30s · 16.12.05`, `osu! - 412pp
+  ... - 1m 05s · 16.12.05`) or **`Game - length · time`** otherwise (`Geometry
+  Dash - 1m 05s · 16.12.05`, `Desktop - 54s · 16.12.05`). This is always on
+  with no setting; the 24-hour time with seconds keeps same-game/same-length
+  names from colliding and sorts chronologically (`4.12 PM` names from older
+  builds still display as `4:12 PM`). Older timestamp-named clips, and existing
+  auto-names without a time, are migrated once on launch with their
+  tags/favorites/collections/links following; custom names stay untouched.
 - **Readability and accessibility.** Custom backgrounds keep their sharp
-  picture with translucent frosted-glass panels, and dimming can follow the
-  picture's average brightness with a contrast warning/action in Settings → App;
-  helper text uses the second-level text colour. Settings → App adds interface scale (90–125%),
+  picture with translucent frosted-glass panels, and dimming is a continuous
+  0–90% value that can follow the picture's bright areas (90th-percentile
+  brightness) with a contrast warning/action in Settings → App; helper text
+  uses the second-level text colour, and palette contrast is covered by WCAG
+  tests. Settings → App adds interface scale (90–125%),
   text size, high contrast and reduced motion. Selected options use an accent
   fill and outline (red for "Delete for good", which warns first), warnings
   are amber with an icon and action where one helps, sticky page headers have
@@ -88,10 +91,15 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   Windows reports the custom maximize button for Windows 11 snap layouts.
 - **Library, tray and notifications.** Favorites and custom tags (kept in
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
-  filters; bulk delete, move and export; tray menu entries for Share last clip,
-  Mute mic and On-screen notifications; an optional top-left always-on-top
-  indicator card for clip saved and capture start/stop events (toggle in
-  Settings → App or the tray menu; unavailable on Wayland).
+  filters; tags survive harmless timestamp changes (compared by size and kept
+  as unverified if the size changes), an unreadable tags file is never
+  overwritten and offers its last good backup, and an offline/empty clips
+  folder keeps tags and collections guarded behind a Retry banner; Settings →
+  Clips exports/imports tags, favorites and collections as JSON. Bulk delete,
+  move and export; tray menu entries for Share last clip, Mute mic and
+  On-screen notifications; an optional top-left always-on-top indicator card
+  for clip saved and capture start/stop events (toggle in Settings → App or the
+  tray menu; unavailable on Wayland).
 - **Discord activity.** When Settings → App → Discord activity is on, your
   Discord profile shows the NitroClip app mark with “Clipping Dispatch” and
   “with NitroClip” (or Recording/Streaming), the game icon as a small badge,

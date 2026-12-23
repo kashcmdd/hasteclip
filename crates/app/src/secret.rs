@@ -107,3 +107,20 @@ pub fn load(_name: &str) -> Option<String> {
 
 #[cfg(target_os = "linux")]
 pub fn delete(_name: &str) {}
+
+/// Whether `save`/`load` talk to an OS credential store on this build (Linux
+/// has none here; debug Windows/macOS builds fall back to files).
+pub fn available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        false
+    }
+    #[cfg(any(target_os = "macos", windows))]
+    {
+        usable()
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
+    {
+        false
+    }
+}

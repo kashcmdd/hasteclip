@@ -257,7 +257,7 @@ pub fn import(file: &Path, lib: &Path, progress: &Progress) -> Result<Imported, 
         }
         crate::moments::put(&to, e.moments.clone());
         if e.favorite || !e.tags.is_empty() {
-            imported_labels.push((to.clone(), crate::tags::Meta { favorite: e.favorite, tags: e.tags.clone(), stamp: None }));
+            imported_labels.push((to.clone(), crate::tags::Meta { favorite: e.favorite, tags: e.tags.clone(), stamp: None, unverified: false }));
         }
         done.added.push((to, e.collections.clone()));
     }

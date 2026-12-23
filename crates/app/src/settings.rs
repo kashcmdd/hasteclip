@@ -1714,7 +1714,7 @@ pub struct RecordSettings {
     pub background_image: String,
     /// How much the picture is dimmed, in percent.
     pub background_dim: u8,
-    /// Pick the default dimming from the picture's average brightness.
+    /// Pick the default dimming from the picture's bright areas.
     pub background_auto_dim: bool,
     /// Interface scale in percent (Settings → App → Interface scale).
     pub ui_scale: u16,
@@ -2231,6 +2231,12 @@ fn load_path() -> Option<PathBuf> {
 /// setting as it was isn't taken for a new install.
 fn new_install(settings: Option<&std::path::Path>, clips: &std::path::Path) -> bool {
     settings.is_some_and(|p| !p.exists()) && !clips.exists()
+}
+
+/// Whether a settings file already existed when this launch read it (false on
+/// a brand-new install; true after an upgrade or earlier run).
+pub fn saved_before() -> bool {
+    load_path().is_some_and(|p| p.exists())
 }
 
 impl RecordSettings {

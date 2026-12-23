@@ -407,23 +407,34 @@ pub fn title_for_stem(stem: &str) -> String {
     }
 }
 
-/// The automatic name's trailing time is filename-safe "4.12 PM" on disk;
-/// show it as "4:12 PM" on cards and in captions.
+/// The automatic name's trailing time is filename-safe "16.12.05" (24-hour,
+/// zero-padded, with seconds) on disk; show it as "16:12:05" on cards. Older
+/// names used "4.12 PM" (12-hour); show those as "4:12 PM".
 fn pretty_auto_time(stem: &str) -> String {
     let Some((head, time)) = stem.rsplit_once(" · ") else { return stem.to_owned() };
-    let (up, pm) = time.rsplit_once(' ').map_or(("", false), |(t, ap)| (t, ap.eq_ignore_ascii_case("AM") || ap.eq_ignore_ascii_case("PM")));
-    if !pm {
+    let parts: Vec<&str> = time.split_whitespace().collect();
+    if parts.len() == 2 && (parts[1].eq_ignore_ascii_case("AM") || parts[1].eq_ignore_ascii_case("PM")) {
+        if let Some((h, m)) = parts[0].split_once('.')
+            && !h.is_empty()
+            && h.len() <= 2
+            && h.chars().all(|c| c.is_ascii_digit())
+            && m.len() == 2
+            && m.chars().all(|c| c.is_ascii_digit())
+        {
+            return format!("{head} · {h}:{m} {}", parts[1]);
+        }
         return stem.to_owned();
     }
-    if let Some((h, m)) = up.split_once('.') {
-        if !h.is_empty() && h.len() <= 2 && h.chars().all(|c| c.is_ascii_digit()) && m.len() == 2 && m.chars().all(|c| c.is_ascii_digit()) {
-            return format!("{head} · {h}:{m} {}", time.rsplit_once(' ').map_or("", |(_, ap)| ap));
-        }
+    let bits: Vec<&str> = time.split('.').collect();
+    if bits.len() == 3
+        && bits.iter().all(|b| b.len() == 2 && b.chars().all(|c| c.is_ascii_digit()))
+    {
+        return format!("{head} · {}:{}:{}", bits[0], bits[1], bits[2]);
     }
     stem.to_owned()
 }
 
-/// A safe file name for a clip, e.g. a card title "14:51:01" → "14.51.01"./// A safe file name for a clip, e.g. a card title "14:51:01" → "14.51.01".
+/// A safe file name for a clip, e.g. a card title "14:51:01" → "14.51.01".
 pub fn sanitize_name(name: &str) -> String {
     name.chars()
         .map(|c| if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|') { '.' } else { c })
@@ -435,9 +446,9 @@ pub fn sanitize_name(name: &str) -> String {
 
 /// The automatic file name for a clip: "Game - what happened - duration ·
 /// time" when there's a game event summary ("Counter-Strike 2 - 3 kills on
-/// Mirage - 0m 30s · 4.12 PM"), otherwise "Game - duration · time" ("Geometry
-/// Dash - 1m 05s · 4.12 PM"). The time of day keeps names from colliding
-/// when the same game and length happen twice.
+/// Mirage - 30s · 16.12.05"), otherwise "Game - duration · time" ("Geometry
+/// Dash - 1m 05s · 16.12.05"). 24-hour seconds keep names from colliding
+/// when the same game and length happen twice, and sort chronologically.
 pub fn auto_stem(game: Option<&str>, details: Option<&str>, seconds: Option<f64>) -> Option<String> {
     auto_stem_at(game, details, seconds, Local::now().naive_local())
 }
@@ -458,7 +469,7 @@ pub fn auto_stem_at(game: Option<&str>, details: Option<&str>, seconds: Option<f
         (None, Some(length)) => format!("{game} - {length}"),
         (None, None) => return None,
     };
-    let time = sanitize_name(&at.format("%-I:%M %p").to_string());
+    let time = at.format("%H.%M.%S").to_string();
     Some(clean(&format!("{base} · {time}")))
 }
 
@@ -550,7 +561,7 @@ pub fn migrate_auto_names(lib: &Path) -> usize {
             && !noisy_detail(rest)
             && auto_rest_has_duration(rest)
         {
-            let time = sanitize_name(&clip.captured_at().format("%-I:%M %p").to_string());
+            let time = clip.captured_at().format("%H.%M.%S").to_string();
             let new_stem = format!("{stem} · {time}");
             let ext = clip.path.extension().map(|e| e.to_string_lossy().into_owned());
             let dir = clip.path.parent();
@@ -686,16 +697,19 @@ mod tests {
     #[test]
     fn titles_and_names() {
         let at = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap().and_hms_opt(16, 12, 0).unwrap();
-        assert_eq!(auto_stem_at(Some("PushFPS"), None, Some(180.0), at).as_deref(), Some("PushFPS - 3m 00s · 4.12 PM"));
+        assert_eq!(auto_stem_at(Some("PushFPS"), None, Some(180.0), at).as_deref(), Some("PushFPS - 3m 00s · 16.12.00"));
+        let morning = NaiveDate::from_ymd_opt(2026, 10, 1).unwrap().and_hms_opt(9, 15, 5).unwrap();
+        assert_eq!(auto_stem_at(Some("PushFPS"), None, Some(180.0), morning).as_deref(), Some("PushFPS - 3m 00s · 09.15.05"));
         assert_ne!(
             auto_stem_at(Some("PushFPS"), None, Some(180.0), at),
-            auto_stem_at(Some("PushFPS"), None, Some(180.0), at + chrono::Duration::minutes(1))
+            auto_stem_at(Some("PushFPS"), None, Some(180.0), at + chrono::Duration::seconds(1))
         );
         assert_eq!(title_for_stem("clip_2026-10-01_14-51-01"), "14:51:01");
         assert_eq!(title_for_stem("recording_2026-10-01_14-51-01"), "Recording 14:51:01");
         assert_eq!(title_for_stem("screenshot_2026-10-01_14-51-01 (2)"), "Screenshot 14:51:01 (2)");
         assert_eq!(title_for_stem("clip_2026-10-01_14-51-01 (edit)"), "14:51:01 (edit)");
         assert_eq!(title_for_stem("Ace clutch"), "Ace clutch");
+        assert_eq!(title_for_stem("PushFPS - 3m 00s · 16.12.05"), "PushFPS - 3m 00s · 16:12:05");
         assert_eq!(title_for_stem("PushFPS - 3m 00s · 4.12 PM"), "PushFPS - 3m 00s · 4:12 PM");
         assert_eq!(title_for_stem("clip_2026-10-01_14-51-01 - 3 kills on Mirage"), "3 kills on Mirage · 14:51:01");
         assert_eq!(title_for_stem("recording_2026-10-01_14-51-01 - Ace on Mirage (edit)"), "Ace on Mirage (edit) · Recording 14:51:01");

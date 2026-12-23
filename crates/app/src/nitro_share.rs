@@ -1010,7 +1010,8 @@ impl App {
             return;
         }
         migrate_token(&mut self.settings);
-        let saved = crate::nitro_links::load().into_iter().find(|e| e.id == id);
+        self.ensure_nitro_links();
+        let saved = self.nitro.saved_links.iter().find(|e| e.id == id).cloned();
         let base = match saved.as_ref().map(|e| e.server.clone()).unwrap_or_else(|| self.settings.nitro_share_url.clone()).trim_end_matches('/').to_owned() {
             b if b.starts_with("http://") || b.starts_with("https://") => b,
             _ => {
@@ -1047,10 +1048,7 @@ impl App {
     pub(crate) fn pump_nitro(&mut self) {
         // Loaded once and refreshed after app changes (never polled: reading
         // the keychain/file every couple of seconds hitched the UI thread).
-        if self.nitro.saved_links_at.is_none() {
-            self.nitro.saved_links = crate::nitro_links::load();
-            self.nitro.saved_links_at = Some(Instant::now());
-        }
+        self.ensure_nitro_links();
         let upload_result = self.nitro.job.as_ref().and_then(|job| match job.done.try_recv() {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("the upload stopped unexpectedly".to_owned())),
@@ -1285,12 +1283,21 @@ impl App {
 }
 
 impl App {
+    /// Load saved links once (and refresh after changes); never per frame.
+    pub(crate) fn ensure_nitro_links(&mut self) {
+        if self.nitro.saved_links_at.is_none() {
+            self.nitro.saved_links = crate::nitro_links::load();
+            self.nitro.saved_links_at = Some(Instant::now());
+        }
+    }
+
     /// Ask the share server for (or rotate) a clip's management link.
     fn request_manage(&mut self, id: String) {
         if self.nitro.manage.is_some() {
             return;
         }
-        let Some(saved) = crate::nitro_links::load().into_iter().find(|e| e.id == id) else { return };
+        self.ensure_nitro_links();
+        let Some(saved) = self.nitro.saved_links.iter().find(|e| e.id == id).cloned() else { return };
         let base = saved.server.trim_end_matches('/').to_owned();
         let token = saved.token.clone();
         if token.trim().is_empty() {
@@ -1334,13 +1341,14 @@ impl App {
     /// "My shared clips": saved Nitro links with Copy / Open / Revoke.
     pub(crate) fn nitro_links_dialog(&mut self, ctx: &egui::Context) {
         if !self.nitro.links_open { return; }
-        let entries = crate::nitro_links::load();
+        self.ensure_nitro_links();
+        let entries = self.nitro.saved_links.clone();
         let now = crate::nitro_links::now_unix();
         let revoking = self.nitro.revoke.is_some();
         enum Act { Copy(String), Open(String), Manage(String), Revoke(String, String, String), Close }
         let mut act = None;
         let modal = ui_kit::dialog(ctx, "nitro_links", 560.0, |ui| {
-            ui_kit::dialog_title(ui, "My shared clips");
+            ui_kit::dialog_title(ui, &format!("My shared clips ({})", entries.len()));
             if let Some(e) = &self.nitro.links_error {
                 ui.label(theme::text(e, 12.5, W::Regular).color(theme::pal(ui).danger));
             }

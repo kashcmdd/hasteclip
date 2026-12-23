@@ -117,7 +117,16 @@ fn authenticate(mut client: OnpClient, key: &str) -> Result<(OnpClient, AuthInfo
         Some(serde_json::Value::String(s)) if !s.is_empty() => s.clone(),
         _ => "Lifetime".into(),
     };
-    let lease = parse_lease_response(&auth, key, &hwid, &device_id)?;
+    let lease = match parse_lease_response(&auth, key, &hwid, &device_id) {
+        Ok(lease) => lease,
+        Err(e) => {
+            // A missing/malformed/bad lease must not stop a valid license
+            // from activating: online use continues, only offline grace is
+            // withheld until the server sends a valid signed lease.
+            log::warn!("license: ignoring invalid offline lease: {e}");
+            None
+        }
+    };
     client.session_token = session_token;
     client.active_key = key.trim().to_owned();
     Ok((client, AuthInfo { expires_at, lease }))
@@ -128,15 +137,13 @@ fn parse_lease_response(
     key: &str,
     hwid: &str,
     device_id: &str,
-) -> Result<Option<VerifiedLease>, Failure> {
+) -> Result<Option<VerifiedLease>, String> {
     let raw = auth.get("lease").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     let sig = auth.get("leaseSig").and_then(serde_json::Value::as_str).map(str::trim).filter(|s| !s.is_empty());
     match (raw, sig) {
         (None, None) => Ok(None),
-        (Some(raw), Some(sig)) => verify_lease_with_pub(raw, sig, HOST_PUBLIC_KEY_HEX, key, hwid, device_id)
-            .map(Some)
-            .map_err(|e| Failure::Transport(format!("The license server sent an invalid offline lease: {e}"))),
-        _ => Err(Failure::Transport("The license server sent an incomplete offline lease".into())),
+        (Some(raw), Some(sig)) => verify_lease_with_pub(raw, sig, HOST_PUBLIC_KEY_HEX, key, hwid, device_id).map(Some),
+        _ => Err("the license server sent an incomplete offline lease".into()),
     }
 }
 
@@ -254,6 +261,10 @@ struct LeasePayload {
 struct StoredLease {
     lease: String,
     lease_sig: String,
+    /// Latest wall-clock time this lease was seen (a high-water mark), so
+    /// setting the clock back after iat can't stretch the window.
+    #[serde(default)]
+    seen_at: u64,
 }
 
 /// A lease whose signature, key hash and device binding have been checked.
@@ -362,15 +373,38 @@ fn verify_lease_with_pub(
     })
 }
 
-fn read_lease_at(
+fn read_lease_seen_at(
     path: &Path,
     host_public_key_hex: &str,
     key: &str,
     hwid: &str,
     device_id: &str,
-) -> Option<VerifiedLease> {
+) -> Option<(VerifiedLease, u64)> {
     let stored: StoredLease = serde_json::from_slice(&std::fs::read(path).ok()?).ok()?;
-    verify_lease_with_pub(&stored.lease, &stored.lease_sig, host_public_key_hex, key, hwid, device_id).ok()
+    let lease = verify_lease_with_pub(&stored.lease, &stored.lease_sig, host_public_key_hex, key, hwid, device_id).ok()?;
+    Some((lease, stored.seen_at))
+}
+
+fn read_lease_at(path: &Path, host_public_key_hex: &str, key: &str, hwid: &str, device_id: &str) -> Option<VerifiedLease> {
+    read_lease_seen_at(path, host_public_key_hex, key, hwid, device_id).map(|(lease, _)| lease)
+}
+
+/// The stored lease and its effective high-water time. Also advances (and
+/// persists) the high-water mark while the app keeps running offline, so a
+/// clock set backwards later cannot extend grace.
+fn last_lease_grace_with_seen(path: &Path, lease: &VerifiedLease, seen: u64) -> Option<Duration> {
+    let now = unix_now();
+    let high = now.max(seen).max(lease.issued_at);
+    if high > seen.saturating_add(60) {
+        if let Some(dir) = path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        let stored = StoredLease { lease: lease.raw.clone(), lease_sig: lease.sig.clone(), seen_at: high };
+        if let Ok(bytes) = serde_json::to_vec(&stored) {
+            let _ = write_private(path, &bytes);
+        }
+    }
+    lease_remaining(lease, high)
 }
 
 fn stored_lease_for(key: &str) -> Option<VerifiedLease> {
@@ -406,7 +440,7 @@ fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
 
 impl VerifiedLease {
     fn envelope(&self) -> StoredLease {
-        StoredLease { lease: self.raw.clone(), lease_sig: self.sig.clone() }
+        StoredLease { lease: self.raw.clone(), lease_sig: self.sig.clone(), seen_at: unix_now().max(self.issued_at) }
     }
 }
 
@@ -429,10 +463,23 @@ pub(crate) fn clear_verified() {
     }
 }
 
+fn offline_grace_remaining_at(
+    path: &Path,
+    host_public_key_hex: &str,
+    key: &str,
+    hwid: &str,
+    device_id: &str,
+) -> Option<Duration> {
+    let (lease, seen) = read_lease_seen_at(path, host_public_key_hex, key, hwid, device_id)?;
+    last_lease_grace_with_seen(path, &lease, seen)
+}
+
 /// How much offline grace this key's signed lease still has, if any.
 pub(crate) fn offline_grace_remaining(key: &str) -> Option<Duration> {
-    let lease = stored_lease_for(key)?;
-    lease_remaining(&lease, unix_now())
+    let path = lease_path()?;
+    let dev = device_id();
+    let hw = hwid(&dev);
+    offline_grace_remaining_at(&path, HOST_PUBLIC_KEY_HEX, key, &hw, &dev)
 }
 
 /// Whether a signed lease for this key exists (even if expired).
@@ -443,8 +490,11 @@ pub(crate) fn has_verification_stamp(key: &str) -> bool {
 /// Read the local signed lease for `key`: when it was issued, what the
 /// server said about license expiry, and how much offline grace is left.
 pub(crate) fn verification_info(key: &str) -> Option<VerificationInfo> {
-    let lease = stored_lease_for(key)?;
-    let remaining = lease_remaining(&lease, unix_now());
+    let path = lease_path()?;
+    let dev = device_id();
+    let hw = hwid(&dev);
+    let (lease, seen) = read_lease_seen_at(&path, HOST_PUBLIC_KEY_HEX, key, &hw, &dev)?;
+    let remaining = last_lease_grace_with_seen(&path, &lease, seen);
     Some(VerificationInfo {
         verified_at: lease.issued_at,
         expires_at: lease.license_expires_at.clone(),
@@ -1186,7 +1236,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nitroclip-lease-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("license-lease.json");
-        let stored = StoredLease { lease: raw, lease_sig: sig };
+        let stored = StoredLease { lease: raw, lease_sig: sig, seen_at: now };
         write_private(&path, &serde_json::to_vec(&stored).unwrap()).unwrap();
         let read = read_lease_at(&path, &pub_hex, "KEY-1", "hw", "dev").unwrap();
         assert_eq!(read.effective_expiry(), license_end);
@@ -1200,11 +1250,63 @@ mod tests {
     }
 
     #[test]
-    fn lease_response_requires_both_fields() {
+    fn lease_response_damage_is_not_a_transport_loop() {
         let auth = serde_json::json!({"lease": "aa"});
-        assert!(matches!(parse_lease_response(&auth, "KEY", "hw", "dev"), Err(Failure::Transport(_))));
+        assert!(parse_lease_response(&auth, "KEY", "hw", "dev").is_err());
+        let auth = serde_json::json!({"lease": "aa", "leaseSig": "bb"});
+        assert!(parse_lease_response(&auth, "KEY", "hw", "dev").is_err());
         let auth = serde_json::json!({"success": true});
         assert!(parse_lease_response(&auth, "KEY", "hw", "dev").unwrap().is_none());
+    }
+
+    #[test]
+    fn invalid_lease_does_not_block_online_authentication() {
+        let (port, pub_hex, server) = spawn_mock(MockMode::InvalidLease);
+        let client = connect_mock(port, &pub_hex).unwrap();
+        let (mut client, info) = authenticate(client, "VALID-KEY").expect("online auth still works");
+        assert_eq!(info.expires_at, "Lifetime");
+        assert!(info.lease.is_none(), "an invalid signed lease is ignored");
+        let _ = client.heartbeat();
+        let requests = server.join().unwrap();
+        assert_eq!(requests[1]["method"], "AuthenticateKey");
+    }
+
+    #[test]
+    fn lease_high_water_mark_survives_a_clock_rollback() {
+        let (kp, pub_hex) = test_signer();
+        let now = unix_now();
+        let payload = serde_json::json!({
+            "v": 1,
+            "keyHash": key_hash("KEY-HW"),
+            "hwid": "hw",
+            "deviceId": "dev",
+            "productId": "nitroclip",
+            "iat": now.saturating_sub(100),
+            "exp": now + 500,
+            "licenseExpiresAt": null
+        });
+        let (raw, sig) = signed_lease(&kp, &payload);
+        verify_lease_with_pub(&raw, &sig, &pub_hex, "KEY-HW", "hw", "dev").unwrap();
+        let dir = std::env::temp_dir().join(format!("nitroclip-lease-hw-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("license-lease.json");
+        // Simulate the clock having been ahead by 400s when this lease was
+        // last seen (or the app running offline for a while). Reading it now
+        // after the clock was set back must still start from that mark.
+        let seen = now + 400;
+        write_private(&path, &serde_json::to_vec(&StoredLease { lease: raw, lease_sig: sig, seen_at: seen }).unwrap()).unwrap();
+        let (read, stored_seen) = read_lease_seen_at(&path, &pub_hex, "KEY-HW", "hw", "dev").unwrap();
+        assert_eq!(stored_seen, seen);
+        let remaining = last_lease_grace_with_seen(&path, &read, stored_seen).expect("still in grace");
+        assert!(remaining <= Duration::from_secs(102), "seen_at stretches the window: {remaining:?}");
+        assert!(remaining >= Duration::from_secs(90), "sanity: {remaining:?}");
+        // The high-water mark is persisted for the next launch.
+        let saved: StoredLease = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert!(saved.seen_at >= seen);
+        // Reading through the normal path doesn't grant more time either.
+        let again = offline_grace_remaining_at(&path, &pub_hex, "KEY-HW", "hw", "dev").unwrap();
+        assert!(again <= Duration::from_secs(102));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
@@ -1228,6 +1330,7 @@ mod tests {
         RateLimit,
         MalformedJson,
         MissingAuthData,
+        InvalidLease,
     }
 
     /// A local ONP gateway implementing the handshake, session keys, dynamic
@@ -1338,6 +1441,13 @@ mod tests {
                         "data": {"success": true, "sessionToken": "mock-session", "expiresAt": "Lifetime"}
                     }),
                     (MockMode::Ok, "Heartbeat") => serde_json::json!({"id": id, "ok": true, "data": {"success": true, "status": "active"}}),
+                    (MockMode::InvalidLease, "AuthenticateKey") => serde_json::json!({
+                        "id": id, "ok": true,
+                        "data": {
+                            "success": true, "sessionToken": "mock-session", "expiresAt": "Lifetime",
+                            "lease": "not-a-signed-lease", "leaseSig": "also-not-a-signature"
+                        }
+                    }),
                     (MockMode::Terminal, "AuthenticateKey") => serde_json::json!({
                         "id": id, "ok": false, "error": {"message": "This license key has been revoked."}
                     }),

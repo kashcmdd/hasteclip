@@ -85,6 +85,7 @@ mod kwin_window;
 #[cfg(target_os = "linux")]
 mod linux_desktop;
 mod meter;
+mod metadata_backup;
 mod moments;
 mod osu_plays;
 mod nav;
@@ -1069,6 +1070,12 @@ struct App {
     /// last changed, as last seen.
     last_poll: Option<Instant>,
     library_stamp: Vec<Option<SystemTime>>,
+    /// The clips folder couldn't be read, or scanned empty with metadata
+    /// present: metadata was left untouched and a Retry banner shows.
+    library_unavailable: bool,
+    /// The folder is readable but empty while tags/collections exist: the
+    /// banner offers to use the empty folder (clearing stale metadata).
+    library_empty_guard: bool,
     /// Which of the library's folders (games) the library shows.
     pub(crate) library_filter: library::Filter,
     /// And whether clips, screenshots or both.
@@ -1113,6 +1120,19 @@ struct App {
     presence_since: Option<(String, SystemTime)>,
 }
 
+/// Whether the library should be guarded because its folder is unreadable or
+/// scanned empty while tags/collections exist; the second flag is the
+/// readable-but-empty case where clearing needs the user's say-so.
+fn library_state(readable: bool, scanned_empty: bool, metadata_present: bool) -> (bool, bool) {
+    if !readable {
+        (true, false)
+    } else if scanned_empty && metadata_present {
+        (true, true)
+    } else {
+        (false, false)
+    }
+}
+
 impl App {
     /// `background`: started with the computer, for the tray. `settings`:
     /// as saved (`RecordSettings::load`).
@@ -1132,11 +1152,17 @@ impl App {
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
         let saved_settings = settings.to_json();
-        if !test_instance() && !demo::on() && clips::migrate_auto_names(&settings.output_dir) > 0 {
+        // On a brand-new install make the default clips folder now (an
+        // existing install whose folder is missing is shown as unavailable).
+        if !settings::saved_before() && !settings.output_dir.exists() {
+            let _ = std::fs::create_dir_all(&settings.output_dir);
+        }
+        let library_readable = std::fs::read_dir(&settings.output_dir).is_ok();
+        if library_readable && !test_instance() && !demo::on() && clips::migrate_auto_names(&settings.output_dir) > 0 {
             log::info!("renamed older clips to the new Game - detail/length names");
         }
-        let mut clips = clips::scan(&settings.output_dir);
-        if store::restore_edit_dates(&clips) > 0 {
+        let mut clips = if library_readable { clips::scan(&settings.output_dir) } else { Vec::new() };
+        if library_readable && store::restore_edit_dates(&clips) > 0 {
             clips = clips::scan(&settings.output_dir);
         }
         let mut collections = collections::Collections::load(&settings.output_dir);
@@ -1144,9 +1170,15 @@ impl App {
         let folded = library::FoldedDays::load(&settings.output_dir);
         let links = links::Links::load(&settings.output_dir);
         let cloud = cloud_ui::CloudState::load(&settings.output_dir);
-        collections.reconnect(&clips);
-        // Assets of clips deleted in Finder go to the Bin.
-        store::sweep_orphans(&settings.output_dir, &clips);
+        let metadata_present = tags.has_metadata() || collections.has_metadata();
+        // Never prune tags/collections/favorites because a drive was offline,
+        // locked or still mounting: keep them and show the Retry banner.
+        let (library_unavailable, library_empty_guard) = library_state(library_readable, clips.is_empty(), metadata_present);
+        if !library_unavailable {
+            collections.reconnect(&clips);
+            // Assets of clips deleted in Finder go to the Bin.
+            store::sweep_orphans(&settings.output_dir, &clips);
+        }
         let live_audio = capture::mixer::LiveAudio::new();
         let license = license::License::new(&ctx);
         let service = CaptureService::new(live_audio.clone());
@@ -1307,6 +1339,8 @@ impl App {
             show_keys: None,
             last_poll: None,
             library_stamp: Vec::new(),
+            library_unavailable,
+            library_empty_guard,
             library_filter: library::Filter::All,
             library_kind: library::ShowKind::All,
             collections,
@@ -1492,8 +1526,43 @@ impl App {
     }
 
     fn refresh_clips(&mut self) {
-        store::set_library(&self.settings.output_dir);
-        self.clips = clips::scan(&self.settings.output_dir);
+        self.refresh_clips_with(false);
+    }
+
+    /// Refresh the library; `allow_empty` is the user explicitly accepting an
+    /// empty folder, which clears stale tags/collections guarded otherwise.
+    fn refresh_clips_allow_empty(&mut self) {
+        self.refresh_clips_with(true);
+    }
+
+    fn refresh_clips_with(&mut self, allow_empty: bool) {
+        let lib = self.settings.output_dir.clone();
+        if std::fs::read_dir(&lib).is_err() {
+            self.library_unavailable = true;
+            self.library_empty_guard = false;
+            return;
+        }
+        let scanned = clips::scan(&lib);
+        if !allow_empty && scanned.is_empty() {
+            let same = self.tags.library() == lib && self.collections.library() == lib;
+            let metadata_present = if same {
+                self.tags.has_metadata() || self.collections.has_metadata()
+            } else {
+                let tags = tags::Tags::load(&lib);
+                let cols = collections::Collections::load(&lib);
+                tags.has_metadata() || cols.has_metadata()
+            };
+            let (unavailable, guard) = library_state(true, true, metadata_present);
+            if unavailable {
+                self.library_unavailable = true;
+                self.library_empty_guard = guard;
+                return;
+            }
+        }
+        self.library_unavailable = false;
+        self.library_empty_guard = false;
+        store::set_library(&lib);
+        self.clips = scanned;
         // The clips only in the cloud, in the library with the rest.
         let only = self.cloud_only_clips(&self.clips);
         if !only.is_empty() {
@@ -1501,17 +1570,17 @@ impl App {
             self.clips.sort_by_key(|c| std::cmp::Reverse(c.captured_at()));
         }
         self.library_version += 1;
-        if self.collections.library() != self.settings.output_dir {
-            self.collections = collections::Collections::load(&self.settings.output_dir);
+        if self.collections.library() != lib {
+            self.collections = collections::Collections::load(&lib);
         }
-        if self.tags.library() != self.settings.output_dir {
-            self.tags = tags::Tags::load(&self.settings.output_dir);
+        if self.tags.library() != lib {
+            self.tags = tags::Tags::load(&lib);
         }
-        if self.links.library() != self.settings.output_dir {
-            self.links = links::Links::load(&self.settings.output_dir);
+        if self.links.library() != lib {
+            self.links = links::Links::load(&lib);
         }
-        if self.folded.library() != self.settings.output_dir {
-            self.folded = library::FoldedDays::load(&self.settings.output_dir);
+        if self.folded.library() != lib {
+            self.folded = library::FoldedDays::load(&lib);
         }
         self.collections.reconnect(&self.clips);
         self.tags.reconnect(&self.clips);
@@ -3028,12 +3097,103 @@ impl App {
     /// Whether [`App::permission_banner`] has something to say.
     pub(crate) fn notice_up(&self) -> bool {
         let screen = cfg!(target_os = "macos") && self.permission == capture::Permission::Denied;
-        matches!(self.ffmpeg_problem.get(), Some(Some(_))) || screen
+        self.library_unavailable
+            || self.tags.is_readonly()
+            || matches!(self.ffmpeg_problem.get(), Some(Some(_)))
+            || screen
     }
 
     /// Above the library: what stops HasteClip from clipping, if anything
     /// (ffmpeg missing; on macOS, Screen Recording not allowed).
     fn permission_banner(&mut self, ui: &mut egui::Ui) {
+        if self.library_unavailable {
+            let p = theme::pal(ui);
+            let mut retry = false;
+            let mut restore = false;
+            let mut use_empty = false;
+            let backup = tags::Tags::backup_available(&self.settings.output_dir);
+            let folder = self.settings.output_dir.display().to_string();
+            let empty = self.library_empty_guard;
+            let title = if empty {
+                format!("Clips folder is empty: {folder}")
+            } else {
+                format!("Clips folder unavailable: {folder}")
+            };
+            let note = if empty {
+                "Your tags, favorites and collections were left untouched in case a drive is still mounting. Retry, or use the empty folder to clear them."
+            } else {
+                "Your tags, favorites and collections were left untouched. Reconnect the drive or folder, then retry."
+            };
+            ui.add_space(8.0);
+            egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.label(theme::text(egui_phosphor::regular::WARNING, 20.0, theme::W::Regular).color(p.warn));
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(theme::text(title, 13.5, theme::W::Medium).color(p.text)).wrap());
+                        ui.add(egui::Label::new(theme::text(note, 12.5, theme::W::Regular).color(p.text2)).wrap());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(ui_kit::Btn::normal("Retry").small()).clicked() {
+                            retry = true;
+                        }
+                        if empty && ui.add(ui_kit::Btn::ghost("Use empty folder").small().tip("Clear the tags, favorites and collections guarded for the missing clips")).clicked() {
+                            use_empty = true;
+                        }
+                        if backup && ui.add(ui_kit::Btn::ghost("Restore tags backup").small().tip("Replace tags.json with the last good .bak copy")).clicked() {
+                            restore = true;
+                        }
+                    });
+                });
+            });
+            if restore {
+                match self.tags.restore_backup() {
+                    Ok(()) => self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Restored tags from backup"),
+                    Err(e) => self.toast_error(e),
+                }
+            }
+            if use_empty {
+                self.refresh_clips_allow_empty();
+            } else if retry {
+                self.refresh_clips();
+            }
+        }
+        if self.tags.is_readonly() && !self.library_unavailable {
+            let p = theme::pal(ui);
+            let mut restore = false;
+            let backup = tags::Tags::backup_available(&self.settings.output_dir);
+            let note = if backup {
+                "tags.json couldn't be read, so tags and favorites won't be saved yet. Restore the last good backup, or fix the file."
+            } else {
+                "tags.json couldn't be read, so tags and favorites won't be saved yet. Fix or remove .hasteclip/tags.json to resume."
+            };
+            ui.add_space(8.0);
+            egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.label(theme::text(egui_phosphor::regular::WARNING, 20.0, theme::W::Regular).color(p.warn));
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(theme::text("Tags file couldn't be read", 13.5, theme::W::Medium).color(p.text)).wrap());
+                        ui.add(egui::Label::new(theme::text(note, 12.5, theme::W::Regular).color(p.text2)).wrap());
+                    });
+                    if backup {
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.add(ui_kit::Btn::normal("Restore tags backup").small().tip("Replace tags.json with the last good .bak copy")).clicked() {
+                                restore = true;
+                            }
+                        });
+                    }
+                });
+            });
+            if restore {
+                match self.tags.restore_backup() {
+                    Ok(()) => self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Restored tags from backup"),
+                    Err(e) => self.toast_error(e),
+                }
+            }
+        }
         if let Some(Some(problem)) = self.ffmpeg_problem.get() {
             ui.add_space(8.0);
             let p = theme::pal(ui);
@@ -4281,6 +4441,15 @@ mod state_tests {
     /// that fell behind, by the capture's layer id: the recording's own
     /// capture (0) is the screen, but a Display source drawn from it in the
     /// screen's stead (#64) is called what that source is.
+    #[test]
+    fn empty_or_unreadable_library_is_guarded_only_with_metadata() {
+        assert_eq!(super::library_state(false, false, false), (true, false));
+        assert_eq!(super::library_state(false, false, true), (true, false));
+        assert_eq!(super::library_state(true, true, true), (true, true));
+        assert_eq!(super::library_state(true, true, false), (false, false));
+        assert_eq!(super::library_state(true, false, true), (false, false));
+    }
+
     #[test]
     fn a_display_in_the_screens_stead_is_named_as_itself() {
         use settings::{LayerKey, Visual, VisualCfg};

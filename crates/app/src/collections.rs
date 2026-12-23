@@ -79,8 +79,69 @@ impl Collections {
         }
     }
 
+    /// Whether any collection actually has clips (collections with no clips
+    /// can't lose anything when the clips folder is unavailable).
+    pub fn has_metadata(&self) -> bool {
+        self.list.iter().any(|c| !c.clips.is_empty())
+    }
+
     pub fn list(&self) -> &[Collection] {
         &self.list
+    }
+
+    /// Merge collections from a metadata backup: match by id, then by name
+    /// (case-insensitive), unioning clips. New ones are added. Returns how
+    /// many collections were touched.
+    pub fn merge_imported(&mut self, incoming: &[Collection]) -> usize {
+        let mut touched = 0;
+        let mut changed = false;
+        for raw in incoming {
+            let name = raw.name.trim();
+            if name.is_empty() || name.chars().count() > 80 {
+                continue;
+            }
+            let mut clips: Vec<String> = Vec::new();
+            for k in &raw.clips {
+                let k = k.replace('\\', "/");
+                if crate::tags::safe_rel_key(&k) && !clips.contains(&k) {
+                    clips.push(k);
+                }
+            }
+            let existing = self
+                .list
+                .iter()
+                .position(|c| c.id == raw.id)
+                .or_else(|| self.list.iter().position(|c| c.name.eq_ignore_ascii_case(name)));
+            match existing {
+                Some(i) => {
+                    let before = self.list[i].clips.len();
+                    for k in clips {
+                        if !self.list[i].clips.contains(&k) {
+                            self.list[i].clips.push(k);
+                        }
+                    }
+                    if self.list[i].clips.len() != before || self.list[i].id == raw.id && self.list[i].name != name && !self.list.iter().any(|c| c.id != self.list[i].id && c.name.eq_ignore_ascii_case(name)) {
+                        self.list[i].name = name.to_owned();
+                        touched += 1;
+                        changed = true;
+                    }
+                }
+                None => {
+                    let id = if raw.id.trim().is_empty() || self.list.iter().any(|c| c.id == raw.id) {
+                        uuid::Uuid::new_v4().simple().to_string()
+                    } else {
+                        raw.id.trim().to_owned()
+                    };
+                    self.list.push(Collection { id, name: name.to_owned(), clips });
+                    touched += 1;
+                    changed = true;
+                }
+            }
+        }
+        if changed {
+            self.save();
+        }
+        touched
     }
 
     pub fn get(&self, id: &str) -> Option<&Collection> {
@@ -316,6 +377,10 @@ mod tests {
         let mut cols = Collections::load(&lib);
         assert_eq!(cols.get(&id).unwrap().name, "Awesome ace clutches");
         assert!(cols.contains(&id, &b));
+        assert!(cols.has_metadata());
+        let empty = Collection { id: "e".into(), name: "Empty".into(), clips: Vec::new() };
+        let only_empty = Collections { lib: lib.clone(), list: vec![empty], version: 0 };
+        assert!(!only_empty.has_metadata());
 
         // Moved in Explorer to another folder: found by its name.
         cols.reconnect(&[clip(&lib, "Desktop/b.mp4"), clip(&lib, "Counter-Strike 2/Ace.mp4")]);
