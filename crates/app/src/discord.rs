@@ -19,10 +19,13 @@ use discord_rich_presence::activity::{Activity, Assets, Button, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::{Deserialize, Serialize};
 
-/// The HasteClip application in Discord's developer portal.
+/// The application in Discord's developer portal. Discord takes the activity's
+/// title and app icon from this application (the activity's own `name` field
+/// is ignored), so this must be a NitroClip application, not HasteClip's.
 const CLIENT_ID: &str = "1556434870572679198";
-/// Its art asset with the HasteClip logo (`assets/discord-logo.png`).
-const LOGO: &str = "logo";
+/// NitroClip's mark as an external Rich Presence image, so it needs no
+/// uploaded asset on the Discord application.
+const LOGO: &str = "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png";
 /// The activity's button: HasteClip's site, which shows what it is first.
 const GET: (&str, &str) = ("Get NitroClip", "https://github.com/kashcmdd/hasteclip");
 /// While wanted but not connected (Discord not running yet), try again this often.
@@ -377,7 +380,7 @@ mod tests {
         assert_eq!(json["name"], "NitroClip");
         assert_eq!(json["details"], "Ready to clip");
         assert!(json.get("state").is_none());
-        assert_eq!(json["assets"]["large_image"], "logo");
+        assert_eq!(json["assets"]["large_image"], "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png");
         let recording = super::Status { recording: true, ..idle.clone() };
         let json = serde_json::to_value(super::activity(&recording)).unwrap();
         assert_eq!(json["details"], "Recording with NitroClip");
