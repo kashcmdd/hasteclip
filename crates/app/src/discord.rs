@@ -1,19 +1,19 @@
 //! "NitroClip" on your Discord profile while NitroClip runs (on unless turned
-//! off in Settings → App), or "Clipping Dispatch with NitroClip" while a game
-//! is being clipped or recorded, with a Get NitroClip button that others see
-//! (Discord doesn't show you your own activity's buttons).
+//! off in Settings → App), showing "Clipping Dispatch" / "with NitroClip"
+//! while a game is being clipped or recorded, with a Get NitroClip button
+//! that others see (Discord doesn't show you your own activity's buttons).
 //!
 //! Discord Rich Presence: the Discord app on this computer takes an activity
-//! from us over its local pipe. The activity belongs to the "HasteClip"
-//! application in Discord's developer portal ([`CLIENT_ID`]), whose `logo` art
-//! asset is the small badge. The game's own picture and name come from
-//! Discord's public list of games it detects, matched by executable.
+//! from us over its local pipe. The activity belongs to the NitroClip
+//! application in Discord's developer portal ([`CLIENT_ID`]). The game's name
+//! and picture come from Discord's public list of games it detects, matched
+//! by executable, file description or install folder.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, OnceLock, mpsc};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use discord_rich_presence::activity::{Activity, Assets, Button, Timestamps};
 use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
@@ -26,7 +26,7 @@ const CLIENT_ID: &str = "1585180136515444736";
 /// NitroClip's mark as an external Rich Presence image, so it needs no
 /// uploaded asset on the Discord application.
 const LOGO: &str = "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png";
-/// The activity's button: HasteClip's site, which shows what it is first.
+/// The activity's button: NitroClip's releases, which show what it is first.
 const GET: (&str, &str) = ("Get NitroClip", "https://github.com/kashcmdd/hasteclip");
 /// While wanted but not connected (Discord not running yet), try again this often.
 const RETRY_EVERY: Duration = Duration::from_secs(15);
@@ -129,40 +129,42 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
 }
 
 fn activity(status: &Status) -> Activity<'_> {
-    let (name, details, assets) = match &status.game {
+    let (details, assets) = match &status.game {
         Some(g) => {
             let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
-            // As Medal does it: the activity is named after the game ("osu!
-            // with NitroClip") instead of the app, so it reads like the game
-            // itself.
-            let name = format!("{} with NitroClip", g.name);
-            let details = format!("{doing} {} with NitroClip", g.name);
-            // The game's picture, with NitroClip as the badge in its corner.
+            // Like Medal's card: the app's own mark, "Clipping Dispatch", then
+            // "with NitroClip", and the game's icon as the small badge.
+            let details = format!("{doing} {}", g.name);
             let assets = match g.icon.as_deref() {
-                Some(icon) => Assets::new().large_image(icon).large_text(g.name.as_str()).small_image(LOGO).small_text("NitroClip"),
+                Some(icon) => Assets::new().large_image(LOGO).large_text("NitroClip").small_image(icon).small_text(g.name.as_str()),
                 None => Assets::new().large_image(LOGO).large_text("NitroClip"),
             };
-            (name, details, assets)
+            (details, assets)
         }
         None => {
             let details = if status.streaming {
-                "Streaming with NitroClip".to_owned()
+                "Streaming".to_owned()
             } else if status.recording {
-                "Recording with NitroClip".to_owned()
+                "Recording".to_owned()
             } else if status.clipping {
-                "Clipping with NitroClip".to_owned()
+                "Clipping".to_owned()
             } else {
                 "Ready to clip".to_owned()
             };
-            ("NitroClip".to_owned(), details, Assets::new().large_image(LOGO).large_text("NitroClip"))
+            (details, Assets::new().large_image(LOGO).large_text("NitroClip"))
         }
     };
     // In seconds: Discord takes milliseconds as seconds (whatever the crate
     // says), and a start that far ahead shows a timer stuck at 0:00.
     let since = status.since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    Activity::new().name(name).details(details).assets(assets).timestamps(Timestamps::new().start(since)).buttons(vec![Button::new(GET.0, GET.1)])
+    Activity::new()
+        .name("NitroClip")
+        .details(details)
+        .state("with NitroClip")
+        .assets(assets)
+        .timestamps(Timestamps::new().start(since))
+        .buttons(vec![Button::new(GET.0, GET.1)])
 }
-
 
 /// A game Discord knows, by the app's id (`capture::foreground_exe`) and
 /// where its program is: an executable on Windows (`osu!.exe`), a bundle id
@@ -181,6 +183,18 @@ pub fn known_game(exe: &str, path: &Path) -> Option<Game> {
     let found = found.or_else(|| windows_name(exe, path).and_then(|name| by_exe.get(&name)));
     let _ = path;
     found.map(KnownGame::game)
+}
+
+/// Discord's game for a name (`Dispatch`, `Counter-Strike 2`): its official
+/// spelling and picture when the list knows it.
+pub fn game_for_name(name: &str) -> Option<Game> {
+    let by_name = &games()?.by_name;
+    let key = crate::clips::folder_name(name).to_lowercase();
+    by_name
+        .get(&key)
+        .or_else(|| by_name.get(&name.trim().to_lowercase()))
+        .cloned()
+        .map(|g| g.game())
 }
 
 /// The name a native Linux program's game would have on Windows (`osu!` is
@@ -223,14 +237,33 @@ pub fn game_for_folder(folder: &str) -> Option<Game> {
 }
 
 /// Discord's games by executable, once loaded: the first ask starts loading
-/// them in the background.
+/// them in the background (and retries every minute if that failed).
 fn games() -> Option<&'static Games> {
     static GAMES: OnceLock<Option<Games>> = OnceLock::new();
     static LOADING: AtomicBool = AtomicBool::new(false);
+    static LAST_TRY: OnceLock<std::sync::Mutex<Option<Instant>>> = OnceLock::new();
     if GAMES.get().is_none() && !LOADING.swap(true, Ordering::Relaxed) {
-        std::thread::spawn(|| {
-            let _ = GAMES.set(load_games());
-        });
+        let due = {
+            let mut last = LAST_TRY.get_or_init(|| std::sync::Mutex::new(None)).lock().unwrap();
+            let due = last.is_none_or(|t| t.elapsed() >= Duration::from_secs(60));
+            if due {
+                *last = Some(Instant::now());
+            }
+            due
+        };
+        if due {
+            std::thread::spawn(|| {
+                if let Some(games) = load_games() {
+                    log::info!("discord: loaded {} games for detection", games.by_exe.len());
+                    let _ = GAMES.set(Some(games));
+                } else {
+                    log::warn!("discord: couldn't load Discord's games list; will retry");
+                }
+                LOADING.store(false, Ordering::Relaxed);
+            });
+        } else {
+            LOADING.store(false, Ordering::Relaxed);
+        }
     }
     GAMES.get()?.as_ref()
 }
@@ -261,7 +294,7 @@ impl KnownGame {
 }
 
 fn games_cache() -> Option<PathBuf> {
-    dirs::cache_dir().map(|d| d.join("nitroclip").join("discord-games-4.json"))
+    dirs::cache_dir().map(|d| d.join("nitroclip").join("discord-games-5.json"))
 }
 
 /// Discord's games, from our cache while it's fresh, else downloaded (and cached).
@@ -369,21 +402,22 @@ mod tests {
     fn activity_shows_nitroclip_or_the_clipped_game() {
         use std::time::{Duration, SystemTime};
         let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
-        let game = super::Status { recording: false, streaming: false, clipping: true, game: Some(super::Game { name: "osu!".into(), icon: None }), since: at };
+        let game = super::Status { recording: false, streaming: false, clipping: true, game: Some(super::Game { name: "Dispatch".into(), icon: None }), since: at };
         let json = serde_json::to_value(super::activity(&game)).unwrap();
-        assert_eq!(json["name"], "osu! with NitroClip");
-        assert_eq!(json["details"], "Clipping osu! with NitroClip");
-        assert!(json.get("state").is_none());
+        assert_eq!(json["name"], "NitroClip");
+        assert_eq!(json["details"], "Clipping Dispatch");
+        assert_eq!(json["state"], "with NitroClip");
         assert_eq!(json["buttons"][0]["label"], "Get NitroClip");
+        assert_eq!(json["assets"]["large_image"], "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png");
         let idle = super::Status { recording: false, streaming: false, clipping: false, game: None, since: at };
         let json = serde_json::to_value(super::activity(&idle)).unwrap();
         assert_eq!(json["name"], "NitroClip");
         assert_eq!(json["details"], "Ready to clip");
-        assert!(json.get("state").is_none());
+        assert_eq!(json["state"], "with NitroClip");
         assert_eq!(json["assets"]["large_image"], "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png");
         let recording = super::Status { recording: true, ..idle.clone() };
         let json = serde_json::to_value(super::activity(&recording)).unwrap();
-        assert_eq!(json["details"], "Recording with NitroClip");
+        assert_eq!(json["details"], "Recording");
     }
 
     /// Downloads Discord's real list: `cargo test -p nitroclip discord -- --ignored`.

@@ -254,11 +254,59 @@ fn look(tracker: &Tracker) {
 }
 
 /// The game an app is, if it's one: Discord's name for it, else its store
-/// folder's (`by_place`), else its name on the games and apps list.
+/// folder's (`by_place`), else the executable's version description, else an
+/// Unreal `*-Shipping.exe` game, else its name on the games and apps list.
 fn identify(id: &str, path: &Path, by_place: Option<String>, apps: &[(String, String)]) -> Option<Game> {
-    crate::discord::known_game(id, path)
-        .or_else(|| by_place.map(|name| Game { name, icon: None }))
-        .or_else(|| apps.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(_, name)| Game { name: name.clone(), icon: None }))
+    if let Some(game) = crate::discord::known_game(id, path) {
+        return Some(game);
+    }
+    let named = |name: &str| crate::discord::game_for_name(name).unwrap_or_else(|| Game { name: name.to_owned(), icon: None });
+    if let Some(name) = by_place {
+        return Some(named(&name));
+    }
+    if let Some(desc) = capture::app_file_description(path)
+        && let Some(game) = crate::discord::game_for_name(&desc)
+    {
+        return Some(game);
+    }
+    if let Some(name) = unreal_game_name(id) {
+        return Some(named(&name));
+    }
+    // A window title may be the game's name (Dispatch) even if the executable
+    // and store folder aren't recognised.
+    if let Some(title) = capture::foreground_window_title()
+        && let Some(game) = crate::discord::game_for_name(&title)
+    {
+        return Some(game);
+    }
+    apps.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(_, name)| named(name))
+}
+
+/// A shipped Unreal Engine game's executable (`dispatch-win64-shipping.exe`
+/// → "Dispatch"): recognises it when its executable isn't in Discord's list
+/// and it isn't in a store folder we know.
+fn unreal_game_name(exe: &str) -> Option<String> {
+    if !exe.is_ascii() {
+        return None;
+    }
+    const SUFFIXES: [&str; 5] = ["-win64-shipping.exe", "-win32-shipping.exe", "-shipping.exe", "-win64-shipping", "-win32-shipping"];
+    let lower = exe.to_ascii_lowercase();
+    let suffix = SUFFIXES.iter().find(|s| lower.ends_with(**s))?;
+    let base = exe.get(..exe.len() - suffix.len())?;
+    let base = base.trim_matches(|c: char| c == '-' || c == '_' || c.is_whitespace());
+    if base.is_empty() {
+        return None;
+    }
+    Some(
+        base.split(['-', '_', ' '])
+            .filter(|w| !w.is_empty())
+            .map(|w| {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().chain(c).collect::<String>()).unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }
 
 /// Where a clip goes: the folder of its game (`None`: Desktop) in the
@@ -330,6 +378,14 @@ mod tests {
         assert_eq!(installed_game(Path::new(r"D:\XboxGames\Halo Infinite\Content\HaloInfinite.exe")).as_deref(), Some("Halo Infinite"));
         assert_eq!(installed_game(Path::new(r"C:\Windows\explorer.exe")), None);
         assert_eq!(installed_game(Path::new(r"C:\Program Files\Google\Chrome\Application\chrome.exe")), None);
+    }
+
+    #[test]
+    fn unreal_executables_name_the_game() {
+        assert_eq!(unreal_game_name("dispatch-win64-shipping.exe").as_deref(), Some("Dispatch"));
+        assert_eq!(unreal_game_name("My_Game-Win64-Shipping.exe").as_deref(), Some("My Game"));
+        assert_eq!(unreal_game_name("explorer.exe"), None);
+        assert_eq!(unreal_game_name("-win64-shipping.exe"), None);
     }
 
     #[test]

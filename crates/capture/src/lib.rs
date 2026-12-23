@@ -1099,6 +1099,31 @@ pub fn foreground_app_path() -> Option<(String, PathBuf)> {
     }
 }
 
+/// The focused window's title, where the platform can tell (Windows).
+#[cfg(target_os = "windows")]
+pub fn foreground_window_title() -> Option<String> {
+    win::foreground_window_title()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn foreground_window_title() -> Option<String> {
+    None
+}
+
+/// An executable's "File description" from its version info on Windows
+/// ("Dispatch", "Counter-Strike 2"), for recognising a game when its
+/// executable name isn't in Discord's list.
+#[cfg(target_os = "windows")]
+pub fn app_file_description(path: &Path) -> Option<String> {
+    win::file_description(&path.to_string_lossy())
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn app_file_description(path: &Path) -> Option<String> {
+    let _ = path;
+    None
+}
+
 /// The file name of a running app's bundle (`World of Warcraft.app`), by
 /// its id (bundle id, or executable for an app without one).
 #[cfg(target_os = "macos")]

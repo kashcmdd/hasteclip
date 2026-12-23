@@ -745,6 +745,19 @@ pub fn foreground_app_path() -> Option<(String, std::path::PathBuf)> {
     }
 }
 
+/// The focused window's title (up to 255 characters).
+pub fn foreground_window_title() -> Option<String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut buf = [0u16; 256];
+        let len = InternalGetWindowText(hwnd, &mut buf);
+        (len > 0).then(|| String::from_utf16_lossy(&buf[..(len as usize).min(buf.len())]))
+    }
+}
+
 /// The window in focus, if one is.
 pub(crate) fn foreground_window() -> Option<HWND> {
     let hwnd = unsafe { GetForegroundWindow() };
@@ -1101,7 +1114,7 @@ pub(crate) fn window_app_name(hwnd: HWND, exe: &str) -> String {
 /// The "File description" from an executable's version info — what Task
 /// Manager shows ("Discord", "Spotify"), unlike the exe name. Cached: reading
 /// it from disk for every app each time a list opens is slow.
-fn file_description(path: &str) -> Option<String> {
+pub(crate) fn file_description(path: &str) -> Option<String> {
     static CACHE: std::sync::Mutex<Option<HashMap<String, Option<String>>>> = std::sync::Mutex::new(None);
     if let Some(known) = CACHE.lock().unwrap().get_or_insert_with(HashMap::new).get(path) {
         return known.clone();
