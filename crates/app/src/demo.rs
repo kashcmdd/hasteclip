@@ -873,13 +873,14 @@ pub(crate) fn capture_thread(rx: mpsc::Receiver<crate::service::Cmd>, tx: mpsc::
                     let _ = tx.send(Evt::State(running));
                 }
                 Cmd::SaveClip(dir, details, _) => {
+                    let _ = tx.send(Evt::Saving);
                     let next = SAVES.get().and_then(|q| q.lock().ok()?.pop_front());
                     let tx = tx.clone();
                     std::thread::spawn(move || {
                         // About as long as a real save takes.
                         std::thread::sleep(std::time::Duration::from_millis(1300));
                         let Some((held, rel)) = next else {
-                            let _ = tx.send(Evt::Error("The demo has no more clips to save (add them to \"saves\")".into()));
+                            let _ = tx.send(Evt::SaveError("The demo has no more clips to save (add them to \"saves\")".into()));
                             return;
                         };
                         let stem = rel.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
@@ -896,7 +897,7 @@ pub(crate) fn capture_thread(rx: mpsc::Receiver<crate::service::Cmd>, tx: mpsc::
                         let _ = std::fs::create_dir_all(&dir);
                         let to = dir.join(name);
                         if let Err(e) = std::fs::rename(&held, &to) {
-                            let _ = tx.send(Evt::Error(format!("demo: couldn't hand over a clip: {e}")));
+                            let _ = tx.send(Evt::SaveError(format!("demo: couldn't hand over a clip: {e}")));
                             return;
                         }
                         HANDED.lock().unwrap().push((to.clone(), held, rel));

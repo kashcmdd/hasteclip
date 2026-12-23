@@ -564,8 +564,9 @@ impl App {
     fn do_asked(&mut self, ctx: &egui::Context, asked: Asked) {
         let Asked { request, done, reply } = asked;
         match request {
-            // Saved already: its card in the library.
-            Request::SaveClip { .. } if done => self.clip_saving(),
+            // Saved already: its card arrives from the capture thread; keep
+            // the Saving counter on that channel too.
+            Request::SaveClip { .. } if done => {}
             Request::SaveClip { secs } if self.rec_state.clipping => {
                 self.save_clip_of(secs);
                 reply.ok();

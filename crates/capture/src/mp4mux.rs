@@ -326,6 +326,7 @@ impl Muxer {
             let dur = self.frame_ticks();
             self.push(0, data, dur, sync, 0)?;
         }
+        let fragmented = matches!(self.mode, Mode::Fragmented { .. });
         match std::mem::replace(&mut self.mode, Mode::Plain { samples: Vec::new() }) {
             Mode::Fragmented { sequence, moov_at, moofs } => {
                 self.mode = Mode::Fragmented { sequence, moov_at, moofs: Vec::new() };
@@ -383,7 +384,12 @@ impl Muxer {
                 self.file.flush()?;
             }
         }
-        self.file.get_ref().sync_all()?;
+        // Plain clips are flushed as they close (a sync here stalled Saving…
+        // on slow disks/antivirus); crash-safe recordings still sync before
+        // and after their relabelled index.
+        if fragmented {
+            self.file.get_ref().sync_all()?;
+        }
         Ok(())
     }
 

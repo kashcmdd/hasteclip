@@ -2545,8 +2545,9 @@ impl App {
             match action {
                 settings::ShortcutAction::ToggleBuffer => self.toggle_buffer(),
                 settings::ShortcutAction::ToggleRecord => self.toggle_record(),
-                // Saved already, the moment the key went down.
-                settings::ShortcutAction::SaveClip | settings::ShortcutAction::MoreClip(_) if saved => self.clip_saving(),
+                // Saved already, the moment the key went down; the capture
+                // thread's Saving/Saved events keep the counter.
+                settings::ShortcutAction::SaveClip | settings::ShortcutAction::MoreClip(_) if saved => {}
                 a @ (settings::ShortcutAction::SaveClip | settings::ShortcutAction::MoreClip(_)) => self.save_clip_of(self.settings.shortcuts.clip_secs(a)),
                 // Taken already, the moment the key went down.
                 settings::ShortcutAction::Screenshot if saved => {}
@@ -2560,10 +2561,9 @@ impl App {
         // below (and the boxes refitted), never mid-change on a page.
         self.apply_switch();
 
-        // "HasteClip that": saved already, as it was said.
-        for _ in 0..self.voice.heard() {
-            self.clip_saving();
-        }
+        // "HasteClip that": saved already, as it was said (its Saving event
+        // comes through the capture service like any other).
+        let _ = self.voice.heard();
         // Not while samples are played on the speakers: the detector would hear them.
         // (Never in a demo recording: it clips nothing, and the mic stays shut.)
         // While recording, it marks the moment.
@@ -3951,10 +3951,12 @@ impl App {
         let dir = self.clip_folder();
         let mut details = self.games.clip_details();
         details.game = self.games.clip_game();
-        self.service.save_clip(dir, details, secs);
+        if !self.service.save_clip(dir, details, secs) {
+            self.toast_error("Couldn't save the clip: the capture stopped. Start clipping again.");
+            return;
+        }
         sound::play_saved(&self.settings.save_sound);
         self.voice.saved_by_hand();
-        self.clip_saving();
     }
 
     /// How a screenshot is taken now: of what's recorded, into the library,
@@ -3983,12 +3985,6 @@ impl App {
         sound::play_saved(&a.sound);
     }
 
-    /// A clip is being saved: a card for it in the library (the page you're
-    /// on stays).
-    fn clip_saving(&mut self) {
-        self.saving += 1;
-    }
-
     pub(crate) fn stop_clipping(&mut self) {
         self.stop_mode(capture::Mode::ReplayBuffer);
     }
@@ -4008,7 +4004,6 @@ impl App {
         }
         let (mut dir, mut details) = (None, games::Details::default());
         if mode == capture::Mode::Record {
-            self.saving += 1; // finishing the file
             dir = Some(self.recording_folder());
             details = self.games.recording_details();
             details.game = self.games.recording_game();
@@ -4313,6 +4308,11 @@ impl App {
                         self.refresh_clips();
                     }
                 }
+                Evt::Saving => self.saving += 1,
+                Evt::SaveError(e) => {
+                    self.saving = self.saving.saturating_sub(1);
+                    self.toast_error(e);
+                }
                 Evt::Saved(path) => {
                     self.saving = self.saving.saturating_sub(1);
                     // A new clip is never hidden in a folded Today.
@@ -4342,9 +4342,8 @@ impl App {
                     }
                 }
                 Evt::Error(e) => {
-                    // A start failure is followed by Evt::State(None); a save failure
-                    // leaves us still buffering. So just surface the message.
-                    self.saving = self.saving.saturating_sub(1);
+                    // A start failure is followed by Evt::State(None); saving
+                    // failures come as SaveError so they clear Saving alone.
                     self.toast_error(e);
                 }
                 Evt::Notice(e) => self.toast_error(e),

@@ -4,7 +4,7 @@
 //! The UI sends `Cmd`s and drains `Evt`s each frame; it never calls the recorder
 //! directly.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
@@ -53,7 +53,13 @@ pub enum Evt {
     /// streaming, any of them). The UI syncs its own state to this so the two
     /// can never drift apart.
     State(capture::Running),
+    /// A clip (or a recording's file) started finishing: the UI shows Saving
+    /// until its `Saved` or `SaveError` arrives on this same channel, so a
+    /// fast save can't race the request that started it.
+    Saving,
     Saved(PathBuf),
+    /// A clip or recording failed to finish: clears Saving and says why.
+    SaveError(String),
     /// A screenshot is saved here, and was copied (or not).
     Shot(PathBuf, bool),
     Error(String),
@@ -253,24 +259,29 @@ impl CaptureService {
                     // Save doesn't change capture state — still buffering afterwards.
                     // The clip's moment is taken now; it's written on its own
                     // thread, so this one is free for the next save at once.
-                    Cmd::SaveClip(dir, details, secs) => match recorder.save_clip_of(&dir, secs) {
-                        Ok(pending) => {
-                            let evt_tx = evt_tx.clone();
-                            thread::spawn(move || match pending.finish() {
-                                Ok(path) => {
-                                    let path = landed(path, details);
-                                    log::info!("clip saved: {}", path.display());
-                                    send(&evt_tx, Evt::Saved(path));
-                                }
-                                Err(e) => {
-                                    log::error!("saving a clip failed: {e:#}");
-                                    send(&evt_tx, Evt::Error(describe(&e)));
-                                }
-                            });
-                        }
-                        Err(e) => {
-                            log::error!("saving a clip failed: {e:#}");
-                            send(&evt_tx, Evt::Error(describe(&e)));
+                    Cmd::SaveClip(dir, details, secs) => {
+                        // On this channel, before the work: every save has
+                        // exactly one Saving followed by one Saved/SaveError.
+                        send(&evt_tx, Evt::Saving);
+                        match recorder.save_clip_of(&dir, secs) {
+                            Ok(pending) => {
+                                let evt_tx = evt_tx.clone();
+                                let started = std::time::Instant::now();
+                                thread::spawn(move || match pending.finish_partial().and_then(|(partial, out)| landed_partial(partial, out, details)) {
+                                    Ok(path) => {
+                                        log::info!("clip saved: {} (ready in {:.0} ms)", path.display(), started.elapsed().as_secs_f64() * 1000.0);
+                                        send(&evt_tx, Evt::Saved(path));
+                                    }
+                                    Err(e) => {
+                                        log::error!("saving a clip failed after {:.0} ms: {e:#}", started.elapsed().as_secs_f64() * 1000.0);
+                                        send(&evt_tx, Evt::SaveError(describe(&e)));
+                                    }
+                                });
+                            }
+                            Err(e) => {
+                                log::error!("saving a clip failed: {e:#}");
+                                send(&evt_tx, Evt::SaveError(describe(&e)));
+                            }
                         }
                     },
                     // The picture's taken now; it's saved on a thread of its own.
@@ -319,6 +330,11 @@ impl CaptureService {
                         }
                     }
                     Cmd::Stop(mode, dir, details) => {
+                        // Finishing a recording also holds the Saving state;
+                        // send it on the same channel as its Saved/SaveError.
+                        if mode == Mode::Record {
+                            send(&evt_tx, Evt::Saving);
+                        }
                         match recorder.stop(mode, dir.as_deref()) {
                             Ok(Some(path)) => {
                                 let named = landed(path.clone(), details);
@@ -327,10 +343,17 @@ impl CaptureService {
                                 }
                                 send(&evt_tx, Evt::Saved(named));
                             }
+                            Ok(None) if mode == Mode::Record => {
+                                send(&evt_tx, Evt::SaveError("Recording failed — nothing was written".into()));
+                            }
                             Ok(None) => {}
                             Err(e) => {
                                 log::error!("stopping {} failed: {e:#}", mode.words());
-                                send(&evt_tx, Evt::Error(describe(&e)));
+                                if mode == Mode::Record {
+                                    send(&evt_tx, Evt::SaveError(describe(&e)));
+                                } else {
+                                    send(&evt_tx, Evt::Error(describe(&e)));
+                                }
                             }
                         }
                         send(&evt_tx, Evt::State(recorder.running()));
@@ -358,8 +381,12 @@ impl CaptureService {
     }
 
     /// Save the last `secs` as a clip (all that's kept for `None`).
-    pub fn save_clip(&self, dir: PathBuf, details: Details, secs: Option<u32>) {
-        self.send(Cmd::SaveClip(dir, details, secs));
+    /// Ask the capture thread to save a clip; false when it isn't there to ask.
+    pub fn save_clip(&self, dir: PathBuf, details: Details, secs: Option<u32>) -> bool {
+        match &self.cmd_tx {
+            Some(tx) => tx.send(Cmd::SaveClip(dir, details, secs)).is_ok(),
+            None => false,
+        }
     }
     pub fn screenshot(&self, dir: PathBuf, video: capture::VideoSource, options: crate::screenshot::Options) {
         self.send(Cmd::Screenshot(dir, video, options));
@@ -440,19 +467,71 @@ fn send(tx: &Sender<Evt>, evt: Evt) {
     let _ = tx.send(evt);
 }
 
-/// A just-saved clip: named after its game and what happened in it (or, with
-/// no event, the game and the clip's length), its moments kept with it.
-pub(crate) fn landed(path: PathBuf, details: Details) -> PathBuf {
-    let info = media::probe(&path).ok();
+/// A just-written clip still at its hidden partial path: probe it there,
+/// choose its automatic name and move it into the library in one rename (on
+/// Windows a second rename is another chance for a scanner to hold it open).
+fn landed_partial(partial: PathBuf, out: PathBuf, details: Details) -> anyhow::Result<PathBuf> {
+    let info = media::probe(&partial).ok();
     let duration = info.as_ref().map(|i| i.duration);
-    let path = named(path, &details, duration);
-    // Marks are known from the end: where they are takes the file's length.
+    let target = auto_target(&out, &details, duration);
+    let path = if target != out {
+        match rename_new_file(&partial, &target) {
+            Ok(()) => target,
+            Err(e) => {
+                log::warn!("couldn't name {} after the game: {e}", out.display());
+                rename_new_file(&partial, &out).map_err(|e| anyhow::anyhow!("couldn't finish saving the clip: {e}"))?;
+                out
+            }
+        }
+    } else {
+        rename_new_file(&partial, &out).map_err(|e| anyhow::anyhow!("couldn't finish saving the clip: {e}"))?;
+        out
+    };
+    keep_moments(&path, &details, info.as_ref());
+    Ok(path)
+}
+
+/// Move a freshly written partial file into place, retrying while an
+/// antivirus scan or search indexer holds it (as [`finish_rename`] does).
+fn rename_new_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        match std::fs::rename(from, to) {
+            Ok(()) => return Ok(()),
+            Err(e) if std::time::Instant::now() < deadline && e.kind() == std::io::ErrorKind::PermissionDenied => {
+                thread::sleep(Duration::from_millis(100));
+            }
+            Err(e) => return Err(e),
+        }
+    }
+}
+
+/// The place a just-saved clip should have: its automatic name when there is
+/// one and the name is free, else its timestamp path unchanged.
+fn auto_target(path: &Path, details: &Details, duration: Option<f64>) -> PathBuf {
+    let game = details.game.clone().or_else(|| {
+        let lib = crate::store::library_of(path);
+        let dir = path.parent()?;
+        if dir == lib {
+            Some("Desktop".to_owned())
+        } else {
+            dir.file_name().map(|n| n.to_string_lossy().into_owned())
+        }
+    });
+    let Some(stem) = crate::clips::auto_stem(game.as_deref(), details.summary.as_deref(), duration) else { return path.to_path_buf() };
+    let Some(ext) = path.extension().map(|e| e.to_string_lossy().into_owned()) else { return path.to_path_buf() };
+    let Some(dir) = path.parent() else { return path.to_path_buf() };
+    crate::clips::free_path(dir, &format!("{stem}.{ext}"))
+}
+
+/// Keep a saved clip's marks and moments with its final name.
+fn keep_moments(path: &Path, details: &Details, info: Option<&media::ClipInfo>) {
     let markers = if details.marks.is_empty() {
         Vec::new()
     } else {
         match info {
             Some(info) => crate::moments::marks_at(info.duration, &details.marks),
-            None => match media::probe(&path) {
+            None => match media::probe(path) {
                 Ok(info) => crate::moments::marks_at(info.duration, &details.marks),
                 Err(e) => {
                     log::warn!("couldn't place the marks in {}: {e:#}", path.display());
@@ -462,42 +541,28 @@ pub(crate) fn landed(path: PathBuf, details: Details) -> PathBuf {
         }
     };
     if !details.moments.is_empty() || !markers.is_empty() {
-        crate::moments::keep(&path, &details.moments, &markers);
+        crate::moments::keep(path, &details.moments, &markers);
     }
-    path
 }
 
-/// Rename a just-saved clip to its automatic name ("Geometry Dash - 91% on
-/// Bloodlust", or "Geometry Dash - 0m 42s"). Keeps its timestamp name if
-/// there's nothing to name it after or the rename can't be done.
-fn named(path: PathBuf, details: &Details, duration: Option<f64>) -> PathBuf {
-    let game = details.game.clone().or_else(|| {
-        let lib = crate::store::library_of(&path);
-        let dir = path.parent()?;
-        if dir == lib {
-            Some("Desktop".to_owned())
-        } else {
-            dir.file_name().map(|n| n.to_string_lossy().into_owned())
-        }
-    });
-    let Some(stem) = crate::clips::auto_stem(game.as_deref(), details.summary.as_deref(), duration) else { return path };
-    let Some(ext) = path.extension().map(|e| e.to_string_lossy().into_owned()) else { return path };
-    let Some(dir) = path.parent() else { return path };
-    let to = crate::clips::free_path(dir, &format!("{stem}.{ext}"));
-    if to == path {
-        return path;
-    }
-    // An antivirus scan can hold a new file open for a moment.
-    for _ in 0..20 {
-        match std::fs::rename(&path, &to) {
-            Ok(()) => return to,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => thread::sleep(Duration::from_millis(100)),
+/// A just-saved clip: named after its game and what happened in it (or, with
+/// no event, the game and the clip's length), its moments kept with it.
+pub(crate) fn landed(path: PathBuf, details: Details) -> PathBuf {
+    let info = media::probe(&path).ok();
+    let duration = info.as_ref().map(|i| i.duration);
+    let to = auto_target(&path, &details, duration);
+    let path = if to != path {
+        match rename_new_file(&path, &to) {
+            Ok(()) => to,
             Err(e) => {
                 log::warn!("couldn't name {} after the game: {e}", path.display());
-                return path;
+                path
             }
         }
-    }
+    } else {
+        path
+    };
+    keep_moments(&path, &details, info.as_ref());
     path
 }
 
@@ -522,6 +587,36 @@ mod tests {
         let e = Err::<(), _>(io).context(r"couldn't finish E:\.clip.mp4").unwrap_err();
         assert_eq!(super::describe(&e), "Your disk is full. Free up some space and try again.");
         assert_eq!(super::describe(&anyhow::anyhow!("nothing was recorded")), "nothing was recorded");
+    }
+
+    /// A clip finishes at its hidden partial path and is moved once, straight
+    /// to its automatic name instead of being renamed twice.
+    #[test]
+    fn a_partial_clip_is_named_and_moved_once() {
+        let root = std::env::temp_dir().join(format!("nitroclip-partial-{}", uuid::Uuid::new_v4()));
+        let lib = root.join("lib");
+        let dir = lib.join("Game");
+        let writing = dir.join(".writing");
+        std::fs::create_dir_all(&writing).unwrap();
+        let partial = writing.join("clip_2026-01-01_00-00-00.mp4");
+        let out = dir.join("clip_2026-01-01_00-00-00.mp4");
+        std::fs::write(&partial, b"clip bytes").unwrap();
+        let details = super::Details { game: Some("Game".into()), summary: Some("1 kill".into()), moments: Vec::new(), marks: Vec::new() };
+        let landed = super::landed_partial(partial.clone(), out.clone(), details).unwrap();
+        assert!(!partial.exists());
+        assert!(!out.exists(), "the timestamp name is skipped when the automatic one is free");
+        assert_eq!(landed.parent(), Some(dir.as_path()));
+        let name = landed.file_name().unwrap().to_string_lossy().into_owned();
+        assert!(name.starts_with("Game - 1 kill · ") && name.ends_with(".mp4"), "{name}");
+        assert_eq!(std::fs::read(&landed).unwrap(), b"clip bytes");
+        // No event details or length known: it keeps its timestamp path.
+        let partial2 = writing.join("clip_2026-01-01_00-00-01.mp4");
+        let out2 = dir.join("clip_2026-01-01_00-00-01.mp4");
+        std::fs::write(&partial2, b"second").unwrap();
+        let no_name = super::landed_partial(partial2.clone(), out2.clone(), super::Details::default()).unwrap();
+        assert_eq!(no_name, out2);
+        assert!(!partial2.exists());
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Clipping started at launch, then stopped for a recording right away:

@@ -38,7 +38,7 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result, anyhow, bail};
+use anyhow::{Result, anyhow, bail};
 
 #[cfg(target_os = "macos")]
 pub(crate) use crate::avwriter::{FileWriter, Layout, TrackFormat, VideoFrame};
@@ -222,17 +222,22 @@ pub(crate) fn request_clip(tx: &Sender<Command>, dir: &Path, ext: &str, seconds:
     let (done_tx, done_rx) = mpsc::channel();
     tx.send(Command::SaveClip { out: partial.clone(), seconds, done: done_tx })
         .map_err(|_| anyhow!("the capture stopped unexpectedly"))?;
-    Ok(crate::PendingClip::new(move || {
-        let result = done_rx
-            .recv_timeout(std::time::Duration::from_secs(300))
-            .map_err(|_| anyhow!("saving the clip timed out"))?;
-        if let Err(e) = result {
-            let _ = std::fs::remove_file(&partial);
-            return Err(e);
-        }
-        crate::output::finish_rename(&partial, &out).context("couldn't finish saving the clip")?;
-        Ok(out)
-    }))
+    let cleanup = partial.clone();
+    Ok(crate::PendingClip::new(
+        move || match done_rx.recv_timeout(std::time::Duration::from_secs(300)) {
+            Ok(Ok(_)) => Ok(()),
+            Ok(Err(e)) => {
+                let _ = std::fs::remove_file(&cleanup);
+                Err(e)
+            }
+            Err(_) => {
+                let _ = std::fs::remove_file(&cleanup);
+                Err(anyhow!("saving the clip timed out"))
+            }
+        },
+        partial,
+        out,
+    ))
 }
 
 /// The writer thread. Dropping the sender ends it; `join` finishes the file.
@@ -828,6 +833,30 @@ mod tests {
 
     fn audio(t: f64) -> Media {
         Media::Audio { track: 0, packet: AacPacket { data: vec![0; 4], frame: (t * RATE as f64) as i64 }, silent: false }
+    }
+
+    #[test]
+    fn pending_clip_can_leave_the_move_to_the_caller() {
+        let dir = std::env::temp_dir().join(format!("hc-pending-clip-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let partial = dir.join(".writing").join("clip.mp4");
+        std::fs::create_dir_all(partial.parent().unwrap()).unwrap();
+        let out = dir.join("clip.mp4");
+        let writer_partial = partial.clone();
+        let pending = crate::PendingClip::new(
+            move || {
+                std::fs::write(&writer_partial, b"x")?;
+                Ok(())
+            },
+            partial.clone(),
+            out.clone(),
+        );
+        let (left, intended) = pending.finish_partial().unwrap();
+        assert_eq!((left.as_path(), intended.as_path()), (partial.as_path(), out.as_path()));
+        assert!(partial.is_file() && !out.exists());
+        std::fs::rename(&partial, &out).unwrap();
+        assert!(out.is_file());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// Video stalls for a moment while audio keeps coming: an audio packet newer

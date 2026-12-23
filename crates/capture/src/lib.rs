@@ -1918,17 +1918,31 @@ impl EncodeSettings {
 /// A replay clip being saved: what it shows is settled, the file is still
 /// being written. [`PendingClip::finish`] waits for it (seconds, for a long
 /// buffer), so call it off the UI and capture threads.
-pub struct PendingClip(Box<dyn FnOnce() -> anyhow::Result<PathBuf> + Send>);
+pub struct PendingClip {
+    wait: Box<dyn FnOnce() -> anyhow::Result<()> + Send>,
+    partial: PathBuf,
+    out: PathBuf,
+}
 
 impl PendingClip {
     #[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
-    pub(crate) fn new(finish: impl FnOnce() -> anyhow::Result<PathBuf> + Send + 'static) -> Self {
-        Self(Box::new(finish))
+    pub(crate) fn new(wait: impl FnOnce() -> anyhow::Result<()> + Send + 'static, partial: PathBuf, out: PathBuf) -> Self {
+        Self { wait: Box::new(wait), partial, out }
     }
 
-    /// Wait for the clip to be written; its path.
+    /// Wait for the clip to be written; its timestamp-named path.
     pub fn finish(self) -> anyhow::Result<PathBuf> {
-        (self.0)()
+        (self.wait)()?;
+        crate::output::finish_rename(&self.partial, &self.out).map_err(|e| anyhow::anyhow!("couldn't finish saving the clip: {e}"))?;
+        Ok(self.out)
+    }
+
+    /// Wait for the clip to be written and leave it at its hidden partial path,
+    /// with the timestamp path it was meant for: the caller can name it and
+    /// rename it into place once instead of twice.
+    pub fn finish_partial(self) -> anyhow::Result<(PathBuf, PathBuf)> {
+        (self.wait)()?;
+        Ok((self.partial, self.out))
     }
 }
 
