@@ -141,29 +141,6 @@ pub fn page_edge(painter: &egui::Painter, page: Rect, color: Color32) {
     painter.add(egui::Shape::line(points, Stroke::new(1.0, color)));
 }
 
-/// Windows: exclude our own window from screen capture (Windows 10 2004+),
-/// so desktop clips never contain NitroClip's window or the license screen.
-#[cfg(target_os = "windows")]
-pub fn exclude_from_capture(window: &impl raw_window_handle::HasWindowHandle) {
-    use std::sync::atomic::{AtomicIsize, Ordering};
-    use windows::Win32::Foundation::HWND;
-    use windows::Win32::UI::WindowsAndMessaging::{SetWindowDisplayAffinity, WDA_EXCLUDEFROMCAPTURE};
-    static DONE: AtomicIsize = AtomicIsize::new(0);
-    let Ok(handle) = window.window_handle() else { return };
-    let raw_window_handle::RawWindowHandle::Win32(h) = handle.as_raw() else { return };
-    let raw = h.hwnd.get();
-    if DONE.load(Ordering::Relaxed) == raw {
-        return;
-    }
-    // SAFETY: `raw` is our live top-level window.
-    if unsafe { SetWindowDisplayAffinity(HWND(raw as *mut _), WDA_EXCLUDEFROMCAPTURE) }.is_ok() {
-        DONE.store(raw, Ordering::Relaxed);
-    }
-}
-
-#[cfg(not(target_os = "windows"))]
-pub fn exclude_from_capture(_window: &impl raw_window_handle::HasWindowHandle) {}
-
 /// Windows: report the custom title bar's maximize button as `HTMAXBUTTON`
 /// so Windows 11 snap layouts open when hovering it; clicks and double-clicks
 /// toggle maximize/restore here because Windows treats HTMAXBUTTON as

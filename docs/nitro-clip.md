@@ -68,10 +68,10 @@ used as this fork's branding.
   existing auto-names without a time, are migrated once on launch, and custom
   names stay untouched. Collections, moments, tags, shared links and saved
   Nitro links follow renamed files.
-- **Readability and accessibility.** Backgrounds blur across the whole window
-  and pick Light/Medium/Strong dimming from average brightness (with a
-  contrast warning in Settings → App); cards are more opaque and secondary
-  text is brighter. Settings → App adds interface scale 90–125%, text size,
+- **Readability and accessibility.** The custom background stays sharp with
+  translucent frosted-glass panels; dimming can follow average brightness with
+  a contrast warning in Settings → App, and secondary text is brighter.
+  Settings → App adds interface scale 90–125%, text size,
   high contrast and reduced motion. Selected options get an accent fill and
   outline (red for destructive "Delete for good", with a first-time warning);
   warnings use amber/icon/action styling; sticky headers have a backdrop;
@@ -79,8 +79,8 @@ used as this fork's branding.
   Nitro-share badges with expiry. Stopping clipping with buffered footage asks
   first; voice samples are off by default, show their location and have Delete
   all; legacy `…/Hasteclip` folders get a one-time move offer; game icons fall
-  back to the executable. On Windows NitroClip excludes its own window from
-  captures and reports its maximize button for Windows 11 snap layouts.
+  back to the executable. On Windows the custom maximize button is reported
+  for Windows 11 snap layouts.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.

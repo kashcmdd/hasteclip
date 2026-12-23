@@ -12,6 +12,7 @@ const MAX_SIDE: usize = 2560;
 
 #[derive(Clone)]
 struct Ready {
+    sharp: egui::TextureHandle,
     blurred: egui::TextureHandle,
     /// The dimming level (35/60/80) chosen from the picture's brightness.
     suggested_dim: u8,
@@ -97,9 +98,10 @@ fn average_luma(rgba: &image::RgbaImage) -> f32 {
     if n == 0 { 0.0 } else { (sum / n as f64) as f32 }
 }
 
-/// Decode the picture into a single soft, wide-blurred texture used across
-/// the whole window, and choose a default dimming level from its brightness.
-fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, u8), image::ImageError> {
+/// Decode the picture into the sharp backdrop and a small, heavily blurred
+/// copy for frosted-glass panels, and choose a dimming suggestion from its
+/// average brightness.
+fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, egui::ColorImage, u8), image::ImageError> {
     use image::ImageDecoder as _;
     let mut decoder = image::ImageReader::open(path)?.with_guessed_format()?.into_decoder()?;
     // Phone photos are often stored sideways.
@@ -112,17 +114,18 @@ fn decode(path: &Path, max_side: usize) -> Result<(egui::ColorImage, u8), image:
     }
     let rgba = picture.to_rgba8();
     let (w, h) = (rgba.width() as usize, rgba.height() as usize);
+    let sharp = egui::ColorImage::from_rgba_unmultiplied([w, h], rgba.as_raw());
     let suggested = dim_for_luma(average_luma(&rgba));
-    // A small, heavily blurred copy for the whole backdrop and frosted-glass
-    // panels. Keeping it coarse also keeps the paint cheap and makes the blur
-    // silky when scaled across the window.
-    let scale = (520.0 / w.max(h) as f32).min(1.0);
+    // A small, heavily blurred copy for frosted-glass panels. Keeping it
+    // coarse also keeps the paint cheap and makes the blur silky when scaled
+    // across the window.
+    let scale = (420.0 / w.max(h) as f32).min(1.0);
     let bw = ((w as f32 * scale).round() as u32).max(2);
     let bh = ((h as f32 * scale).round() as u32).max(2);
     let small = image::imageops::resize(&rgba, bw, bh, image::imageops::FilterType::Triangle);
-    let blurred = image::imageops::blur(&small, 8.0);
+    let blurred = image::imageops::blur(&small, 7.0);
     let blurred = egui::ColorImage::from_rgba_unmultiplied([bw as usize, bh as usize], blurred.as_raw());
-    Ok((blurred, suggested))
+    Ok((sharp, blurred, suggested))
 }
 
 /// The textures for `name`, decoded off the UI thread the first time.
@@ -138,7 +141,8 @@ fn texture(ctx: &egui::Context, name: &str) -> Option<Ready> {
     std::thread::spawn(move || {
         let result = folder().ok_or_else(|| "no settings folder".to_owned()).and_then(|d| decode(&d.join(&name), max_side).map_err(|e| e.to_string()));
         let loaded = match result {
-            Ok((blurred, suggested_dim)) => Loaded::Ready(Ready {
+            Ok((sharp, blurred, suggested_dim)) => Loaded::Ready(Ready {
+                sharp: ctx.load_texture("custom_background", sharp, egui::TextureOptions::LINEAR),
                 blurred: ctx.load_texture("custom_background_blur", blurred, egui::TextureOptions::LINEAR),
                 suggested_dim,
             }),
@@ -169,8 +173,8 @@ pub fn suggested_dim(ctx: &egui::Context, name: &str) -> Option<u8> {
     }
 }
 
-/// Cover `rect` with the blurred picture, dimmed towards the theme's base
-/// colour by `dim` percent. Returns whether it painted.
+/// Cover `rect` with the picture, dimmed towards the theme's base colour by
+/// `dim` percent. Returns whether it painted.
 pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, name: &str, dim: u8, base: Color32) -> bool {
     let ready = if name.is_empty() {
         ctx.data_mut(|d| d.remove::<(String, Loaded)>(cache_id()));
@@ -181,12 +185,11 @@ pub fn paint(ctx: &egui::Context, painter: &egui::Painter, rect: egui::Rect, nam
     };
     ctx.data_mut(|d| d.insert_temp(shown_id(), ready.is_some()));
     let Some(ready) = ready else { return false };
-    let size = ready.blurred.size_vec2();
+    let size = ready.sharp.size_vec2();
     let scale = (rect.width() / size.x).max(rect.height() / size.y);
     let visible = rect.size() / (size * scale);
     let uv = egui::Rect::from_center_size(egui::pos2(0.5, 0.5), visible);
-    // The whole window gets the soft, blurred picture, then the dimming tint.
-    painter.image(ready.blurred.id(), rect, uv, Color32::WHITE);
+    painter.image(ready.sharp.id(), rect, uv, Color32::WHITE);
     painter.rect_filled(rect, 0, theme::fade(base, f32::from(dim.min(95)) / 100.0));
     ctx.data_mut(|d| d.insert_temp(map_id(), (rect, uv)));
     true

@@ -1890,12 +1890,11 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         shell::keep_window_buttons(frame);
         let ctx = ui.ctx().clone();
-        // Window-level Windows integrations, set before the lock gate too:
-        // our window stays out of desktop captures, and the custom title bar
-        // reports its maximize button for Windows 11 snap layouts.
+        // Windows: the custom title bar reports its maximize button as
+        // HTMAXBUTTON so Windows 11 snap layouts open on hover. Set before
+        // the lock gate too.
         #[cfg(target_os = "windows")]
         {
-            shell::exclude_from_capture(frame);
             let ppp = if ctx.input(|i| i.viewport().fullscreen.unwrap_or(false)) { 0.0 } else { ctx.pixels_per_point() };
             shell::titlebar_snap(frame, ppp);
         }

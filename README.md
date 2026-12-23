@@ -73,11 +73,10 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   colliding. Older timestamp-named clips, and existing auto-names without a
   time, are migrated once on launch with their tags/favorites/collections/links
   following; custom names stay untouched.
-- **Readability and accessibility.** Custom backgrounds are blurred across
-  the whole window and dimmed automatically from the picture's average
-  brightness (bright photo → Strong), with a contrast warning/action in
-  Settings → App; glass cards are more opaque and helper text uses the
-  second-level text colour. Settings → App adds interface scale (90–125%),
+- **Readability and accessibility.** Custom backgrounds keep their sharp
+  picture with translucent frosted-glass panels, and dimming can follow the
+  picture's average brightness with a contrast warning/action in Settings → App;
+  helper text uses the second-level text colour. Settings → App adds interface scale (90–125%),
   text size, high contrast and reduced motion. Selected options use an accent
   fill and outline (red for "Delete for good", which warns first), warnings
   are amber with an icon and action where one helps, sticky page headers have
@@ -86,8 +85,7 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   asks before discarding unsaved footage; "Keep voice samples" is off by
   default with its location and Delete all; a one-time offer moves clips out
   of a legacy `…/Hasteclip` folder; game icons fall back to the executable.
-  Windows excludes NitroClip's own window from capture and reports the custom
-  maximize button for Windows 11 snap layouts.
+  Windows reports the custom maximize button for Windows 11 snap layouts.
 - **Library, tray and notifications.** Favorites and custom tags (kept in
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
   filters; bulk delete, move and export; tray menu entries for Share last clip,
