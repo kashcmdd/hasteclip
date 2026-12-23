@@ -64,7 +64,7 @@ impl AppIcons {
             self.folder_exes = map;
             self.folder_scanning = false;
         }
-        let stale = self.folder_scan_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(6));
+        let stale = self.folder_scan_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(30));
         if stale && !self.folder_scanning {
             self.folder_scanning = true;
             self.folder_scan_at = Some(Instant::now());

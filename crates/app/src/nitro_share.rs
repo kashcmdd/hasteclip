@@ -1045,7 +1045,9 @@ impl App {
     /// Each frame: collect finished uploads and revokes, and repaint while
     /// the dialog has a busy state or copy confirmation.
     pub(crate) fn pump_nitro(&mut self) {
-        if self.nitro.saved_links_at.is_none_or(|t| t.elapsed() >= Duration::from_secs(2)) {
+        // Loaded once and refreshed after app changes (never polled: reading
+        // the keychain/file every couple of seconds hitched the UI thread).
+        if self.nitro.saved_links_at.is_none() {
             self.nitro.saved_links = crate::nitro_links::load();
             self.nitro.saved_links_at = Some(Instant::now());
         }
