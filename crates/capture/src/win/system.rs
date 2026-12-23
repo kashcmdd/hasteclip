@@ -762,6 +762,17 @@ pub fn process_running(exe: &str) -> bool {
     processes().iter().any(|p| p.exe.eq_ignore_ascii_case(exe))
 }
 
+/// The executable names of all running processes, deduplicated.
+pub fn process_names() -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    for p in processes() {
+        if !names.iter().any(|n| n.eq_ignore_ascii_case(&p.exe)) {
+            names.push(p.exe);
+        }
+    }
+    names
+}
+
 /// The focused window's process executable name, from the process list
 /// (works even when the process's path can't be opened).
 pub fn foreground_process_exe() -> Option<String> {

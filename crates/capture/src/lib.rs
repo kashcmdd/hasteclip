@@ -1122,6 +1122,17 @@ pub fn foreground_window_title() -> Option<String> {
     None
 }
 
+/// Executable names of running processes (Windows).
+#[cfg(target_os = "windows")]
+pub fn process_names() -> Vec<String> {
+    win::process_names()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn process_names() -> Vec<String> {
+    Vec::new()
+}
+
 /// Titles of visible top-level windows (Windows).
 #[cfg(target_os = "windows")]
 pub fn window_titles() -> Vec<String> {

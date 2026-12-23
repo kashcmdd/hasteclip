@@ -200,6 +200,11 @@ impl Tracker {
         {
             return Some((format!("title:{title}"), game));
         }
+        // No game in focus: still count a game that's open in the background
+        // (alt-tabbed to Discord, or NitroClip restarted with the game paused).
+        if let Some(found) = open_game(&apps) {
+            return Some(found);
+        }
         None
     }
 
@@ -301,19 +306,12 @@ fn identify(id: &str, path: &Path, by_place: Option<String>, apps: &[(String, St
     {
         return Some(game);
     }
-    if let Some(title) = capture::foreground_window_title()
-        && let Some(stem) = id.to_lowercase().strip_suffix(".exe")
-        && is_game_like_title(&title, stem)
-    {
-        return Some(Game { name: title.trim().to_owned(), icon: None });
-    }
     apps.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(_, name)| named(name))
 }
 
 /// The game an executable name is, without its path: Discord's list, an
-/// Unreal shipping executable, a matching game-like window title, or the
-/// games and apps list.
-fn identify_without_path(id: &str, apps: &[(String, String)]) -> Option<Game> {
+/// Unreal shipping executable, or the games and apps list.
+fn identify_exe_only(id: &str, apps: &[(String, String)]) -> Option<Game> {
     if let Some(game) = crate::discord::known_game(id, Path::new("")) {
         return Some(game);
     }
@@ -327,34 +325,34 @@ fn identify_without_path(id: &str, apps: &[(String, String)]) -> Option<Game> {
     if let Some(name) = unreal_game_name(id) {
         return Some(named(&name));
     }
-    if let Some(title) = capture::foreground_window_title() {
-        if let Some(game) = crate::discord::game_for_name(&title) {
-            return Some(game);
-        }
-        if let Some(stem) = lower.strip_suffix(".exe")
-            && is_game_like_title(&title, stem)
-        {
-            return Some(Game { name: title.trim().to_owned(), icon: None });
-        }
-    }
     apps.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(_, name)| named(name))
 }
 
-/// A window title that is just the executable's name (`Dispatch.exe` +
-/// "Dispatch"), for a game Discord's list couldn't name. Ordinary desktop apps
-/// are left alone so focusing one doesn't look like a game.
-fn is_game_like_title(title: &str, exe_stem: &str) -> bool {
-    let clean = |s: &str| s.chars().filter(|c| c.is_alphanumeric()).flat_map(char::to_lowercase).collect::<String>();
-    let title = title.trim();
-    if title.is_empty() || clean(title) != clean(exe_stem) {
-        return false;
+/// The game an executable name is, without its path, also trying the
+/// focused window's title.
+fn identify_without_path(id: &str, apps: &[(String, String)]) -> Option<Game> {
+    if let Some(game) = identify_exe_only(id, apps) {
+        return Some(game);
     }
-    const ORDINARY: [&str; 28] = [
-        "explorer", "discord", "chrome", "msedge", "firefox", "brave", "opera", "steam", "steamwebhelper", "obs64", "obs32", "code", "t3", "opencode",
-        "notepad", "cmd", "powershell", "pwsh", "windowsterminal", "conhost", "searchhost", "applicationframehost", "spotify", "vlc", "devenv",
-        "sublime_text", "idea64", "nitroclip",
-    ];
-    !ORDINARY.iter().any(|b| b.eq_ignore_ascii_case(exe_stem))
+    if let Some(title) = capture::foreground_window_title() {
+        return crate::discord::game_for_name(&title);
+    }
+    None
+}
+
+/// A game open in another window or still running in the background.
+fn open_game(apps: &[(String, String)]) -> Option<(String, Game)> {
+    for app in capture::list_windowed_apps() {
+        if let Some(game) = identify_exe_only(&app.id, apps) {
+            return Some((app.id, game));
+        }
+    }
+    for exe in capture::process_names() {
+        if let Some(game) = identify_exe_only(&exe, &[]) {
+            return Some((exe, game));
+        }
+    }
+    None
 }
 
 /// A shipped Unreal Engine game's executable (`dispatch-win64-shipping.exe`
@@ -461,14 +459,6 @@ mod tests {
         assert_eq!(unreal_game_name("My_Game-Win64-Shipping.exe").as_deref(), Some("My Game"));
         assert_eq!(unreal_game_name("explorer.exe"), None);
         assert_eq!(unreal_game_name("-win64-shipping.exe"), None);
-    }
-
-    #[test]
-    fn game_like_titles_avoid_ordinary_apps() {
-        assert!(is_game_like_title("Dispatch", "dispatch"));
-        assert!(!is_game_like_title("Discord", "discord"));
-        assert!(!is_game_like_title("Dispatch - Google Chrome", "dispatch"));
-        assert!(!is_game_like_title("", "dispatch"));
     }
 
     #[test]
