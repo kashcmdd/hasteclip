@@ -185,7 +185,17 @@ pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result
         if channel == crate::settings::UpdateChannel::Stable && prerelease {
             continue;
         }
-        let manifest = from_github_release(&release)?;
+        let manifest = match from_github_release(&release) {
+            Ok(manifest) => manifest,
+            // A bad signature is never skipped: someone may be tampering.
+            Err(e) if e.contains("signature is invalid") => return Err(e),
+            // Older releases may have no manifest/signature assets or a
+            // malformed manifest: skip them and try the next release.
+            Err(e) => {
+                log::debug!("nitro update: skipping release {}: {e}", release["tag_name"].as_str().unwrap_or("?"));
+                continue;
+            }
+        };
         if allowed_channel(&manifest, channel) {
             return Ok(manifest);
         }
@@ -333,8 +343,6 @@ mod tests {
         let sig = pair.sign(&beta);
         let parsed = super::verify_with_key(&beta, sig.as_ref(), &pub_hex).unwrap();
         assert_eq!(parsed.channel, "beta");
-        let stable = super::verify_with_key(&old, sig.as_ref(), &pub_hex);
-        let _ = stable;
         let stable_manifest = super::parse_manifest(&serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","assets":{"a":"b"}}).to_string().into_bytes()).unwrap();
         assert!(super::allowed_channel(&stable_manifest, crate::settings::UpdateChannel::Stable));
         assert!(super::allowed_channel(&stable_manifest, crate::settings::UpdateChannel::Beta));

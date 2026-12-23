@@ -438,9 +438,14 @@ fn upload_video_resumable(
     let Some((upload_id, mut offset)) = upload_session_start(base, token, size, named, duration_ms, expiry_hours)? else {
         return Ok(None);
     };
+    if offset > size {
+        upload_session_abort(base, token, &upload_id);
+        return Err("The share server returned an invalid upload offset".into());
+    }
     let mut file = std::fs::File::open(video).map_err(|e| format!("couldn't open the clip copy: {e}"))?;
     const PART: u64 = 2 << 20;
     let mut retries = 0u32;
+    let mut mismatches = 0u32;
     while offset < size {
         if progress.cancel.load(Ordering::Relaxed) {
             upload_session_abort(base, token, &upload_id);
@@ -455,13 +460,46 @@ fn upload_video_resumable(
         progress.sent.store(start, Ordering::Relaxed);
         match upload_session_chunk(base, token, &upload_id, start, end, size, buf) {
             Ok(next) => {
-                offset = next.max(start + len);
+                if next > size {
+                    upload_session_abort(base, token, &upload_id);
+                    return Err("The share server reported an invalid upload offset".into());
+                }
+                if next < start + len {
+                    // The server kept less than the chunk we sent: resend
+                    // from its offset instead of trusting our own end point.
+                    retries += 1;
+                    if retries > 5 {
+                        upload_session_abort(base, token, &upload_id);
+                        return Err("The share server kept rejecting part of the upload".into());
+                    }
+                    sleep_cancel(progress, retry_wait(retries))?;
+                } else {
+                    retries = 0;
+                    mismatches = 0;
+                }
+                offset = next;
                 progress.sent.store(offset, Ordering::Relaxed);
-                retries = 0;
             }
             Err(UploadStep::OffsetMismatch(server_offset)) => {
-                progress.sent.store(server_offset, Ordering::Relaxed);
+                if server_offset > size {
+                    upload_session_abort(base, token, &upload_id);
+                    return Err("The share server reported an invalid upload offset".into());
+                }
+                mismatches += 1;
+                if mismatches > 8 {
+                    upload_session_abort(base, token, &upload_id);
+                    return Err("The share server kept rejecting upload offsets".into());
+                }
+                if server_offset == start {
+                    retries += 1;
+                    if retries > 5 {
+                        upload_session_abort(base, token, &upload_id);
+                        return Err("The share server kept rejecting the upload offset".into());
+                    }
+                    sleep_cancel(progress, retry_wait(retries))?;
+                }
                 offset = server_offset;
+                progress.sent.store(offset, Ordering::Relaxed);
             }
             Err(UploadStep::Retry(err)) => {
                 retries += 1;
@@ -472,12 +510,20 @@ fn upload_video_resumable(
                 log::debug!("nitro share: retrying upload chunk at {offset}: {err}");
                 sleep_cancel(progress, retry_wait(retries))?;
                 match upload_session_offset(base, token, &upload_id) {
-                    Ok(server_offset) => {
+                    Ok(server_offset) if server_offset <= size => {
                         progress.sent.store(server_offset, Ordering::Relaxed);
                         offset = server_offset;
                     }
+                    Ok(_) => {
+                        upload_session_abort(base, token, &upload_id);
+                        return Err("The share server reported an invalid upload offset".into());
+                    }
                     Err(UploadStep::Retry(_)) => {}
-                    Err(UploadStep::OffsetMismatch(server_offset)) => offset = server_offset,
+                    Err(UploadStep::OffsetMismatch(server_offset)) if server_offset <= size => offset = server_offset,
+                    Err(UploadStep::OffsetMismatch(_)) => {
+                        upload_session_abort(base, token, &upload_id);
+                        return Err("The share server reported an invalid upload offset".into());
+                    }
                     Err(UploadStep::Fatal(e)) => {
                         upload_session_abort(base, token, &upload_id);
                         return Err(e);
@@ -491,6 +537,7 @@ fn upload_video_resumable(
         }
     }
     let mut retries = 0u32;
+    let mut mismatches = 0u32;
     loop {
         if progress.cancel.load(Ordering::Relaxed) {
             upload_session_abort(base, token, &upload_id);
@@ -501,13 +548,24 @@ fn upload_video_resumable(
             Err(UploadStep::Retry(err)) => {
                 retries += 1;
                 if retries > 4 {
+                    upload_session_abort(base, token, &upload_id);
                     return Err(format!("Couldn't finish the share upload: {err}"));
                 }
                 log::debug!("nitro share: retrying upload completion: {err}");
                 sleep_cancel(progress, retry_wait(retries))?;
             }
-            Err(UploadStep::OffsetMismatch(_)) => {}
-            Err(UploadStep::Fatal(e)) => return Err(e),
+            Err(UploadStep::OffsetMismatch(_)) => {
+                mismatches += 1;
+                if mismatches > 4 {
+                    upload_session_abort(base, token, &upload_id);
+                    return Err("The share server says the upload is still incomplete".into());
+                }
+                sleep_cancel(progress, retry_wait(mismatches))?;
+            }
+            Err(UploadStep::Fatal(e)) => {
+                upload_session_abort(base, token, &upload_id);
+                return Err(e);
+            }
         }
     }
 }
@@ -846,7 +904,7 @@ impl App {
         let (clip_path, clip_log) = (queued.clip.clone(), queued.clip.clone());
         log::info!("nitro share: uploading {}", clip_log.display());
         let Queued { clip, base, token, named, expiry_hours, vertical } = queued;
-        std::thread::Builder::new()
+        let spawned = std::thread::Builder::new()
             .name("nitro-share".into())
             .spawn(move || {
                 let started = Instant::now();
@@ -857,8 +915,12 @@ impl App {
                 }
                 let _ = tx.send(result);
                 ctx.request_repaint();
-            })
-            .expect("spawn nitro share thread");
+            });
+        if let Err(e) = spawned {
+            log::warn!("nitro share: couldn't start upload thread: {e}");
+            self.toast_error(format!("Couldn't start sharing: {e}"));
+            return;
+        }
         self.nitro.job = Some(Job { clip: clip.clone(), phase, size, progress, done });
         if show_dialog {
             self.nitro.dialog = Some(Dialog { clip, view: View::Busy });
@@ -903,14 +965,18 @@ impl App {
         let ctx = self.ctx();
         let thread_id = id.clone();
         log::info!("nitro share: revoking a link");
-        std::thread::Builder::new()
+        if let Err(e) = std::thread::Builder::new()
             .name("nitro-revoke".into())
             .spawn(move || {
                 let result = revoke_server(&base, &token, &thread_id);
                 let _ = tx.send(result);
                 ctx.request_repaint();
             })
-            .expect("spawn nitro revoke thread");
+        {
+            log::warn!("nitro share: couldn't start revoke thread: {e}");
+            self.toast_error(format!("Couldn't start revoking: {e}"));
+            return;
+        }
         self.nitro.revoke = Some(RevokeJob { id: Some(id), done });
     }
 
@@ -923,6 +989,7 @@ impl App {
             Ok(result) => Some(result),
         });
         let upload_finished = upload_result.is_some();
+        let cancelled = matches!(&upload_result, Some(Err(e)) if e == "Share cancelled");
         if let Some(result) = upload_result {
             let clip = self.nitro.job.take().map(|j| j.clip);
             match result {
@@ -977,7 +1044,7 @@ impl App {
                 }
             }
         }
-        if upload_finished {
+        if upload_finished && !cancelled {
             self.start_next_queued();
         }
         let manage_result = self.nitro.manage.as_ref().and_then(|job| match job.done.try_recv() {
@@ -1163,11 +1230,15 @@ impl App {
         let ctx = self.ctx();
         let thread_id = id.clone();
         log::info!("nitro share: requesting a management link");
-        std::thread::Builder::new().name("nitro-manage".into()).spawn(move || {
+        if let Err(e) = std::thread::Builder::new().name("nitro-manage".into()).spawn(move || {
             let result = request_manage_link(&base, &token, &thread_id);
             let _ = tx.send(result);
             ctx.request_repaint();
-        }).expect("spawn nitro manage thread");
+        }) {
+            log::warn!("nitro share: couldn't start manage-link thread: {e}");
+            self.toast_error(format!("Couldn't request a management link: {e}"));
+            return;
+        }
         self.nitro.manage = Some(ManageJob { id, done });
     }
 
@@ -1177,11 +1248,15 @@ impl App {
         let (tx, done) = std::sync::mpsc::channel();
         let ctx = self.ctx();
         let thread_id = id.clone();
-        std::thread::Builder::new().name("nitro-revoke".into()).spawn(move || {
+        if let Err(e) = std::thread::Builder::new().name("nitro-revoke".into()).spawn(move || {
             let result = revoke_server(&server, &token, &thread_id);
             let _ = tx.send(result);
             ctx.request_repaint();
-        }).expect("spawn nitro revoke thread");
+        }) {
+            log::warn!("nitro share: couldn't start revoke thread: {e}");
+            self.toast_error(format!("Couldn't start revoking: {e}"));
+            return;
+        }
         self.nitro.revoke = Some(RevokeJob { id: Some(id), done });
     }
 

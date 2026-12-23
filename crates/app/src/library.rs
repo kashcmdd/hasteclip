@@ -884,19 +884,37 @@ impl App {
     /// The "Add tag" dialog for one or more clips.
     pub(crate) fn tag_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = &mut self.tag_dialog else { return };
-        let first = d.paths.first().cloned();
-        let current: Vec<String> = first.as_deref().map(|p| self.tags.tags_of(p).to_vec()).unwrap_or_default();
         let (mut close, mut submit, mut remove) = (false, false, None::<String>);
         let n = d.paths.len();
+        // Show the union across the selected clips, with a count when the
+        // tag is only on some of them. Removing takes it off all selected.
+        let mut counts: std::collections::BTreeMap<String, (String, usize)> = Default::default();
+        for path in &d.paths {
+            let mut seen = std::collections::HashSet::new();
+            for tag in self.tags.tags_of(path) {
+                let key = tag.to_lowercase();
+                if seen.insert(key.clone()) {
+                    counts.entry(key).or_insert_with(|| (tag.clone(), 0)).1 += 1;
+                }
+            }
+        }
+        let current: Vec<(String, usize)> = counts.into_values().collect();
         let modal = ui_kit::dialog(ctx, "tag_dialog", 380.0, |ui| {
             let heading = if n == 1 { "Add tag".to_owned() } else { format!("Add tag to {n} clips") };
             ui_kit::dialog_title(ui, &heading);
             if !current.is_empty() {
                 ui.add_space(4.0);
-                ui.label(theme::text("On this clip now:", 12.5, W::Regular).color(theme::pal(ui).text3));
+                let heading = if n == 1 { "On this clip now:" } else { "On the selected clips now:" };
+                ui.label(theme::text(heading, 12.5, W::Regular).color(theme::pal(ui).text3));
                 ui.horizontal_wrapped(|ui| {
-                    for tag in &current {
-                        if Btn::ghost(format!("#{tag}  ×")).small().tip("Remove this tag from the selected clips").show(ui).clicked() {
+                    for (tag, count) in &current {
+                        let label = if n > 1 && *count < n { format!("#{tag} {count}/{n}  ×") } else { format!("#{tag}  ×") };
+                        let tip = if n > 1 && *count < n {
+                            format!("Tagged on {count} of {n} clips; removes it from all selected clips")
+                        } else {
+                            "Remove this tag from the selected clips".to_owned()
+                        };
+                        if Btn::ghost(label).small().tip(tip).show(ui).clicked() {
                             remove = Some(tag.clone());
                         }
                     }

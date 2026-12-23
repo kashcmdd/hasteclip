@@ -96,8 +96,10 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
     loop {
         match rx.recv_timeout(RETRY_EVERY) {
             Ok(status) => wanted = status,
-            // Nothing new: only a missing connection needs another try.
-            Err(mpsc::RecvTimeoutError::Timeout) if wanted.is_none() || client.is_some() => continue,
+            // Nothing new to show: stay quiet. With a status wanted, re-send
+            // every RETRY_EVERY even while connected so a Discord client that
+            // restarted (new pipe, old handle dead) gets noticed and reconnected.
+            Err(mpsc::RecvTimeoutError::Timeout) if wanted.is_none() => continue,
             Err(mpsc::RecvTimeoutError::Timeout) => {}
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
@@ -139,7 +141,7 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
 }
 
 fn activity(status: &Status) -> Activity<'_> {
-    let (details, assets) = match &status.game {
+    let (details, state, assets) = match &status.game {
         Some(g) => {
             let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
             // Like Medal's card: the app's own mark, "Clipping Dispatch", then
@@ -149,31 +151,32 @@ fn activity(status: &Status) -> Activity<'_> {
                 Some(icon) => Assets::new().large_image(LOGO).large_text("NitroClip").small_image(icon).small_text(g.name.as_str()),
                 None => Assets::new().large_image(LOGO).large_text("NitroClip"),
             };
-            (details, assets)
+            (details, Some("with NitroClip"), assets)
         }
         None => {
             let details = if status.streaming {
-                "Streaming".to_owned()
+                "Streaming with NitroClip".to_owned()
             } else if status.recording {
-                "Recording".to_owned()
-            } else if status.clipping {
-                "Clipping".to_owned()
+                "Recording with NitroClip".to_owned()
             } else {
-                "Ready to clip".to_owned()
+                "Clipping with NitroClip".to_owned()
             };
-            (details, Assets::new().large_image(LOGO).large_text("NitroClip"))
+            (details, None, Assets::new().large_image(LOGO).large_text("NitroClip"))
         }
     };
     // In seconds: Discord takes milliseconds as seconds (whatever the crate
     // says), and a start that far ahead shows a timer stuck at 0:00.
     let since = status.since.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64);
-    Activity::new()
+    let mut activity = Activity::new()
         .name("NitroClip")
         .details(details)
-        .state("with NitroClip")
         .assets(assets)
         .timestamps(Timestamps::new().start(since))
-        .buttons(vec![Button::new(GET.0, GET.1)])
+        .buttons(vec![Button::new(GET.0, GET.1)]);
+    if let Some(state) = state {
+        activity = activity.state(state);
+    }
+    activity
 }
 
 /// A game Discord knows, by the app's id (`capture::foreground_exe`) and
@@ -428,12 +431,12 @@ mod tests {
         let idle = super::Status { recording: false, streaming: false, clipping: false, game: None, since: at };
         let json = serde_json::to_value(super::activity(&idle)).unwrap();
         assert_eq!(json["name"], "NitroClip");
-        assert_eq!(json["details"], "Ready to clip");
-        assert_eq!(json["state"], "with NitroClip");
+        assert_eq!(json["details"], "Clipping with NitroClip");
+        assert!(json.get("state").is_none());
         assert_eq!(json["assets"]["large_image"], "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png");
         let recording = super::Status { recording: true, ..idle.clone() };
         let json = serde_json::to_value(super::activity(&recording)).unwrap();
-        assert_eq!(json["details"], "Recording");
+        assert_eq!(json["details"], "Recording with NitroClip");
     }
 
     /// Downloads Discord's real list: `cargo test -p nitroclip discord -- --ignored`.

@@ -44,12 +44,13 @@ pub fn page_url_from_video(url: &str) -> String {
 /// Markdown snippet.
 pub fn copy_variants(title: &str, video_url: &str, page_url: &str) -> [(&'static str, String); 4] {
     let title = if title.trim().is_empty() { "Clip" } else { title.trim() };
-    let md_title = title.replace('[', "\\[").replace(']', "\\]");
+    let md_title = title.replace('\\', "\\\\").replace('[', "\\[").replace(']', "\\]");
+    let html_url = video_url.replace('&', "&amp;").replace('"', "&quot;").replace('<', "&lt;").replace('>', "&gt;");
     [
         ("Share page", page_url.to_owned()),
         ("Direct .mp4", video_url.to_owned()),
         ("Markdown", format!("[{md_title}]({page_url})")),
-        ("HTML embed", format!("<video controls preload=\"metadata\" src=\"{video_url}\"></video>")),
+        ("HTML embed", format!("<video controls preload=\"metadata\" src=\"{html_url}\"></video>")),
     ]
 }
 
@@ -193,6 +194,9 @@ mod tests {
         assert_eq!(v[1], ("Direct .mp4", "https://clips.test/abc.mp4".into()));
         assert!(v[2].1.contains("[Ace \\[clutch\\]]") || v[2].1.contains("Ace \\[clutch\\]"), "{}", v[2].1);
         assert!(v[3].1.contains("src=\"https://clips.test/abc.mp4\""));
+        let escaped = copy_variants("a\\b [x]", "https://x/y.mp4?a=1&b=\"2\"", "https://x/y");
+        assert!(escaped[2].1.contains("a\\\\b \\[x\\]"), "{}", escaped[2].1);
+        assert!(escaped[3].1.contains("src=\"https://x/y.mp4?a=1&amp;b=&quot;2&quot;\""), "{}", escaped[3].1);
         let blank = copy_variants("  ", "https://x/y.mp4", "https://x/y");
         assert_eq!(blank[2].1, "[Clip](https://x/y)");
     }
