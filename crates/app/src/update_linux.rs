@@ -19,7 +19,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-const TARBALL: &str = "HasteClip-linux-x64.tar.gz";
+const TARBALL: &str = "NitroClip-linux-x64.tar.gz";
 /// GitHub's API for the repo's releases, newest first.
 const RELEASES: &str = "https://api.github.com/repos/kashcmdd/hasteclip/releases?per_page=10";
 
@@ -43,7 +43,7 @@ pub fn install_dir() -> Option<PathBuf> {
 /// version is unpacked) can be written: not when it's somewhere like /opt.
 pub fn writable(dir: &Path) -> bool {
     let probe = |d: &Path| {
-        let f = d.join(format!(".hasteclip-write-test-{}", std::process::id()));
+        let f = d.join(format!(".nitroclip-write-test-{}", std::process::id()));
         let ok = std::fs::write(&f, b"").is_ok();
         let _ = std::fs::remove_file(&f);
         ok
@@ -101,7 +101,7 @@ fn newer(a: &str, b: &str) -> bool {
 /// against its checksum. `progress` gets 0–100. Returns the unpacked folder.
 pub fn download(release: &Release, dir: &Path, mut progress: impl FnMut(u8)) -> Result<PathBuf> {
     let parent = dir.parent().context("the app's folder has no parent")?;
-    let staging = parent.join(".hasteclip-update");
+    let staging = parent.join(".nitroclip-update");
     let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).context("can't write next to the app's folder")?;
 
@@ -147,11 +147,11 @@ pub fn download(release: &Release, dir: &Path, mut progress: impl FnMut(u8)) -> 
         bail!("couldn't unpack the update");
     }
     let _ = std::fs::remove_file(&file_path);
-    if !partial.join("HasteClip-linux-x64").join("hasteclip").is_file() {
+    if !partial.join("NitroClip-linux-x64").join("nitroclip").is_file() {
         bail!("the update doesn't contain the app");
     }
-    let unpacked = staging.join("HasteClip-linux-x64");
-    std::fs::rename(partial.join("HasteClip-linux-x64"), &unpacked)?;
+    let unpacked = staging.join("NitroClip-linux-x64");
+    std::fs::rename(partial.join("NitroClip-linux-x64"), &unpacked)?;
     let _ = std::fs::remove_dir(&partial);
     Ok(unpacked)
 }
@@ -159,8 +159,8 @@ pub fn download(release: &Release, dir: &Path, mut progress: impl FnMut(u8)) -> 
 /// An update downloaded earlier and left unpacked (the app didn't quit
 /// normally since), with its version from the folder's README.
 pub fn pending(dir: &Path) -> Option<(PathBuf, String)> {
-    let unpacked = dir.parent()?.join(".hasteclip-update").join("HasteClip-linux-x64");
-    if !unpacked.join("hasteclip").is_file() {
+    let unpacked = dir.parent()?.join(".nitroclip-update").join("NitroClip-linux-x64");
+    if !unpacked.join("nitroclip").is_file() {
         return None;
     }
     let readme = std::fs::read_to_string(unpacked.join("README.txt")).ok()?;
@@ -196,7 +196,7 @@ pub fn apply(unpacked: &Path, dir: &Path, restart: bool) -> Result<()> {
     }
     if restart {
         // With the arguments we were started with (`--background` from autostart).
-        Command::new(dir.join("hasteclip")).args(std::env::args_os().skip(1)).spawn().context("couldn't start the new version")?;
+        Command::new(dir.join("nitroclip")).args(std::env::args_os().skip(1)).spawn().context("couldn't start the new version")?;
     }
     Ok(())
 }
@@ -232,21 +232,21 @@ mod tests {
     #[test]
     fn update_replaces_files_in_place() {
         let root = std::env::temp_dir().join(format!("hc-update-test-{}", std::process::id()));
-        let (old, new) = (root.join("app"), root.join(".hasteclip-update").join("HasteClip-linux-x64"));
+        let (old, new) = (root.join("app"), root.join(".nitroclip-update").join("NitroClip-linux-x64"));
         std::fs::create_dir_all(old.join("lib")).unwrap();
         std::fs::create_dir_all(new.join("lib")).unwrap();
-        std::fs::write(old.join("hasteclip"), "old").unwrap();
+        std::fs::write(old.join("nitroclip"), "old").unwrap();
         std::fs::write(old.join("lib/a.so"), "old").unwrap();
         std::fs::write(old.join("mine.txt"), "kept").unwrap();
-        std::fs::write(new.join("hasteclip"), "new").unwrap();
+        std::fs::write(new.join("nitroclip"), "new").unwrap();
         std::fs::write(new.join("lib/a.so"), "new").unwrap();
         std::fs::write(new.join("lib/b.so"), "new").unwrap();
         apply(&new, &old, false).unwrap();
-        assert_eq!(std::fs::read_to_string(old.join("hasteclip")).unwrap(), "new");
+        assert_eq!(std::fs::read_to_string(old.join("nitroclip")).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(old.join("lib/a.so")).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(old.join("lib/b.so")).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(old.join("mine.txt")).unwrap(), "kept");
-        assert!(!root.join(".hasteclip-update").exists());
+        assert!(!root.join(".nitroclip-update").exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

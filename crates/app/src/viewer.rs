@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! The clip viewer: clicking a clip plays it here instead of in another app.
 //!
 //! Built for finding a moment fast. The timeline under the picture is the

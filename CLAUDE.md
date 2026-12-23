@@ -47,7 +47,7 @@ rather than inventing a new kind of input. In short:
 - Free text (a name, a search) is the only place letters are typed.
 
 `clippy.toml` turns away egui's own `DragValue`, `Slider` and bare `TextEdit`
-in the app. Run `cargo clippy -p hasteclip` after UI changes; a box that really
+in the app. Run `cargo clippy -p nitroclip` after UI changes; a box that really
 is for free text says so with `#[allow(clippy::disallowed_methods)]` and why.
 
 ## Logging
@@ -69,5 +69,5 @@ changing a log line. In short:
   as a summary now and then (`rates.rs`).
 
 clippy turns away `eprintln!` and `println!` outside tests. A log from an
-issue is `hasteclip.log`, and `hasteclip.previous.log` to `-4` for the
+issue is `nitroclip.log`, and `nitroclip.previous.log` to `-4` for the
 sessions before.

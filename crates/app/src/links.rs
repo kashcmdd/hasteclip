@@ -1,4 +1,4 @@
-#![allow(dead_code)] // upstream account/cloud paths kept compiled but hidden for now
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! Share links: a clip uploaded to HasteClip's server, with a link that plays
 //! it in any browser and right in chats (the server is
 //! <https://github.com/hasteclip/api>).
@@ -2022,7 +2022,7 @@ mod tests {
     /// Over HTTPS to a real server: the lane's own connections carry TLS,
     /// and the bar follows what the server confirmed.
     #[test]
-    #[ignore = "uploads 3 MB to httpbin.org: cargo test -p hasteclip over_https -- --ignored --nocapture"]
+    #[ignore = "uploads 3 MB to httpbin.org: cargo test -p nitroclip over_https -- --ignored --nocapture"]
     fn a_part_goes_up_over_https() {
         let progress = Progress::default();
         progress.total.store(3_000_000, Ordering::Relaxed);
@@ -2180,7 +2180,7 @@ mod tests {
     /// picture it was planned at: the copy is made smaller until it fits,
     /// instead of going out over.
     #[test]
-    #[ignore = "encodes 10 s of 1080p60 noise a few times: cargo test -p hasteclip busy_copies_fit -- --ignored"]
+    #[ignore = "encodes 10 s of 1080p60 noise a few times: cargo test -p nitroclip busy_copies_fit -- --ignored"]
     #[cfg(target_os = "macos")]
     fn busy_copies_fit() {
         let dir = std::env::temp_dir().join(format!("hc-busy-{}", std::process::id()));
@@ -2206,7 +2206,7 @@ mod tests {
     /// A clip too big to play in a chat goes as a copy that fits, still an
     /// H.264 MP4 a browser plays; a small one as it is.
     #[test]
-    #[ignore = "encodes ~100 MB of video: cargo test -p hasteclip copies_fit_chats -- --ignored"]
+    #[ignore = "encodes ~100 MB of video: cargo test -p nitroclip copies_fit_chats -- --ignored"]
     fn copies_fit_chats() {
         let dir = std::env::temp_dir().join(format!("hc-fit-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2239,7 +2239,7 @@ mod tests {
     /// under the size, by this platform's encoder for a fit (x264 on
     /// Windows and Linux, the Mac's own on macOS).
     #[test]
-    #[ignore = "encodes 5 s of 1080p240 twice: cargo test -p hasteclip high_fps_copies_keep_their_frames -- --ignored --nocapture"]
+    #[ignore = "encodes 5 s of 1080p240 twice: cargo test -p nitroclip high_fps_copies_keep_their_frames -- --ignored --nocapture"]
     fn high_fps_copies_keep_their_frames() {
         let dir = std::env::temp_dir().join(format!("hc-fast-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
@@ -2270,11 +2270,11 @@ mod tests {
     }
 
     /// What a clip of yours would go up as, made but not uploaded:
-    /// `CLIP=<path> OUT=<folder> cargo test -p hasteclip copy_to_upload --
+    /// `CLIP=<path> OUT=<folder> cargo test -p nitroclip copy_to_upload --
     /// --ignored --nocapture` leaves the file that would go up
     /// (`upload.mp4`) in the folder.
     #[test]
-    #[ignore = "makes the file a clip goes up as: CLIP=<path> OUT=<folder> cargo test -p hasteclip copy_to_upload -- --ignored --nocapture"]
+    #[ignore = "makes the file a clip goes up as: CLIP=<path> OUT=<folder> cargo test -p nitroclip copy_to_upload -- --ignored --nocapture"]
     fn copy_to_upload() {
         let (Some(clip), Some(out)) = (std::env::var_os("CLIP").map(PathBuf::from), std::env::var_os("OUT").map(PathBuf::from)) else {
             panic!("say which clip (CLIP) and where the copy goes (OUT)");
@@ -2557,7 +2557,7 @@ mod tests {
     /// Share a clip for real, watch it, rename it, replace it with a shorter
     /// version, stop sharing it.
     #[test]
-    #[ignore = "uploads to a real server: HASTECLIP_API=http://localhost:8080 cargo test -p hasteclip share_end_to_end -- --ignored"]
+    #[ignore = "uploads to a real server: HASTECLIP_API=http://localhost:8080 cargo test -p nitroclip share_end_to_end -- --ignored"]
     fn share_end_to_end() {
         assert!(std::env::var_os("HASTECLIP_API").is_some(), "point HASTECLIP_API at a server that isn't the real one");
         let dir = std::env::temp_dir().join(format!("hc-e2e-{}", std::process::id()));

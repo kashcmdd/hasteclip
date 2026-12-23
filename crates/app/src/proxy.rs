@@ -1086,7 +1086,7 @@ mod tests {
 
 #[cfg(test)]
 mod speed {
-    /// `cargo test --release -p hasteclip proxy_jpeg_speed -- --ignored --nocapture`
+    /// `cargo test --release -p nitroclip proxy_jpeg_speed -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn proxy_jpeg_speed() {
@@ -1113,7 +1113,7 @@ mod speed {
 #[cfg(test)]
 mod formats {
     /// JPEG vs PNG vs raw for a proxy frame: `PROXY_FRAME=<640x360 rgba file>
-    /// cargo test --release -p hasteclip proxy_formats -- --ignored --nocapture`
+    /// cargo test --release -p nitroclip proxy_formats -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn proxy_formats() {
@@ -1147,7 +1147,7 @@ mod formats {
 #[cfg(test)]
 mod quality {
     /// Size and colour error of proxy JPEGs: `PROXY_DIR=<dir with f640/f960/f1280.raw>
-    /// cargo test --release -p hasteclip proxy_quality -- --ignored --nocapture`
+    /// cargo test --release -p nitroclip proxy_quality -- --ignored --nocapture`
     #[test]
     #[ignore]
     fn proxy_quality() {

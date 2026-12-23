@@ -65,7 +65,11 @@ impl std::fmt::Display for Failure {
 }
 
 pub(crate) fn connect_and_auth(key: &str) -> Result<(OnpClient, AuthInfo), Failure> {
-    let mut client = OnpClient::connect().map_err(Failure::Transport)?;
+    let client = OnpClient::connect().map_err(Failure::Transport)?;
+    authenticate(client, key)
+}
+
+fn authenticate(mut client: OnpClient, key: &str) -> Result<(OnpClient, AuthInfo), Failure> {
     let device_id = device_id();
     let hwid = hwid(&device_id);
     client.hwid = hwid.clone();
@@ -128,7 +132,7 @@ fn key_path() -> Option<std::path::PathBuf> {
 }
 
 pub(crate) fn load_key() -> Option<String> {
-    if let Some(key) = crate::account::secret::load(KEYCHAIN_NAME).filter(|k| !k.trim().is_empty()) {
+    if let Some(key) = crate::secret::load(KEYCHAIN_NAME).filter(|k| !k.trim().is_empty()) {
         return Some(key);
     }
     // Older versions kept it in a 0600 file; read it once so it can migrate
@@ -144,7 +148,7 @@ pub(crate) fn load_key() -> Option<String> {
 
 pub(crate) fn store_key(key: &str) -> Result<(), String> {
     let key = key.trim();
-    if crate::account::secret::save(KEYCHAIN_NAME, key) {
+    if crate::secret::save(KEYCHAIN_NAME, key) {
         // Don't leave the old plaintext copy behind once it's in the keychain.
         if let Some(path) = key_path() {
             let _ = std::fs::remove_file(path);
@@ -183,7 +187,7 @@ pub(crate) fn migrate_legacy_key(old_path: &Path) {
         return;
     }
     // If the key is already in the credential store, only remove the old file.
-    if crate::account::secret::load(KEYCHAIN_NAME).is_some_and(|k| !k.trim().is_empty()) {
+    if crate::secret::load(KEYCHAIN_NAME).is_some_and(|k| !k.trim().is_empty()) {
         let _ = std::fs::remove_file(old_path);
         return;
     }
@@ -670,14 +674,21 @@ fn open(key: &[u8; 32], nonce: &[u8; 12], aad: &[u8], cipher: &[u8]) -> Result<V
 
 impl OnpClient {
     fn connect() -> Result<Self, String> {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        Self::connect_to(HOST, 443, WS_URL, HOST_PUBLIC_KEY_HEX)
+    }
+
+    fn connect_to(host: &str, port: u16, ws_url: &str, host_public_key_hex: &str) -> Result<Self, String> {
+        let use_tls = ws_url.starts_with("wss://");
+        if use_tls {
+            let _ = rustls::crypto::ring::default_provider().install_default();
+        }
         let rng = ring::rand::SystemRandom::new();
         let private = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::X25519, &rng).map_err(|_| "random setup failed".to_string())?;
         let client_pub = private.compute_public_key().map_err(|_| "key setup failed".to_string())?.as_ref().to_vec();
         let mut client_nonce = [0u8; 16];
         rng.fill(&mut client_nonce).map_err(|_| "random setup failed".to_string())?;
 
-        let addrs = format!("{HOST}:443")
+        let addrs = format!("{host}:{port}")
             .to_socket_addrs()
             .map_err(|e| format!("failed to connect: {e}"))?
             .collect::<Vec<_>>();
@@ -697,9 +708,14 @@ impl OnpClient {
         stream.set_read_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
         stream.set_write_timeout(Some(IO_TIMEOUT)).map_err(|e| e.to_string())?;
 
-        let mut request = tungstenite::client::IntoClientRequest::into_client_request(WS_URL).map_err(|e| format!("websocket: {e}"))?;
+        let mut request = tungstenite::client::IntoClientRequest::into_client_request(ws_url).map_err(|e| format!("websocket: {e}"))?;
         request.headers_mut().insert("X-Opela-Client", tungstenite::http::HeaderValue::from_static("opela-sdk"));
-        let (mut ws, _) = tungstenite::client_tls_with_config(request, stream, None, None).map_err(|e| format!("websocket: {e}"))?;
+        let (mut ws, _) = if use_tls {
+            tungstenite::client_tls_with_config(request, stream, None, None)
+        } else {
+            tungstenite::client::client_with_config(request, tungstenite::stream::MaybeTlsStream::Plain(stream), None)
+        }
+        .map_err(|e| format!("websocket: {e}"))?;
 
         let mut syn = Vec::with_capacity(56);
         syn.extend_from_slice(&MAGIC);
@@ -732,7 +748,7 @@ impl OnpClient {
         transcript.extend_from_slice(&client_nonce);
         transcript.extend_from_slice(host_pub);
         transcript.extend_from_slice(host_nonce);
-        let host_key = hex_to_bytes(HOST_PUBLIC_KEY_HEX)?;
+        let host_key = hex_to_bytes(host_public_key_hex)?;
         let verifier = ring::signature::UnparsedPublicKey::new(&ring::signature::ED25519, &host_key);
         verifier.verify(&transcript, signature).map_err(|_| "license server verification failed".to_string())?;
 
@@ -981,6 +997,228 @@ mod tests {
         migrate_legacy_key(&old);
         assert!(!old.exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[derive(Clone, Copy)]
+    enum MockMode {
+        Ok,
+        Terminal,
+        RateLimit,
+        MalformedJson,
+        MissingAuthData,
+    }
+
+    /// A local ONP gateway implementing the handshake, session keys, dynamic
+    /// opcodes and encrypted RPC frames; returns the port, its pinned Ed25519
+    /// public key (hex), and the requests it received.
+    fn spawn_mock(mode: MockMode) -> (u16, String, std::thread::JoinHandle<Vec<serde_json::Value>>) {
+        use ring::rand::SecureRandom as _;
+        use ring::signature::KeyPair as _;
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let rng = ring::rand::SystemRandom::new();
+        let pkcs8 = ring::signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let signer = ring::signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let host_pub = signer.public_key().as_ref().to_vec();
+        let host_pub_hex: String = host_pub.iter().map(|b| format!("{b:02x}")).collect();
+        let host_private = ring::agreement::EphemeralPrivateKey::generate(&ring::agreement::X25519, &rng).unwrap();
+        let host_x_pub = host_private.compute_public_key().unwrap().as_ref().to_vec();
+        let mut host_nonce = [0u8; 16];
+        rng.fill(&mut host_nonce).unwrap();
+        let thread = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(10)));
+            let mut ws = tungstenite::accept(stream).unwrap();
+            let syn = loop {
+                match ws.read().unwrap() {
+                    tungstenite::Message::Binary(b) => break b.to_vec(),
+                    tungstenite::Message::Ping(p) => {
+                        let _ = ws.send(tungstenite::Message::Pong(p));
+                    }
+                    _ => {}
+                }
+            };
+            let client_pub = syn[8..40].to_vec();
+            let client_nonce = syn[40..56].to_vec();
+            let shared = ring::agreement::agree_ephemeral(
+                host_private,
+                &ring::agreement::UnparsedPublicKey::new(&ring::agreement::X25519, &client_pub[..]),
+                |s| s.to_vec(),
+            )
+            .unwrap();
+            let mut salt = [0u8; 32];
+            salt[..16].copy_from_slice(&client_nonce);
+            salt[16..].copy_from_slice(&host_nonce);
+            let okm = hkdf_sha256(&shared, &salt, b"ONP-v1-SESSION-KEYS", 96);
+            let mut client_key = [0u8; 32];
+            let mut server_key = [0u8; 32];
+            let mut seed = [0u8; 32];
+            client_key.copy_from_slice(&okm[..32]);
+            server_key.copy_from_slice(&okm[32..64]);
+            seed.copy_from_slice(&okm[64..96]);
+            let mut transcript = Vec::with_capacity(96);
+            transcript.extend_from_slice(&client_pub);
+            transcript.extend_from_slice(&client_nonce);
+            transcript.extend_from_slice(&host_x_pub);
+            transcript.extend_from_slice(&host_nonce);
+            let sig = signer.sign(&transcript);
+            let mut ack = Vec::with_capacity(120);
+            ack.extend_from_slice(&MAGIC);
+            ack.push(VERSION);
+            ack.push(FLAG_ACK);
+            ack.extend_from_slice(&112u32.to_le_bytes());
+            ack.extend_from_slice(&host_x_pub);
+            ack.extend_from_slice(&host_nonce);
+            ack.extend_from_slice(sig.as_ref());
+            ws.send(tungstenite::Message::Binary(ack.into())).unwrap();
+            let mut opcodes = Opcodes::new(seed);
+            let epoch = u32::from_le_bytes([host_nonce[0], host_nonce[1], host_nonce[2], host_nonce[3]]);
+            let mut send_seq = 0u64;
+            let mut requests = Vec::new();
+            loop {
+                let msg = match ws.read() {
+                    Ok(m) => m,
+                    Err(_) => break,
+                };
+                let data = match msg {
+                    tungstenite::Message::Binary(b) => b.to_vec(),
+                    tungstenite::Message::Ping(p) => {
+                        let _ = ws.send(tungstenite::Message::Pong(p));
+                        continue;
+                    }
+                    tungstenite::Message::Close(_) => break,
+                    _ => continue,
+                };
+                if data.len() < 8 + 12 + 16 + 2 || data[0] != MAGIC[0] || data[1] != MAGIC[1] || data[3] & FLAG_ENCRYPTED == 0 {
+                    continue;
+                }
+                let plen = u32::from_le_bytes([data[4], data[5], data[6], data[7]]) as usize;
+                if data.len() != 8 + plen {
+                    continue;
+                }
+                let mut nonce = [0u8; 12];
+                nonce.copy_from_slice(&data[8..20]);
+                let plain = match open(&client_key, &nonce, &data[..8], &data[20..]) {
+                    Ok(p) if p.len() >= 2 => p,
+                    _ => continue,
+                };
+                let physical = u16::from_le_bytes([plain[0], plain[1]]);
+                if opcodes.to_logical(physical) != OP_RPC_CALL {
+                    continue;
+                }
+                let req: serde_json::Value = serde_json::from_slice(&plain[2..]).unwrap();
+                let id = req["id"].as_str().unwrap().to_owned();
+                let method = req["method"].as_str().unwrap().to_owned();
+                requests.push(req);
+                let reply = match (mode, method.as_str()) {
+                    (MockMode::Ok, "AuthenticateKey") => serde_json::json!({
+                        "id": id, "ok": true,
+                        "data": {"success": true, "sessionToken": "mock-session", "expiresAt": "Lifetime"}
+                    }),
+                    (MockMode::Ok, "Heartbeat") => serde_json::json!({"id": id, "ok": true, "data": {"success": true, "status": "active"}}),
+                    (MockMode::Terminal, "AuthenticateKey") => serde_json::json!({
+                        "id": id, "ok": false, "error": {"message": "This license key has been revoked."}
+                    }),
+                    (MockMode::RateLimit, "AuthenticateKey") => serde_json::json!({
+                        "id": id, "ok": false, "error": {"message": "RATE_LIMIT_EXCEEDED: RPC request threshold exceeded (30 req/min)."}
+                    }),
+                    (MockMode::MissingAuthData, "AuthenticateKey") => serde_json::json!({"id": id, "ok": true, "data": {}}),
+                    _ => serde_json::json!({"id": id, "ok": true, "data": {"success": true}}),
+                };
+                let payload = if matches!(mode, MockMode::MalformedJson) && method == "AuthenticateKey" {
+                    b"not json at all".to_vec()
+                } else {
+                    serde_json::to_vec(&reply).unwrap()
+                };
+                let physical = opcodes.physical(OP_RPC_REPLY);
+                let mut out = Vec::with_capacity(2 + payload.len());
+                out.extend_from_slice(&physical.to_le_bytes());
+                out.extend_from_slice(&payload);
+                send_seq += 1;
+                let mut nonce2 = [0u8; 12];
+                nonce2[..4].copy_from_slice(&epoch.to_le_bytes());
+                nonce2[4..].copy_from_slice(&send_seq.to_le_bytes());
+                let mut header = [0u8; 8];
+                header[..2].copy_from_slice(&MAGIC);
+                header[2] = VERSION;
+                header[3] = FLAG_ENCRYPTED;
+                let enc_len = (12 + out.len() + 16) as u32;
+                header[4..].copy_from_slice(&enc_len.to_le_bytes());
+                let cipher = seal(&server_key, &nonce2, &header, &out).unwrap();
+                let mut frame = Vec::new();
+                frame.extend_from_slice(&header);
+                frame.extend_from_slice(&nonce2);
+                frame.extend_from_slice(&cipher);
+                let _ = ws.send(tungstenite::Message::Binary(frame.into()));
+                if method == "Heartbeat" || (method == "AuthenticateKey" && !matches!(mode, MockMode::Ok)) {
+                    break;
+                }
+            }
+            requests
+        });
+        (port, host_pub_hex, thread)
+    }
+
+    fn connect_mock(port: u16, host_pub_hex: &str) -> Result<OnpClient, String> {
+        OnpClient::connect_to("127.0.0.1", port, &format!("ws://127.0.0.1:{port}/ws"), host_pub_hex)
+    }
+
+    #[test]
+    fn mock_server_authenticates_and_heartbeats() {
+        let (port, pub_hex, server) = spawn_mock(MockMode::Ok);
+        let client = connect_mock(port, &pub_hex).unwrap();
+        let (mut client, info) = authenticate(client, "TEST-KEY-1234").unwrap();
+        assert_eq!(info.expires_at, "Lifetime");
+        client.heartbeat().unwrap();
+        drop(client);
+        let requests = server.join().unwrap();
+        let methods: Vec<&str> = requests.iter().map(|r| r["method"].as_str().unwrap()).collect();
+        assert_eq!(methods, ["Init", "AuthenticateKey", "Heartbeat"]);
+        let auth = &requests[1]["args"];
+        assert_eq!(auth["key"], "TEST-KEY-1234");
+        assert_eq!(auth["ownerId"], OWNER_ID);
+        assert_eq!(auth["appId"], APP_ID);
+        assert!(auth["deviceId"].as_str().is_some_and(|s| !s.is_empty()));
+        assert!(auth["hwid"].as_str().is_some_and(|s| s.len() == 64));
+        let hb = &requests[2]["args"];
+        assert_eq!(hb["sessionToken"], "mock-session");
+        assert_eq!(hb["key"], "TEST-KEY-1234");
+    }
+
+    #[test]
+    fn mock_server_terminal_refusal_is_remote() {
+        let (port, pub_hex, server) = spawn_mock(MockMode::Terminal);
+        let client = connect_mock(port, &pub_hex).unwrap();
+        let err = match authenticate(client, "REVOKED-KEY") {
+            Err(e) => e,
+            Ok(_) => panic!("expected authentication failure"),
+        };
+        assert!(matches!(err, Failure::Remote(ref m) if m.contains("revoked")), "{err:?}");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 2);
+    }
+
+    #[test]
+    fn mock_server_transient_failures_are_transport() {
+        for mode in [MockMode::RateLimit, MockMode::MalformedJson, MockMode::MissingAuthData] {
+            let (port, pub_hex, server) = spawn_mock(mode);
+            let client = connect_mock(port, &pub_hex).unwrap();
+            let err = match authenticate(client, "TEST-KEY") {
+                Err(e) => e,
+                Ok(_) => panic!("expected authentication failure"),
+            };
+            assert!(matches!(err, Failure::Transport(_)), "{err:?}");
+            let requests = server.join().unwrap();
+            assert_eq!(requests.len(), 2);
+        }
+    }
+
+    #[test]
+    fn mock_server_wrong_pinned_key_is_rejected() {
+        let (port, _pub_hex, server) = spawn_mock(MockMode::Ok);
+        let wrong = "00".repeat(32);
+        assert!(connect_mock(port, &wrong).is_err());
+        let _ = server.join();
     }
 
     #[test]

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! The clip editor: frame-exact trim and a per-track audio mix with live meters.
 //!
 //! Layout, top to bottom: the preview; transport (play, frame step, frame

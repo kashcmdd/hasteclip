@@ -150,7 +150,7 @@ nothing, keeps it).
 
 On macOS, compare with the ffmpeg the app ships: Homebrew's has no `zscale`,
 so its blends mix pixel values, not light. A release build leaves it in
-`target/release-package/dmg/HasteClip.app/Contents/MacOS`; put that first on
+`target/release-package/dmg/NitroClip.app/Contents/MacOS`; put that first on
 `PATH`. And time release builds: in a debug build VideoToolbox's first
 decoder takes ~0.6 s to start (60 ms in release, 3 ms after).
 

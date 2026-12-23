@@ -63,19 +63,19 @@ if ($mediaOk) {
     Write-Host ($mediaFullOut.Split("`n") | Where-Object { $_ -match 'FAILED|failures:' -or $_ -match 'test result:' } | Out-String)
 }
 
-cargo test -p hasteclip legacy_settings_json_defaults_to_h264
+cargo test -p nitroclip legacy_settings_json_defaults_to_h264
 $s1 = ($LASTEXITCODE -eq 0)
-cargo test -p hasteclip settings_ui
+cargo test -p nitroclip settings_ui
 $s2 = ($LASTEXITCODE -eq 0)
-cargo test -p hasteclip export_ui
+cargo test -p nitroclip export_ui
 $s3 = ($LASTEXITCODE -eq 0)
-cargo test -p hasteclip free_up::tests
+cargo test -p nitroclip free_up::tests
 $s4 = ($LASTEXITCODE -eq 0)
-cargo test -p hasteclip links::tests::a_clip_goes_as_it_is_unless_its_picture_changes
+cargo test -p nitroclip links::tests::a_clip_goes_as_it_is_unless_its_picture_changes
 $s5 = ($LASTEXITCODE -eq 0)
-cargo test -p hasteclip links::tests::av1_clip_always_transcodes_to_h264_for_web_links
+cargo test -p nitroclip links::tests::av1_clip_always_transcodes_to_h264_for_web_links
 $s6 = ($LASTEXITCODE -eq 0)
-cargo test -p hasteclip links::tests::the_dialog_says_what_goes_up
+cargo test -p nitroclip links::tests::the_dialog_says_what_goes_up
 $s7 = ($LASTEXITCODE -eq 0)
 $appOk = ($s1 -and $s2 -and $s3 -and $s4 -and $s5 -and $s6 -and $s7)
 Record-Result 'Tier 1: app settings/export/free_up/links tests' $appOk 'AV1 UI + settings tests'

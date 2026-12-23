@@ -110,6 +110,7 @@ fn sounds_dir() -> Option<PathBuf> {
     dirs::config_dir().map(|d| d.join("nitroclip").join("sounds"))
 }
 
+#[allow(dead_code)]
 enum Source<'a> {
     Bytes(&'a [u8]),
     File(&'a Path),

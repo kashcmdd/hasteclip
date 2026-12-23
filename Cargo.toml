@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 rust-version = "1.95"
 license = "GPL-3.0-or-later"
-repository = "https://github.com/hasteclip/hasteclip"
+repository = "https://github.com/kashcmdd/hasteclip"
 
 # Optimize dependencies even in debug builds so capture/encode/preview stay smooth
 # while iterating. Our own crates stay fast to compile at opt-level 0.

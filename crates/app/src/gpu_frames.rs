@@ -1046,7 +1046,7 @@ mod tests {
     /// The two passes draw what the one pass did (the shader before them,
     /// worked through on the CPU), shrunk, at 1:1 and enlarged, RGBA and
     /// NV12: within a level, the 16-bit rows' rounding.
-    /// `cargo test -p hasteclip two_passes -- --ignored --nocapture`
+    /// `cargo test -p nitroclip two_passes -- --ignored --nocapture`
     #[test]
     #[ignore = "needs a graphics card"]
     fn two_passes_match_one() {
@@ -1106,7 +1106,7 @@ mod tests {
     }
 
     /// A live preview frame (a ScreenCaptureKit buffer) opens as textures.
-    /// `cargo test -p hasteclip sck_preview -- --ignored --nocapture`
+    /// `cargo test -p nitroclip sck_preview -- --ignored --nocapture`
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
@@ -1137,7 +1137,7 @@ mod tests {
 
     /// A decoded NV12 frame drawn by the real filter matches ffmpeg's
     /// conversion of the same frame: at 1:1 and shrunk (Lanczos both).
-    /// `HASTECLIP_TEST_CLIP=<mp4> cargo test -p hasteclip nv12 -- --ignored --nocapture`
+    /// `HASTECLIP_TEST_CLIP=<mp4> cargo test -p nitroclip nv12 -- --ignored --nocapture`
     #[cfg(target_os = "macos")]
     #[test]
     #[ignore]
@@ -1179,7 +1179,7 @@ mod tests {
 
     /// A frame ffmpeg decoded to NV12, uploaded and drawn by the real filter,
     /// matches ffmpeg's own conversion of it: at 1:1 and shrunk (Lanczos both).
-    /// `cargo test -p hasteclip uploaded -- --ignored --nocapture`
+    /// `cargo test -p nitroclip uploaded -- --ignored --nocapture`
     #[test]
     #[ignore = "needs a graphics card"]
     fn uploaded_nv12_matches_ffmpeg() {
@@ -1229,7 +1229,7 @@ mod tests {
     /// into textures as the player does and drawn by the real filter,
     /// matches ffmpeg's own conversion of it: at 1:1 and shrunk (Lanczos
     /// both). A height that isn't a whole number of macroblocks (1080).
-    /// `cargo test -p hasteclip card_frame -- --ignored --nocapture`
+    /// `cargo test -p nitroclip card_frame -- --ignored --nocapture`
     #[cfg(target_os = "linux")]
     #[test]
     #[ignore = "needs a card that decodes (HASTECLIP_DECODE=vaapi for VA-API)"]
@@ -1344,7 +1344,7 @@ mod tests {
 
     /// A red frame lights the stage red; a cut to blue fades rather than
     /// flips; drawn big, the light is smooth (no step between neighbours).
-    /// `cargo test -p hasteclip stage_light -- --ignored --nocapture`
+    /// `cargo test -p nitroclip stage_light -- --ignored --nocapture`
     #[test]
     #[ignore = "needs a graphics card"]
     fn stage_light() {
@@ -1376,7 +1376,7 @@ mod tests {
 
     /// What the light costs next to drawing the frame itself: a 2560×1440
     /// NV12 frame, each timed over many runs on the GPU.
-    /// `cargo test -p hasteclip stage_light_cost -- --ignored --nocapture`
+    /// `cargo test -p nitroclip stage_light_cost -- --ignored --nocapture`
     #[test]
     #[ignore = "needs a graphics card"]
     fn stage_light_cost() {

@@ -40,12 +40,12 @@ try {
     # from the CI cache built with the default profile, so a release compiles
     # just this crate instead of the whole tree. Keep the profile's thin-LTO
     # setting so the cached dependency artifacts stay link-compatible.
-    cargo rustc --release -p hasteclip -- -C codegen-units=16
+    cargo rustc --release -p nitroclip -- -C codegen-units=16
 } finally {
     Set-Content Cargo.toml $cargo -NoNewline
     Set-Content Cargo.lock $lock -NoNewline
 }
-Copy-Item target\release\hasteclip.exe $stage
+Copy-Item target\release\nitroclip.exe $stage
 if ($WakeExe -and (Test-Path $WakeExe)) {
     Copy-Item $WakeExe (Join-Path $stage 'NitroWake.exe')
     Write-Host "Bundled NitroWake.exe in the installer/portable package"
@@ -92,7 +92,7 @@ $packArgs = @(
     '--packId', 'NitroClip',
     '--packVersion', $Version,
     '--packDir', $stage,
-    '--mainExe', 'hasteclip.exe',
+    '--mainExe', 'nitroclip.exe',
     '--runtime', 'win-x64',
     '--packTitle', 'NitroClip',
     '--packAuthors', 'Nitro homelab (HasteClip by Kaillr)',

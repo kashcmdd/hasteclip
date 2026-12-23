@@ -1,11 +1,13 @@
 [package]
-name = "hasteclip"
+name = "nitroclip"
 version.workspace = true
 edition.workspace = true
+rust-version.workspace = true
+repository.workspace = true
 license.workspace = true
 
 [[bin]]
-name = "hasteclip"
+name = "nitroclip"
 path = "src/main.rs"
 
 [dependencies]
@@ -45,7 +47,7 @@ discord-rich-presence = "1.1.0"
 ureq = { version = "3.4.2", features = ["json"] }
 zip = { version = "9.0.1", default-features = false }
 egui-phosphor = { version = "0.14", default-features = false, features = ["fill", "regular"] }
-aes-gcm = "0.10"
+aes-gcm = { version = "0.10", optional = true }
 # NitroClip licensing (OpelaAuth ONP over WSS): pure Rust everywhere.
 ring = "0.17"
 rustls = { version = "0.23", default-features = false, features = ["ring"] }
@@ -132,3 +134,6 @@ pollster = "1"
 # Scripted demo recordings for the website (src/demo.rs): `cargo build
 # --release --features demo`. Without it, HASTECLIP_DEMO_SCRIPT says it can't.
 demo = []
+# Upstream HasteClip account/cloud storage code: off by default for NitroClip
+# (hidden panes, no upstream network/crypto code compiled into the app).
+upstream-cloud = ["dep:aes-gcm"]

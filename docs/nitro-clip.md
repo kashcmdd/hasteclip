@@ -65,6 +65,17 @@ used as this fork's branding.
   **off by default**, need high confidence when enabled, and play a chime.
   The old trained “HasteClip that” detector is disabled on Windows and remains
   on macOS/Linux for now.
+- **Build identity and gated upstream code.** The crate/binary is `nitroclip`
+  (`nitroclip.exe`; `NitroClip.app` / `NitroClip-linux-x64` packaging), and
+  old startup/desktop entries are migrated. Upstream account/cloud storage
+  (`account.rs`, `account_ui.rs`, `cloud.rs`, `cloud_sync.rs`, `cloud_ui.rs`,
+  `aes-gcm`) sits behind the optional `upstream-cloud` feature, off by
+  default; default builds compile small no-op stubs instead.
+- **License tests.** Besides unit tests for error classification and offline
+  grace, the OpelaAuth client is tested against a local mock ONP WSS server
+  exercising the pinned Ed25519 handshake, X25519/HKDF session keys, dynamic
+  opcodes, encrypted JSON-RPC, heartbeat, terminal refusal, rate limits,
+  malformed replies and wrong pinned keys.
 - **Signed release metadata.** Releases include an Ed25519-signed manifest
   (`NitroClip-release.json` + `.sig`) with a signed `created_at` UTC
   timestamp and asset hashes the updater verifies with the built-in current

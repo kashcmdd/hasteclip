@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! The clip library: a thumbnail grid grouped by day, newest first.
 //!
 //! Click a card to play it; hover for a Share button; right-click for everything
@@ -1344,7 +1345,7 @@ mod scale_tests {
     use std::time::{Instant, SystemTime};
 
     /// What the library does every frame, timed on a big library:
-    /// `cargo test -p hasteclip library_frame_cost -- --ignored --nocapture`.
+    /// `cargo test -p nitroclip library_frame_cost -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn library_frame_cost() {

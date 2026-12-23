@@ -26,6 +26,21 @@ pub fn is_on() -> bool {
     imp::is_on()
 }
 
+/// Keep the startup entry pointing at this executable (an update can move
+/// or rename it, e.g. hasteclip.exe -> nitroclip.exe).
+pub fn refresh_path() {
+    if !is_on() {
+        return;
+    }
+    let Ok(exe) = std::env::current_exe() else { return };
+    if not_installed(&exe).is_some() {
+        return;
+    }
+    if let Err(e) = imp::set(true, &exe) {
+        log::warn!("couldn't update the startup entry path: {e}");
+    }
+}
+
 /// Start with the computer, or not.
 pub fn set(on: bool) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -109,23 +124,33 @@ mod imp {
 #[cfg(target_os = "macos")]
 mod imp {
     fn plist() -> Option<std::path::PathBuf> {
+        Some(dirs::home_dir()?.join("Library").join("LaunchAgents").join("com.nitroclip.app.plist"))
+    }
+
+    fn old_plist() -> Option<std::path::PathBuf> {
         Some(dirs::home_dir()?.join("Library").join("LaunchAgents").join("com.hasteclip.app.plist"))
     }
 
     pub fn is_on() -> bool {
-        plist().is_some_and(|p| p.exists())
+        plist().is_some_and(|p| p.exists()) || old_plist().is_some_and(|p| p.exists())
     }
 
     pub fn set(on: bool, exe: &std::path::Path) -> Result<(), String> {
         let path = plist().ok_or("no home folder")?;
         if !on {
+            if let Some(old) = old_plist() {
+                let _ = std::fs::remove_file(old);
+            }
             return match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
                 _ => Ok(()),
             };
         }
+        if let Some(old) = old_plist() {
+            let _ = std::fs::remove_file(old);
+        }
         let xml = format!(
-            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>com.hasteclip.app</string>\n<key>ProgramArguments</key><array><string>{}</string><string>{}</string></array>\n<key>RunAtLoad</key><true/>\n</dict></plist>\n",
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n<plist version=\"1.0\"><dict>\n<key>Label</key><string>com.nitroclip.app</string><key>ProgramArguments</key><array><string>{}</string><string>{}</string></array><key>RunAtLoad</key><true/>\n</dict></plist>\n",
             exe.display(),
             super::BACKGROUND
         );
@@ -137,20 +162,30 @@ mod imp {
 #[cfg(not(any(windows, target_os = "macos")))]
 mod imp {
     fn entry() -> Option<std::path::PathBuf> {
+        Some(dirs::config_dir()?.join("autostart").join("nitroclip.desktop"))
+    }
+
+    fn old_entry() -> Option<std::path::PathBuf> {
         Some(dirs::config_dir()?.join("autostart").join("hasteclip.desktop"))
     }
 
     pub fn is_on() -> bool {
-        entry().is_some_and(|p| p.exists())
+        entry().is_some_and(|p| p.exists()) || old_entry().is_some_and(|p| p.exists())
     }
 
     pub fn set(on: bool, exe: &std::path::Path) -> Result<(), String> {
         let path = entry().ok_or("no config folder")?;
         if !on {
+            if let Some(old) = old_entry() {
+                let _ = std::fs::remove_file(old);
+            }
             return match std::fs::remove_file(&path) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.to_string()),
                 _ => Ok(()),
             };
+        }
+        if let Some(old) = old_entry() {
+            let _ = std::fs::remove_file(old);
         }
         // KDE gives its screencast and window list to the first entry it finds
         // whose Exec is us, so this one asks for them too, like the app's own.
@@ -173,13 +208,13 @@ mod tests {
     /// own, nor a Mac app opened from its disk image or from Downloads.
     #[test]
     fn only_the_installed_app_starts_with_the_computer() {
-        assert!(not_installed(Path::new("/home/me/hasteclip/target/release/hasteclip")).is_some());
-        assert!(not_installed(Path::new(r"C:\Users\me\AppData\Local\HasteClip\current\hasteclip.exe")).is_none());
-        assert!(not_installed(Path::new("/Applications/HasteClip.app/Contents/MacOS/hasteclip")).is_none());
-        assert!(not_installed(Path::new("/home/me/Apps/HasteClip/hasteclip")).is_none());
+        assert!(not_installed(Path::new("/home/me/nitroclip/target/release/nitroclip")).is_some());
+        assert!(not_installed(Path::new(r"C:\Users\me\AppData\Local\NitroClip\current\nitroclip.exe")).is_none());
+        assert!(not_installed(Path::new("/Applications/NitroClip.app/Contents/MacOS/nitroclip")).is_none());
+        assert!(not_installed(Path::new("/home/me/Apps/NitroClip/nitroclip")).is_none());
         let mac = cfg!(target_os = "macos");
-        assert_eq!(not_installed(Path::new("/Volumes/HasteClip/HasteClip.app/Contents/MacOS/hasteclip")).is_some(), mac);
-        let downloaded = "/private/var/folders/x1/abc/T/AppTranslocation/0F1E/d/HasteClip.app/Contents/MacOS/hasteclip";
+        assert_eq!(not_installed(Path::new("/Volumes/NitroClip/NitroClip.app/Contents/MacOS/nitroclip")).is_some(), mac);
+        let downloaded = "/private/var/folders/x1/abc/T/AppTranslocation/0F1E/d/NitroClip.app/Contents/MacOS/nitroclip";
         assert_eq!(not_installed(Path::new(downloaded)).is_some(), mac);
     }
 }

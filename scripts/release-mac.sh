@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Builds the macOS release into Releases/: HasteClip-mac-arm64.dmg, holding
-# HasteClip.app with ffmpeg inside, so there's nothing else to install. Drag
+# Builds the macOS release into Releases/: NitroClip-mac-arm64.dmg, holding
+# NitroClip.app with ffmpeg inside, so there's nothing else to install. Drag
 # it to Applications and open it.
 #
 # Signed with HasteClip's own certificate, not an Apple Developer ID (there
@@ -21,9 +21,9 @@ ffmpeg_url="https://ffmpeg.martin-riedl.de/download/macos/arm64/1789931890_9.0.2
 ffmpeg_sha256="c8ed4c4e6978a03c485edbfe4e0a5dc2380f8a30bba5150531b31b094492d924"
 ffprobe_sha256="fcbe839537485eaee7a7a8bc5cbc0f90d53617e80943e8a5b2e31cb851197ea6"
 
-name="HasteClip-mac-arm64"
+name="NitroClip-mac-arm64"
 work="target/release-package"
-app="$work/dmg/HasteClip.app"
+app="$work/dmg/NitroClip.app"
 out="Releases"
 rm -rf "$work/dmg" "$out"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$out"
@@ -38,12 +38,12 @@ restore() {
 }
 trap restore EXIT
 sed -i.bak -E "s/^version = \"[^\"]*\"/version = \"$version\"/" Cargo.toml && rm Cargo.toml.bak
-MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release -p hasteclip --target aarch64-apple-darwin
+MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release -p nitroclip --target aarch64-apple-darwin
 restore
 trap - EXIT
 
-cp target/aarch64-apple-darwin/release/hasteclip "$app/Contents/MacOS/"
-strip -x "$app/Contents/MacOS/hasteclip"
+cp target/aarch64-apple-darwin/release/nitroclip "$app/Contents/MacOS/"
+strip -x "$app/Contents/MacOS/nitroclip"
 cp crates/app/assets/nitroclip.icns "$app/Contents/Resources/"
 
 # Next to the app's binary, where media::tool looks first.
@@ -66,19 +66,19 @@ cat > "$app/Contents/Info.plist" <<PLIST
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>HasteClip</string>
-    <key>CFBundleDisplayName</key><string>HasteClip</string>
+    <key>CFBundleName</key><string>NitroClip</string>
+    <key>CFBundleDisplayName</key><string>NitroClip</string>
     <key>CFBundleIdentifier</key><string>io.github.nitroclip.NitroClip</string>
-    <key>CFBundleExecutable</key><string>hasteclip</string>
-    <key>CFBundleIconFile</key><string>hasteclip</string>
+    <key>CFBundleExecutable</key><string>nitroclip</string>
+    <key>CFBundleIconFile</key><string>nitroclip</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$version</string>
     <key>CFBundleVersion</key><string>$version</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.video</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>HasteClip records your microphone into your clips when you add it as a source.</string>
-    <key>NSCameraUsageDescription</key><string>HasteClip puts your webcam into your clips when you turn it on.</string>
+    <key>NSMicrophoneUsageDescription</key><string>NitroClip records your microphone into your clips when you add it as a source.</string>
+    <key>NSCameraUsageDescription</key><string>NitroClip puts your webcam into your clips when you turn it on.</string>
 </dict>
 </plist>
 PLIST
@@ -116,7 +116,7 @@ if [ -n "${MAC_SIGNING_P12:-}" ]; then
     [ -n "$sign" ] || { echo "the signing certificate wasn't found" >&2; exit 1; }
     echo "signing: with $sign"
 fi
-codesign --force --sign "$sign" ${keychain:+--keychain "$keychain"} "$app/Contents/MacOS/hasteclip"
+codesign --force --sign "$sign" ${keychain:+--keychain "$keychain"} "$app/Contents/MacOS/nitroclip"
 codesign --force --sign "$sign" ${keychain:+--keychain "$keychain"} "$app"
 codesign --verify --strict "$app"
 codesign -dr - "$app" 2>&1 | grep designated
@@ -127,5 +127,5 @@ ditto -c -k --keepParent "$app" "$out/$name.zip"
 (cd "$out" && shasum -a 256 "$name.zip" > "$name.zip.sha256")
 
 ln -s /Applications "$work/dmg/Applications"
-hdiutil create -volname HasteClip -srcfolder "$work/dmg" -fs HFS+ -format UDZO -ov "$out/$name.dmg" >/dev/null
+hdiutil create -volname NitroClip -srcfolder "$work/dmg" -fs HFS+ -format UDZO -ov "$out/$name.dmg" >/dev/null
 echo "built $out/$name.dmg and $out/$name.zip"

@@ -15,6 +15,7 @@ pub enum WakeSensitivity {
     Medium,
     High,
 }
+#[allow(dead_code)]
 impl WakeSensitivity {
     pub const ALL: [Self; 3] = [Self::Low, Self::Medium, Self::High];
     pub fn label(self) -> &'static str { match self { Self::Low => "Low", Self::Medium => "Medium", Self::High => "High" } }
@@ -254,6 +255,7 @@ pub enum Theme {
     LeSserafim,
 }
 
+#[allow(dead_code)]
 impl Theme {
     pub const ALL: [Theme; 1] = [Theme::Dark];
     pub fn preference(self) -> egui::ThemePreference {

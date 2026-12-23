@@ -1127,6 +1127,7 @@ fn same_drive(a: &Path, b: &Path) -> bool {
 
 /// `%NAME%` replaced with the environment variable's value (Windows
 /// settings keep paths like `%USERPROFILE%\Videos`).
+#[allow(dead_code)]
 fn expand_vars(s: &str) -> String {
     let mut out = String::new();
     let mut rest = s;
@@ -1976,7 +1977,7 @@ mod tests {
     /// app's folders, its clips by game and the library folder they'd go
     /// in, where their dates came from, and a few names as read. For
     /// checking the scan on a real machine (any OS):
-    /// `cargo test -p hasteclip dry_run_here -- --ignored --nocapture`.
+    /// `cargo test -p nitroclip dry_run_here -- --ignored --nocapture`.
     #[test]
     #[ignore]
     fn dry_run_here() {

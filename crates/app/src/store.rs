@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! Where a clip's extra files live.
 //!
 //! The library folder holds one plain video per clip, under the clip's name: the

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! Collections: your own groups of clips, like "Awesome ace clutches".
 //!
 //! A clip lives in one place on disk (its game's folder), but can be in any

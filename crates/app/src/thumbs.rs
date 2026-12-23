@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! Clip preview images.
 //!
 //! A clip's first frame is decoded on a few background workers, by the
@@ -352,7 +353,7 @@ mod first_frame_tests {
     /// (each pixel the average of the area it covers), in a fraction of the
     /// time ffmpeg takes to make a thumbnail (its own, bicubic).
     #[test]
-    #[ignore = "needs a clip: HASTECLIP_CLIP=<mp4> cargo test --release -p hasteclip first_frame -- --ignored --nocapture"]
+    #[ignore = "needs a clip: HASTECLIP_CLIP=<mp4> cargo test --release -p nitroclip first_frame -- --ignored --nocapture"]
     fn first_frame_is_ffmpegs() {
         let clip = PathBuf::from(std::env::var("HASTECLIP_CLIP").unwrap());
         let t = Instant::now();

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! Audio waveforms for the timelines, drawn the way editors do: the signed
 //! peaks (min/max) as a lighter outline, the RMS (how loud it actually sounds)
 //! solid inside it. Heights are on a dB scale like the meters (down to

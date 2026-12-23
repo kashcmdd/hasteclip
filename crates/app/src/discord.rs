@@ -341,7 +341,7 @@ mod tests {
         assert_eq!(name("game.exe", "/home/me/Games/wine/game.exe"), None, "already a Windows name");
     }
 
-    /// Downloads Discord's real list: `cargo test -p hasteclip discord -- --ignored`.
+    /// Downloads Discord's real list: `cargo test -p nitroclip discord -- --ignored`.
     #[test]
     #[ignore = "network"]
     fn finds_games_by_executable() {

@@ -11,6 +11,7 @@
 //! platform status table in docs/nitro-clip.md says so).
 
 #[cfg(windows)]
+#[allow(dead_code)]
 mod imp {
     use std::os::windows::process::CommandExt;
     use std::path::{Path, PathBuf};

@@ -1,3 +1,4 @@
+#![cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
 //! The window around the pages: the rail with the app's places, the recorder
 //! top right, page headings and toasts.
 //!

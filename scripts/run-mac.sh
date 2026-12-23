@@ -1,5 +1,5 @@
 #!/bin/bash
-# macOS: run a build from source as an app of its own, "HasteClip Dev", so
+# macOS: run a build from source as an app of its own, "NitroClip Dev", so
 # macOS asks about it (not about the terminal it was started from) for
 # Screen Recording, Input Monitoring, the microphone and the camera, and
 # keeps what it's allowed from one build to the next.
@@ -8,7 +8,7 @@
 # it's signed with. A plain `cargo run` isn't an app, so it gets the
 # permissions of the app it was started from (your terminal, your editor).
 # And a build signed ad hoc is a new app every time it's built. So the build
-# goes in `target/<profile>/HasteClip Dev.app`, with a bundle id of its own
+# goes in `target/<profile>/NitroClip Dev.app`, with a bundle id of its own
 # (apart from the installed HasteClip's), signed with a certificate that
 # stays the same:
 #
@@ -29,7 +29,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 
 profile=debug
-build=(cargo build -p hasteclip)
+build=(cargo build -p nitroclip)
 args=()
 while [ $# -gt 0 ]; do
     case "$1" in
@@ -42,29 +42,29 @@ done
 
 "${build[@]}"
 
-app="target/$profile/HasteClip Dev.app"
+app="target/$profile/NitroClip Dev.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 # A clone, not a copy, where the disk can (APFS): instant, and no more room.
-rm -f "$app/Contents/MacOS/hasteclip"
-cp -c "target/$profile/hasteclip" "$app/Contents/MacOS/hasteclip" 2>/dev/null || cp "target/$profile/hasteclip" "$app/Contents/MacOS/hasteclip"
+rm -f "$app/Contents/MacOS/nitroclip"
+cp -c "target/$profile/nitroclip" "$app/Contents/MacOS/nitroclip" 2>/dev/null || cp "target/$profile/nitroclip" "$app/Contents/MacOS/nitroclip"
 cp crates/app/assets/nitroclip.icns "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-    <key>CFBundleName</key><string>HasteClip Dev</string>
-    <key>CFBundleDisplayName</key><string>HasteClip Dev</string>
+    <key>CFBundleName</key><string>NitroClip Dev</string>
+    <key>CFBundleDisplayName</key><string>NitroClip Dev</string>
     <key>CFBundleIdentifier</key><string>io.github.nitroclip.NitroClip.dev</string>
-    <key>CFBundleExecutable</key><string>hasteclip</string>
-    <key>CFBundleIconFile</key><string>hasteclip</string>
+    <key>CFBundleExecutable</key><string>nitroclip</string>
+    <key>CFBundleIconFile</key><string>nitroclip</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>0.0.0</string>
     <key>CFBundleVersion</key><string>0.0.0</string>
     <key>LSMinimumSystemVersion</key><string>13.0</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSMicrophoneUsageDescription</key><string>HasteClip records your microphone into your clips when you add it as a source.</string>
-    <key>NSCameraUsageDescription</key><string>HasteClip puts your webcam into your clips when you turn it on.</string>
+    <key>NSMicrophoneUsageDescription</key><string>NitroClip records your microphone into your clips when you add it as a source.</string>
+    <key>NSCameraUsageDescription</key><string>NitroClip puts your webcam into your clips when you turn it on.</string>
 </dict>
 </plist>
 PLIST

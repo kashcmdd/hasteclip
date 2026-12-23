@@ -99,6 +99,7 @@ fn keepalive(stream: &TcpStream) {
 
 /// TCP's own rule for its resend wait (RFC 6298), with Linux's and macOS's
 /// 200 ms floor.
+#[allow(dead_code)]
 fn rto(srtt: Duration, rttvar: Duration) -> Duration {
     (srtt + (rttvar * 4).max(Duration::from_millis(1))).max(Duration::from_millis(200))
 }

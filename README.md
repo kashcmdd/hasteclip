@@ -80,6 +80,12 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   (`NitroClip-release.json.sig`); updaters verify the built-in public key
   before trusting a release/feed. Windows Authenticode signing is still
   optional (configure `VPK_SIGN_PARAMS` with a code-signing certificate).
+- **Build identity.** The app crate and executable are **`nitroclip`**
+  (`nitroclip.exe` on Windows, `NitroClip.app` on macOS,
+  `NitroClip-linux-x64.tar.gz` on Linux). Startup entries and shortcuts are
+  refreshed after the rename so existing installs keep working. Upstream
+  HasteClip account/cloud code is behind the off-by-default
+  `upstream-cloud` Cargo feature and is not compiled into default builds.
 - **Fork releases.** Windows installers and update packages are built locally
   by `scripts/release-local.sh` or the manual GitHub Actions **NitroClip
   Release** workflow and published on

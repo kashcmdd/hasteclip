@@ -38,7 +38,7 @@ pub fn integrate() {
     }
     let Some(home) = data_home() else { return };
     let Ok(exe) = std::env::current_exe() else { return };
-    let entry = DESKTOP_FILE.replace("Exec=hasteclip", &format!("Exec={}", quote_exec(&exe)));
+    let entry = DESKTOP_FILE.replace("Exec=nitroclip", &format!("Exec={}", quote_exec(&exe)));
     let desktop = home.join("applications").join(format!("{APP_ID}.desktop"));
     let mut wrote = write_if_changed(&desktop, entry.as_bytes());
     for (size, png) in ICONS {
@@ -91,8 +91,8 @@ mod tests {
 
     #[test]
     fn exec_paths_are_quoted_when_needed() {
-        assert_eq!(quote_exec(Path::new("/opt/hasteclip/hasteclip")), "/opt/hasteclip/hasteclip");
-        assert_eq!(quote_exec(Path::new("/home/a b/hasteclip")), "\"/home/a b/hasteclip\"");
+        assert_eq!(quote_exec(Path::new("/opt/nitroclip/nitroclip")), "/opt/nitroclip/nitroclip");
+        assert_eq!(quote_exec(Path::new("/home/a b/nitroclip")), "\"/home/a b/nitroclip\"");
         assert_eq!(quote_exec(Path::new("/x/$y")), "\"/x/\\\\$y\"");
     }
 }

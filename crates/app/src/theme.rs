@@ -194,6 +194,7 @@ pub const LIGHT: Pal = Pal {
 
 /// Which palette the app is drawing with (stored in egui's temp data).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[allow(dead_code)]
 pub enum PalId {
     /// Follows egui's dark/light look (the System setting).
     System,

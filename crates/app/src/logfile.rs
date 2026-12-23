@@ -6,13 +6,13 @@
 //! menu or Finder on Linux and macOS has nowhere to print: the log goes to
 //! a file, for someone to send when something doesn't work.
 //!
-//! - Windows: `%LOCALAPPDATA%\hasteclip\logs\hasteclip.log`
-//! - macOS: `~/Library/Logs/HasteClip/hasteclip.log` (Console shows it too)
-//! - Linux: `~/.local/share/hasteclip/logs/hasteclip.log`
+//! - Windows: `%LOCALAPPDATA%\nitroclip\logs\nitroclip.log`
+//! - macOS: `~/Library/Logs/HasteClip/nitroclip.log` (Console shows it too)
+//! - Linux: `~/.local/share/nitroclip/logs/nitroclip.log`
 //!
 //! Each HasteClip that runs starts it afresh; the four sessions before are
-//! kept beside it, the last as `hasteclip.previous.log`, older ones as
-//! `hasteclip.previous-2.log` to `-4` (a launch that only installs an
+//! kept beside it, the last as `nitroclip.previous.log`, older ones as
+//! `nitroclip.previous-2.log` to `-4` (a launch that only installs an
 //! update and starts the new version is a session too, so one wasn't
 //! enough: issue #95's previous log was one line). A launch that only shows
 //! the one running leaves the logs alone (see `main`). A development build
@@ -40,9 +40,9 @@ pub fn dir() -> Option<PathBuf> {
 /// The file of the session `back` sessions ago (0: this one).
 fn file_name(back: usize) -> String {
     match back {
-        0 => "hasteclip.log".into(),
-        1 => "hasteclip.previous.log".into(),
-        n => format!("hasteclip.previous-{n}.log"),
+        0 => "nitroclip.log".into(),
+        1 => "nitroclip.previous.log".into(),
+        n => format!("nitroclip.previous-{n}.log"),
     }
 }
 

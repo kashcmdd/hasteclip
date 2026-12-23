@@ -33,7 +33,7 @@ use std::process::Command;
 use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
-const ZIP: &str = "HasteClip-mac-arm64.zip";
+const ZIP: &str = "NitroClip-mac-arm64.zip";
 /// GitHub's API for the repo's releases, newest first.
 const RELEASES: &str = "https://api.github.com/repos/kashcmdd/hasteclip/releases?per_page=10";
 /// What the new app's signature must say: our identifier, our certificate
@@ -44,7 +44,7 @@ const REQUIREMENT: &str = r#"=identifier "io.github.nitroclip.NitroClip" and cer
 /// is, and somewhere that isn't a disk image or a build folder.
 pub fn install_dir() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
-    // …/HasteClip.app/Contents/MacOS/hasteclip
+    // …/NitroClip.app/Contents/MacOS/nitroclip
     let app = exe.parent()?.parent()?.parent()?.to_path_buf();
     if app.extension().is_none_or(|e| e != "app") {
         return None;
@@ -146,7 +146,7 @@ fn staging(app: &Path) -> Option<PathBuf> {
     {
         return Some(cache.join("nitroclip").join("update"));
     }
-    Some(app.parent()?.join(".hasteclip-update"))
+    Some(app.parent()?.join(".nitroclip-update"))
 }
 
 /// Download `release` for `app`, check it, unzip it and check its
@@ -198,12 +198,12 @@ pub fn download(release: &Release, app: &Path, mut progress: impl FnMut(u8)) -> 
     if !status.success() {
         bail!("couldn't unzip the update");
     }
-    let unzipped = partial.join("HasteClip.app");
+    let unzipped = partial.join("NitroClip.app");
     if !signed_by_us(&unzipped) {
         let _ = std::fs::remove_dir_all(&staging);
-        bail!("the update isn't signed by HasteClip, so it wasn't installed");
+        bail!("the update isn't signed by NitroClip, so it wasn't installed");
     }
-    let ready = staging.join("HasteClip.app");
+    let ready = staging.join("NitroClip.app");
     std::fs::rename(&unzipped, &ready)?;
     let _ = std::fs::remove_dir(&partial);
     Ok(ready)
@@ -217,7 +217,7 @@ pub fn pending(app: &Path) -> Option<(PathBuf, String)> {
 
 /// The update waiting in `staging`, if it's newer than this version and ours.
 fn waiting_in(staging: &Path) -> Option<(PathBuf, String)> {
-    let ready = staging.join("HasteClip.app");
+    let ready = staging.join("NitroClip.app");
     let version = bundle_version(&ready)?;
     (newer(&version, env!("CARGO_PKG_VERSION")) && signed_by_us(&ready)).then_some((ready, version))
 }
@@ -251,7 +251,7 @@ pub fn apply_pending_at_launch() -> bool {
 pub fn apply(ready: &Path, app: &Path, restart: bool) -> Result<()> {
     // Checked again: it waited on disk since it was downloaded.
     if !signed_by_us(ready) {
-        bail!("the update isn't signed by HasteClip");
+        bail!("the update isn't signed by NitroClip");
     }
     let staging = ready.parent().context("the update has no folder")?;
     if app.parent().is_some_and(can_write) {
@@ -326,20 +326,20 @@ mod tests {
     #[test]
     fn only_our_signature_is_taken() {
         let dir = std::env::temp_dir().join(format!("hc-mac-update-{}", std::process::id()));
-        let app = dir.join("HasteClip.app");
+        let app = dir.join("NitroClip.app");
         std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
-        std::fs::copy("/bin/echo", app.join("Contents/MacOS/hasteclip")).unwrap();
-        std::fs::write(app.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.nitroclip.NitroClip</string><key>CFBundleExecutable</key><string>hasteclip</string><key>CFBundleShortVersionString</key><string>99.0.0</string></dict></plist>"#).unwrap();
+        std::fs::copy("/bin/echo", app.join("Contents/MacOS/nitroclip")).unwrap();
+        std::fs::write(app.join("Contents/Info.plist"), r#"<?xml version="1.0" encoding="UTF-8"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>io.github.nitroclip.NitroClip</string><key>CFBundleExecutable</key><string>nitroclip</string><key>CFBundleShortVersionString</key><string>99.0.0</string></dict></plist>"#).unwrap();
         // Ad hoc, with our identifier: still not ours.
         assert!(Command::new("codesign").args(["--force", "--sign", "-"]).arg(&app).status().unwrap().success());
         assert!(!signed_by_us(&app));
         // Waiting as an update, it isn't taken for one.
-        let staged = dir.join("Apps").join(".hasteclip-update").join("HasteClip.app");
+        let staged = dir.join("Apps").join(".nitroclip-update").join("NitroClip.app");
         std::fs::create_dir_all(staged.parent().unwrap()).unwrap();
         std::fs::rename(&app, &staged).unwrap();
         assert_eq!(bundle_version(&staged).as_deref(), Some("99.0.0"));
         assert!(waiting_in(staged.parent().unwrap()).is_none());
-        let installed = dir.join("Apps").join("HasteClip.app");
+        let installed = dir.join("Apps").join("NitroClip.app");
         std::fs::create_dir_all(&installed).unwrap();
         assert!(apply(&staged, &installed, false).is_err());
         assert!(installed.exists(), "the installed app stays");
@@ -358,20 +358,20 @@ mod tests {
     fn swaps_what_is_inside_when_the_folder_is_read_only() {
         let dir = std::env::temp_dir().join(format!("hc-mac-swap-{}", std::process::id()));
         let apps = dir.join("Apps");
-        let app = apps.join("HasteClip.app");
-        let ready = dir.join("update").join("HasteClip.app");
+        let app = apps.join("NitroClip.app");
+        let ready = dir.join("update").join("NitroClip.app");
         for (bundle, version) in [(&app, "old"), (&ready, "new")] {
             std::fs::create_dir_all(bundle.join("Contents/MacOS")).unwrap();
-            std::fs::write(bundle.join("Contents/MacOS/hasteclip"), version).unwrap();
+            std::fs::write(bundle.join("Contents/MacOS/nitroclip"), version).unwrap();
         }
         set_mode(&apps, 0o555);
         assert_eq!(blocker(&app), None);
         assert!(swap(&ready, &app).is_err(), "the whole app can't leave a folder that can't be written");
         swap(&ready.join("Contents"), &app.join("Contents")).unwrap();
-        let exe = |bundle: &Path| std::fs::read_to_string(bundle.join("Contents/MacOS/hasteclip")).unwrap();
+        let exe = |bundle: &Path| std::fs::read_to_string(bundle.join("Contents/MacOS/nitroclip")).unwrap();
         assert_eq!((exe(&app).as_str(), exe(&ready).as_str()), ("new", "old"));
         let beside: Vec<_> = std::fs::read_dir(&apps).unwrap().map(|e| e.unwrap().file_name()).collect();
-        assert_eq!(beside, ["HasteClip.app"]);
+        assert_eq!(beside, ["NitroClip.app"]);
         set_mode(&apps, 0o755);
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -382,7 +382,7 @@ mod tests {
     fn says_what_isnt_ours_to_write() {
         let dir = std::env::temp_dir().join(format!("hc-mac-blocker-{}", std::process::id()));
         let apps = dir.join("Apps");
-        let app = apps.join("HasteClip.app");
+        let app = apps.join("NitroClip.app");
         std::fs::create_dir_all(app.join("Contents")).unwrap();
         assert_eq!(blocker(&app), None);
         set_mode(&app, 0o555);

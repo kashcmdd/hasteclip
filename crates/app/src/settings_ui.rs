@@ -316,8 +316,6 @@ impl App {
             "Voice" => self.voice_group(ui, f),
             "App" => self.app_group(ui, f),
             "About" => self.about_group(ui, f),
-            "Account" => self.account_group(ui, f),
-            "Cloud storage" => self.cloud_group(ui, f),
             _ => {}
         }
     }

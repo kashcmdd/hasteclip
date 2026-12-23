@@ -36,7 +36,7 @@ dotnet publish wake/NitroWake/NitroWake.csproj -c Release -r win-x64 \
   -p:EnableWindowsTargeting=true -o "$WORK/wake-dist" >/dev/null
 cp "$WORK/wake-dist/NitroWake.exe" "$STAGE/NitroWake.exe"
 
-echo "== hasteclip app =="
+echo "== nitroclip app =="
 cp Cargo.toml "$WORK/Cargo.toml.bak"
 cp Cargo.lock "$WORK/Cargo.lock.bak"
 restore_cargo() { cp "$WORK/Cargo.toml.bak" Cargo.toml; cp "$WORK/Cargo.lock.bak" Cargo.lock; }
@@ -47,10 +47,10 @@ from pathlib import Path
 p=Path("Cargo.toml"); s=p.read_text()
 p.write_text(re.sub(r'(?m)^version = "[^"]*"', f'version = "{sys.argv[1]}"', s, count=1))
 PY
-cargo xwin build --release -p hasteclip --target x86_64-pc-windows-msvc
+cargo xwin build --release -p nitroclip --target x86_64-pc-windows-msvc
 restore_cargo
 trap - EXIT
-cp "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/hasteclip.exe" "$STAGE/hasteclip.exe"
+cp "$CARGO_TARGET_DIR/x86_64-pc-windows-msvc/release/nitroclip.exe" "$STAGE/nitroclip.exe"
 
 echo "== stage ffmpeg / OBS hook =="
 FFMPEG_ZIP="$CACHE/ffmpeg-9.0.2.zip"
@@ -92,7 +92,7 @@ if [ -n "$PREV" ] && [ "$PREV" != "v$VERSION" ]; then
 fi
 
 echo "== vpk pack =="
-PACK_ARGS=(--packId NitroClip --packVersion "$VERSION" --packDir "$STAGE" --mainExe hasteclip.exe --runtime win-x64 --packTitle NitroClip --packAuthors "Nitro homelab (HasteClip by Kaillr)" --icon crates/app/assets/icon.ico --outputDir "$OUT")
+PACK_ARGS=(--packId NitroClip --packVersion "$VERSION" --packDir "$STAGE" --mainExe nitroclip.exe --runtime win-x64 --packTitle NitroClip --packAuthors "Nitro homelab (HasteClip by Kaillr)" --icon crates/app/assets/icon.ico --outputDir "$OUT")
 if [ -n "${VPK_SIGN_PARAMS:-}" ]; then
   PACK_ARGS+=(--signParams "$VPK_SIGN_PARAMS")
 fi
@@ -101,10 +101,11 @@ vpk '[win]' pack "${PACK_ARGS[@]}"
 cat > "$OUT/NITRO_RELEASE_NOTES.txt" <<'NOTES'
 NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-23; see NOTICE.md.
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
-- Portable: NitroClip-win-Portable.zip (unpack and run hasteclip.exe).
+- Portable: NitroClip-win-Portable.zip (unpack and run nitroclip.exe).
 - Dark-only Night Chart UI; custom background gets real frosted-glass panels/sidebar/titlebar/cards.
 - Updates: release assets include a signed Ed25519 manifest (`NitroClip-release.json` + `.sig`) with a signed `created_at` timestamp and asset hashes; the updater trusts the built-in current/next keys (rotation) and verifies before trusting a release/feed. Windows Authenticode signing is supported via optional `VPK_SIGN_PARAMS` (no certificate bundled yet; unsigned builds warn). Existing releases are never overwritten.
 - Separate NitroClip data: settings/background/key state migrated once from `hasteclip` to `nitroclip` (caches/thumbnails/proxies skipped); control port 52132, GSI port 52129; default clips folder `Videos/nitroclip`; Linux web pages disabled (no upstream CEF fetch).
+- App/crate/binary renamed to `nitroclip` (`nitroclip.exe`); startup entries and Velopack shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default (`upstream-cloud`), shrinking the default build.
 - License gate: only terminal server refusals (invalid/revoked/expired key, device limit/mismatch, blacklist) lock; rate limits, gateway/5xx and malformed replies retry; 7-day offline grace after a successful check; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash.
 - Upgrade migration: copies only settings (with paths rewritten), background, sounds/links/voice samples in the background, and removes the old plaintext `hasteclip/license.json`; caches, thumbnails, proxies, updates and old account/share token files are skipped.
 - Auto clip names: "Game - detail - length" (e.g. Counter-Strike 2 - 3 kills on Mirage - 0m 30s) or "Game - length" (Geometry Dash - 1m 05s). Existing old auto-named clips are renamed once on launch.
@@ -114,7 +115,7 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Share to Nitro uploads a browser copy to https://clips.nitrocmd.app with zero setup, progress/Cancel, optional expiry (30 days default), vertical 9:16 copy, saved links and revoke. Upload tokens only go over HTTPS or private-network HTTP; temp curl configs are cleaned up on every path.
 - Security: clip-import limits (including actual unpacked bytes) and media/asset allow-list; curl absolute System32 path; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
 NOTES
-git archive --format=zip --prefix="hasteclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
+git archive --format=zip --prefix="nitroclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
 
 echo "== sign release manifest =="
 python3 - "$OUT" "$VERSION" <<'PYSIGN'

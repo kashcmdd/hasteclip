@@ -13,7 +13,15 @@
 // stderr or stdout: see clippy.toml.
 #![deny(clippy::print_stderr, clippy::print_stdout)]
 
+#[cfg(feature = "upstream-cloud")]
 mod account;
+#[cfg(not(feature = "upstream-cloud"))]
+#[path = "account_stub.rs"]
+mod account;
+#[cfg(feature = "upstream-cloud")]
+mod account_ui;
+#[cfg(not(feature = "upstream-cloud"))]
+#[path = "account_ui_stub.rs"]
 mod account_ui;
 mod app_icons;
 mod archive;
@@ -23,9 +31,19 @@ mod background;
 mod canvas_ui;
 mod clipboard_ui;
 mod clips;
+#[cfg(feature = "upstream-cloud")]
 mod cloud;
+#[cfg(not(feature = "upstream-cloud"))]
+#[path = "cloud_stub.rs"]
+mod cloud;
+#[cfg(feature = "upstream-cloud")]
 mod cloud_sync;
+#[cfg(feature = "upstream-cloud")]
 mod cloud_ui;
+#[cfg(not(feature = "upstream-cloud"))]
+#[path = "cloud_ui_stub.rs"]
+mod cloud_ui;
+mod secret;
 mod collections;
 mod control;
 mod crop_ui;
@@ -399,6 +417,10 @@ fn main() -> eframe::Result<()> {
     // open its window then (Settings' Start in the tray), so the settings
     // are read before the window opens.
     let settings = RecordSettings::load();
+    if !test_instance {
+        // Updates can rename/move the executable: keep Start with the computer current.
+        autostart::refresh_path();
+    }
     // While a license hasn't been accepted yet, the app opens its window so the
     // gate is visible instead of hiding in the tray. NitroWake starts only
     // after the gate unlocks (see App::logic).
@@ -907,6 +929,7 @@ struct App {
     /// The HasteClip account this computer's signed in to, if any, and the
     /// Plans dialog (see `account.rs`, `account_ui.rs`).
     pub(crate) account: account::Account,
+    #[cfg_attr(not(feature = "upstream-cloud"), allow(dead_code))]
     pub(crate) plans_dialog: Option<account_ui::PlansDialog>,
     /// Cloud storage: what's up, what's going up (see `cloud_ui.rs`).
     pub(crate) cloud: cloud_ui::CloudState,

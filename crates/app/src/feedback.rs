@@ -66,7 +66,7 @@ impl App {
                 if let Some(log) = crate::logfile::current()
                     && crate::clips::reveal_in_file_manager(log).is_ok()
                 {
-                    self.toast_icon(icon::FILE_TEXT, "Drag hasteclip.log from the folder that opened into the report");
+                    self.toast_icon(icon::FILE_TEXT, "Drag nitroclip.log from the folder that opened into the report");
                 }
                 bug_report_url(&version(&self.updater.version()), &setup(self.capture_summary()))
             }
