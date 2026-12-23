@@ -52,7 +52,7 @@ pub(crate) use loopback::SystemAudio;
 pub(crate) use system::host_now;
 pub use camera::{keep_open as keep_camera_open, list_cameras, open_camera_settings};
 pub(crate) use camera::{controls as camera_controls, picture as camera_picture, set_control as set_camera_control};
-pub use system::{app_window_size, cursor_state, display_bounds, foreground_app_path, foreground_exe, foreground_window_title, list_apps, list_screens, list_windowed_apps, process_running, window_titles};
+pub use system::{app_window_size, cursor_state, display_bounds, foreground_app_path, foreground_exe, foreground_process_exe, foreground_window_title, list_apps, list_screens, list_windowed_apps, process_running, window_titles};
 pub(crate) use system::file_description;
 pub(crate) use system::display_pixels;
 

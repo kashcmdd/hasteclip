@@ -1099,6 +1099,18 @@ pub fn foreground_app_path() -> Option<(String, PathBuf)> {
     }
 }
 
+/// The focused window's process executable name (Windows; works without
+/// opening the process).
+#[cfg(target_os = "windows")]
+pub fn foreground_process_exe() -> Option<String> {
+    win::foreground_process_exe()
+}
+
+#[cfg(not(target_os = "windows"))]
+pub fn foreground_process_exe() -> Option<String> {
+    None
+}
+
 /// The focused window's title, where the platform can tell (Windows).
 #[cfg(target_os = "windows")]
 pub fn foreground_window_title() -> Option<String> {

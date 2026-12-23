@@ -762,6 +762,23 @@ pub fn process_running(exe: &str) -> bool {
     processes().iter().any(|p| p.exe.eq_ignore_ascii_case(exe))
 }
 
+/// The focused window's process executable name, from the process list
+/// (works even when the process's path can't be opened).
+pub fn foreground_process_exe() -> Option<String> {
+    unsafe {
+        let hwnd = GetForegroundWindow();
+        if hwnd.is_invalid() {
+            return None;
+        }
+        let mut pid = 0;
+        GetWindowThreadProcessId(hwnd, Some(&mut pid));
+        if pid == 0 || pid == std::process::id() {
+            return None;
+        }
+        processes().into_iter().find(|p| p.pid == pid).map(|p| p.exe)
+    }
+}
+
 /// The focused window's title (up to 255 characters).
 pub fn foreground_window_title() -> Option<String> {
     unsafe {

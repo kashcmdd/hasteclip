@@ -116,7 +116,17 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
                 client = Some(c);
             }
         }
-        let ok = client.as_mut().is_some_and(|c| c.set_activity(activity(status)).is_ok());
+        let result = match &mut client {
+            Some(c) => c.set_activity(activity(status)).map_err(|e| e.to_string()),
+            None => Err("Discord isn't connected".to_owned()),
+        };
+        let ok = match result {
+            Ok(()) => true,
+            Err(e) => {
+                log::debug!("discord: setting activity failed: {e}");
+                false
+            }
+        };
         if !ok {
             // Discord quit (or never ran): start over on the next try.
             client = None;
@@ -133,12 +143,11 @@ fn activity(status: &Status) -> Activity<'_> {
         Some(g) => {
             let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
             // Like Medal's card: the app's own mark, "Clipping Dispatch", then
-            // "with NitroClip", and the game's icon as the small badge.
+            // "with NitroClip". Don't use the game's Discord CDN icon as a
+            // small image here: external URLs with query strings can be
+            // rejected by RPC, which would break the whole activity.
             let details = format!("{doing} {}", g.name);
-            let assets = match g.icon.as_deref() {
-                Some(icon) => Assets::new().large_image(LOGO).large_text("NitroClip").small_image(icon).small_text(g.name.as_str()),
-                None => Assets::new().large_image(LOGO).large_text("NitroClip"),
-            };
+            let assets = Assets::new().large_image(LOGO).large_text("NitroClip");
             (details, assets)
         }
         None => {
