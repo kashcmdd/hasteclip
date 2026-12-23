@@ -135,6 +135,8 @@ jobs:
 
       - name: Add NitroWake release notes header
         shell: pwsh
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
           $ErrorActionPreference = 'Stop'
           @'
@@ -153,6 +155,7 @@ jobs:
           - On-screen indicator sits top-left, shows "Clip saved" plus the clip name, and toggles from Settings → App or the tray menu (unavailable on Wayland).
           - App/binary renamed to nitroclip.exe; startup entries and shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default.
           '@ | Set-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
+          "- Source code: [NitroClip-source-$($env:VERSION).zip](https://github.com/kashcmdd/hasteclip/releases/download/v$($env:VERSION)/NitroClip-source-$($env:VERSION).zip)" | Add-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
           Get-ChildItem Releases | Select-Object Name,Length
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -174,6 +177,13 @@ jobs:
         with:
           path: Releases
           merge-multiple: true
+
+      - name: Create source zip
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          git archive --format=zip --prefix="nitroclip-${VERSION}/" HEAD -o "Releases/NitroClip-source-${VERSION}.zip"
 
       - name: Sign release manifest
         env:

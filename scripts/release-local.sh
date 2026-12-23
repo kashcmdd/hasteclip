@@ -124,6 +124,7 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Update channels: signed manifests carry stable/beta channel; Settings → Updates picks Stable (tested releases) or Beta (prereleases too). `scripts/release-local.sh <version> [stable|beta]` and the workflow select the channel. Custom wake phrase/command lists are deferred (NitroWake keeps the fixed command set).
 - Security: clip-import limits (including actual unpacked bytes) and media/asset allow-list; curl absolute System32 path; release workflows pinned/scoped; share server adds registration/upload rate limits, storage/clip quotas, MP4 validation and default expiry.
 NOTES
+printf -- '- Source code: [NitroClip-source-%s.zip](https://github.com/%s/releases/download/%s/NitroClip-source-%s.zip)\n' "$VERSION" "$REPO" "$TAG" "$VERSION" >> "$OUT/NITRO_RELEASE_NOTES.txt"
 git archive --format=zip --prefix="nitroclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
 
 echo "== sign release manifest =="
