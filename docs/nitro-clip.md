@@ -56,12 +56,16 @@ used as this fork's branding.
   start/stop states on Windows/macOS/X11; toggle it in Settings → App or the
   tray menu. Wayland says it is unavailable.
 - **Discord activity.** With Settings → App → Discord activity on, the profile
-  shows the NitroClip app mark with “Clipping Dispatch”, “with NitroClip” and
-  the game icon as a small badge (Recording/Streaming while those run) plus a
-  Get NitroClip button. Games are recognised from Discord's list, install
-  folders, executable descriptions, Unreal shipping executables and window
-  titles; chat/desktop apps like RustCord are never treated as games, and an
-  open game stays recognised while alt-tabbed.
+  shows the NitroClip app mark with the current game — “Playing Geometry
+  Dash” even when not clipping, “Clipping/Recording/Streaming Geometry Dash”
+  while those run, and “Ready to clip” / “Clipping with NitroClip” with no
+  game — plus a Get NitroClip button. Games are recognised from Discord's
+  list (Geometry Dash also has a built-in fallback), install folders,
+  executable descriptions, Unreal shipping executables and window titles;
+  game icon URLs avoid query strings and the badge is dropped rather than
+  losing the activity if Discord rejects one. Chat/desktop apps like
+  RustCord are never treated as games, and an open game stays recognised
+  while alt-tabbed.
 - **Built-in clip names.** Saved clips are automatically named
   `Game - detail - length · time` (`Counter-Strike 2 - 3 kills on Mirage -
   1m 30s · 16.12.05`, `osu! - 412pp ... - 1m 05s · 16.12.05`) or `Game -

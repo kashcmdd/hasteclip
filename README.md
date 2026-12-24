@@ -113,12 +113,16 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   for clip saved and capture start/stop events (toggle in Settings → App or the
   tray menu; unavailable on Wayland).
 - **Discord activity.** When Settings → App → Discord activity is on, your
-  Discord profile shows the NitroClip app mark with “Clipping Dispatch” and
-  “with NitroClip” (or Recording/Streaming), the game icon as a small badge,
-  while capturing a game, and a Get NitroClip button for others. Game
-  detection falls back to executable, file description, store folder and
-  window title, ignores chat/desktop apps like RustCord, and keeps the open
-  game recognised while alt-tabbed.
+  Discord profile shows the NitroClip app mark with the current game — even
+  just playing it (“Playing Geometry Dash”); “Clipping/Recording/Streaming
+  Geometry Dash” while those run; “Ready to clip” or “Clipping with
+  NitroClip” with no game — the game icon as a small badge and a Get
+  NitroClip button for others. Game detection uses Discord's list (with a
+  built-in Geometry Dash fallback), executable, file description, store
+  folder and window title; game icon URLs avoid query strings and the badge
+  is dropped rather than losing the activity if Discord rejects one;
+  chat/desktop apps like RustCord are ignored, and an open game stays
+  recognised while alt-tabbed.
 - **NitroWake voice commands.** On Windows the bundled `NitroWake.exe` listens
   offline for `nitro clip that`, `nitro screenshot that`, `nitro mark that`,
   `nitro start/stop clipping`, `nitro start/stop recording`,

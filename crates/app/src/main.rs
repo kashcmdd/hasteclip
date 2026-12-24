@@ -3059,10 +3059,11 @@ impl App {
         ui.add(egui::Label::new(theme::text(text, 13.0, theme::W::Medium).color(p.text3)).sense(egui::Sense::hover())).on_hover_text(tip);
     }
 
-    /// Follow the game being clipped, for Discord: the last one in focus, for
-    /// as long as it's open.
+    /// Follow the game in focus for Discord (while its activity is on, even
+    /// without clipping) or the capture's clip folder: the last one in focus,
+    /// for as long as it's open.
     fn track_game(&mut self) {
-        if self.rec_state.idle() {
+        if self.rec_state.idle() && !self.settings.discord_presence {
             self.clipped_game = None;
             return;
         }

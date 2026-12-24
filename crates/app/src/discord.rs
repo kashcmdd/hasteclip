@@ -119,7 +119,24 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
             }
         }
         let result = match &mut client {
-            Some(c) => c.set_activity(activity(status)).map_err(|e| e.to_string()),
+            Some(c) => match c.set_activity(activity(status)) {
+                Ok(()) => Ok(()),
+                Err(first) => {
+                    // A rejected game badge shouldn't cost the whole activity:
+                    // try again with just NitroClip's own picture.
+                    if status.game.as_ref().is_some_and(|g| g.icon.is_some()) {
+                        match c.set_activity(activity_with(status, false)) {
+                            Ok(()) => {
+                                log::debug!("discord: game icon was rejected ({first}); showing the game without it");
+                                Ok(())
+                            }
+                            Err(e) => Err(e.to_string()),
+                        }
+                    } else {
+                        Err(first.to_string())
+                    }
+                }
+            },
             None => Err("Discord isn't connected".to_owned()),
         };
         let ok = match result {
@@ -141,13 +158,28 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
 }
 
 fn activity(status: &Status) -> Activity<'_> {
+    activity_with(status, true)
+}
+
+/// The activity with or without the game's icon badge; the badge is left off
+/// if Discord rejects its external URL (the game and its state stay shown).
+fn activity_with(status: &Status, game_icon: bool) -> Activity<'_> {
     let (details, state, assets) = match &status.game {
         Some(g) => {
-            let doing = if status.streaming { "Streaming" } else if status.recording { "Recording" } else { "Clipping" };
+            let doing = if status.streaming {
+                "Streaming"
+            } else if status.recording {
+                "Recording"
+            } else if status.clipping {
+                "Clipping"
+            } else {
+                "Playing"
+            };
             // Like Medal's card: the app's own mark, "Clipping Dispatch", then
             // "with NitroClip", and the game's icon as the small badge.
             let details = format!("{doing} {}", g.name);
-            let assets = match g.icon.as_deref() {
+            let icon = if game_icon { g.icon.as_deref() } else { None };
+            let assets = match icon {
                 Some(icon) => Assets::new().large_image(LOGO).large_text("NitroClip").small_image(icon).small_text(g.name.as_str()),
                 None => Assets::new().large_image(LOGO).large_text("NitroClip"),
             };
@@ -158,8 +190,10 @@ fn activity(status: &Status) -> Activity<'_> {
                 "Streaming with NitroClip".to_owned()
             } else if status.recording {
                 "Recording with NitroClip".to_owned()
-            } else {
+            } else if status.clipping {
                 "Clipping with NitroClip".to_owned()
+            } else {
+                "Ready to clip".to_owned()
             };
             (details, None, Assets::new().large_image(LOGO).large_text("NitroClip"))
         }
@@ -187,7 +221,8 @@ fn activity(status: &Status) -> Activity<'_> {
 pub fn known_game(exe: &str, path: &Path) -> Option<Game> {
     #[cfg(target_os = "macos")]
     let exe = &capture::app_file_name(exe)?;
-    let games = games()?;
+    let builtin = builtin_game(exe);
+    let Some(games) = games() else { return builtin };
     let lower = exe.to_lowercase();
     let found = games.by_exe.get(&lower);
     // The executable name may be the game's plain name (`Dispatch.exe`) even
@@ -201,19 +236,37 @@ pub fn known_game(exe: &str, path: &Path) -> Option<Game> {
     #[cfg(target_os = "linux")]
     let found = found.or_else(|| windows_name(exe, path).and_then(|name| games.by_exe.get(&name)));
     let _ = path;
-    found.map(KnownGame::game)
+    found.map(KnownGame::game).or(builtin)
+}
+
+/// Games the app needs even when Discord's list can't be fetched (Geometry
+/// Dash reports progress to NitroClip and is commonly run through Geode).
+fn builtin_game(exe: &str) -> Option<Game> {
+    const BUILTIN: [(&str, &str, &str); 1] = [(
+        "geometrydash",
+        "Geometry Dash",
+        "https://cdn.discordapp.com/app-icons/356942674672091136/67f35d9429ee338d6f2824163c1b773d.png",
+    )];
+    let lower = exe.to_ascii_lowercase();
+    let stem = lower.strip_suffix(".exe").unwrap_or(&lower);
+    let stem = stem.replace(' ', "");
+    BUILTIN
+        .iter()
+        .find(|(name, _, _)| *name == stem)
+        .map(|&(_, name, icon)| Game { name: name.to_owned(), icon: Some(icon.to_owned()) })
 }
 
 /// Discord's game for a name (`Dispatch`, `Counter-Strike 2`): its official
 /// spelling and picture when the list knows it.
 pub fn game_for_name(name: &str) -> Option<Game> {
-    let by_name = &games()?.by_name;
-    let key = crate::clips::folder_name(name).to_lowercase();
-    by_name
-        .get(&key)
-        .or_else(|| by_name.get(&name.trim().to_lowercase()))
-        .cloned()
-        .map(|g| g.game())
+    if let Some(games) = games() {
+        let by_name = &games.by_name;
+        let key = crate::clips::folder_name(name).to_lowercase();
+        if let Some(found) = by_name.get(&key).or_else(|| by_name.get(&name.trim().to_lowercase())) {
+            return Some(found.game());
+        }
+    }
+    builtin_game(name)
 }
 
 /// The name a native Linux program's game would have on Windows (`osu!` is
@@ -333,7 +386,8 @@ struct KnownGame {
 
 impl KnownGame {
     fn game(&self) -> Game {
-        Game { name: self.name.clone(), icon: Some(format!("https://cdn.discordapp.com/app-icons/{}/{}.png?size=512", self.id, self.icon)) }
+        // No query string: some RPC clients reject external asset URLs with one.
+        Game { name: self.name.clone(), icon: Some(format!("https://cdn.discordapp.com/app-icons/{}/{}.png", self.id, self.icon)) }
     }
 }
 
@@ -456,12 +510,35 @@ mod tests {
         let idle = super::Status { recording: false, streaming: false, clipping: false, game: None, since: at };
         let json = serde_json::to_value(super::activity(&idle)).unwrap();
         assert_eq!(json["name"], "NitroClip");
-        assert_eq!(json["details"], "Clipping with NitroClip");
+        assert_eq!(json["details"], "Ready to clip");
         assert!(json.get("state").is_none());
         assert_eq!(json["assets"]["large_image"], "https://raw.githubusercontent.com/kashcmdd/hasteclip/main/crates/app/assets/icon-1024.png");
+        let clipping_no_game = super::Status { clipping: true, ..idle.clone() };
+        assert_eq!(serde_json::to_value(super::activity(&clipping_no_game)).unwrap()["details"], "Clipping with NitroClip");
         let recording = super::Status { recording: true, ..idle.clone() };
         let json = serde_json::to_value(super::activity(&recording)).unwrap();
         assert_eq!(json["details"], "Recording with NitroClip");
+        // Idle with a game open still names it; a rejected game badge can be
+        // left off while the game's name and state stay.
+        let playing = super::Status { game: Some(super::Game { name: "Geometry Dash".into(), icon: Some("https://cdn.discordapp.com/app-icons/1/2.png".into()) }), ..idle.clone() };
+        let json = serde_json::to_value(super::activity(&playing)).unwrap();
+        assert_eq!(json["details"], "Playing Geometry Dash");
+        assert_eq!(json["state"], "with NitroClip");
+        assert_eq!(json["assets"]["small_image"], "https://cdn.discordapp.com/app-icons/1/2.png");
+        let plain = serde_json::to_value(super::activity_with(&playing, false)).unwrap();
+        assert_eq!(plain["details"], "Playing Geometry Dash");
+        assert_eq!(plain["state"], "with NitroClip");
+        assert!(plain["assets"].get("small_image").is_none());
+        let clipping = super::Status { clipping: true, ..playing.clone() };
+        assert_eq!(serde_json::to_value(super::activity(&clipping)).unwrap()["details"], "Clipping Geometry Dash");
+    }
+
+    #[test]
+    fn geometry_dash_is_known_without_discord_list() {
+        let game = super::builtin_game("GeometryDash.exe").expect("built-in Geometry Dash");
+        assert_eq!(game.name, "Geometry Dash");
+        assert_eq!(game.icon.as_deref(), Some("https://cdn.discordapp.com/app-icons/356942674672091136/67f35d9429ee338d6f2824163c1b773d.png"));
+        assert!(super::builtin_game("not-a-game.exe").is_none());
     }
 
     /// Downloads Discord's real list: `cargo test -p nitroclip discord -- --ignored`.
@@ -471,6 +548,7 @@ mod tests {
         let games = super::download_games().expect("download and parse Discord's games");
         assert_eq!(games.by_exe["osu!.exe"].name, "osu!");
         assert_eq!(games.by_exe["cs2.exe"].name, "Counter-Strike 2");
+        assert_eq!(games.by_exe["geometrydash.exe"].name, "Geometry Dash");
         assert!(!games.by_exe.contains_key("game.exe"), "names shared by several games are dropped");
         assert_eq!(games.by_name["counter-strike 2"].name, "Counter-Strike 2");
         // osu!lazer on Linux, from its AppImage: known by its Windows name.
