@@ -2780,6 +2780,71 @@ mod cut_render_tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn muting_a_track_removes_it_from_the_saved_mix() {
+        let dir = std::env::temp_dir().join(format!("hc-media-mute-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let src = dir.join("multi.mp4");
+        let ok = ffmpeg()
+            .args(["-hide_banner", "-loglevel", "error", "-y",
+                "-f", "lavfi", "-i", "testsrc=size=160x120:rate=30:duration=2",
+                "-f", "lavfi", "-i", "sine=frequency=220:duration=2:sample_rate=48000",
+                "-f", "lavfi", "-i", "sine=frequency=330:duration=2:sample_rate=48000",
+                "-f", "lavfi", "-i", "sine=frequency=440:duration=2:sample_rate=48000",
+                "-f", "lavfi", "-i", "sine=frequency=880:duration=2:sample_rate=48000",
+                "-f", "lavfi", "-i", "sine=frequency=1100:duration=2:sample_rate=48000",
+                "-map", "0", "-map", "1", "-map", "2", "-map", "3", "-map", "4", "-map", "5",
+                "-c:v", "libx264", "-pix_fmt", "yuv420p", "-c:a", "aac",
+                "-metadata", "comment=hasteclip:mix=1,2,3,4",
+                "-metadata:s:a:0", "title=Mix", "-metadata:s:a:1", "title=PushFPS",
+                "-metadata:s:a:2", "title=MediaEncoder", "-metadata:s:a:3", "title=Discord",
+                "-metadata:s:a:4", "title=Microphone"])
+            .arg(&src)
+            .status().unwrap();
+        assert!(ok.success());
+        let info = probe(&src).unwrap();
+        let labels: Vec<String> = info.source_tracks().iter().map(|a| a.label()).collect();
+        assert_eq!(labels, ["PushFPS", "MediaEncoder", "Discord", "Microphone"]);
+        let mut edit = Edit::new(&info);
+        assert_eq!(edit.tracks.iter().map(|t| t.index).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        edit.output.mix_only = true;
+        let out = dir.join("out.mp4");
+        let r = |file: &Path, stream: usize| {
+            let samples = decode_audio(file, stream).unwrap();
+            // 2 s at 48 kHz stereo, allowing for AAC framing: a failed map
+            // writes an empty file, which mustn't pass as silence.
+            assert!(samples.len() > 150_000, "stream {stream} decoded only {} samples", samples.len());
+            let mid = &samples[samples.len() / 4..samples.len() * 3 / 4];
+            (mid.iter().map(|s| s * s).sum::<f32>() / mid.len() as f32).sqrt()
+        };
+        render_to(&src, &info, &edit, &out, None).unwrap();
+        let all = r(&out, 0);
+        // Mute Discord (the third source track, stream 3): the mix is made
+        // of the other three sines, so its RMS falls by sqrt(3/4).
+        edit.tracks[2].muted = true;
+        render_to(&src, &info, &edit, &out, None).unwrap();
+        let three = r(&out, 0);
+        assert!(all > 0.02, "{all}");
+        assert!((three / all - (3.0f32 / 4.0).sqrt()).abs() < 0.1, "three {three} vs four {all}");
+        // With the separate tracks kept, Discord out of the mix, its own
+        // stream silent, and the tag marks it out of the mix.
+        edit.output.mix_only = false;
+        render_to(&src, &info, &edit, &out, None).unwrap();
+        let reopened = probe(&out).unwrap();
+        // The mix stream isn't a source track; the four after it are.
+        let in_mix: Vec<bool> = reopened.audio.iter().map(|a| a.in_mix).collect();
+        assert_eq!(in_mix, [false, true, true, false, true]);
+        assert!((r(&out, 0) / all - (3.0f32 / 4.0).sqrt()).abs() < 0.1, "saved mix still has Discord");
+        // Discord's own stream (output stream 3: Mix, PushFPS, MediaEncoder,
+        // Discord, Microphone) is silent; every own stream decodes at full length.
+        for stream in 1..=4 {
+            assert!(decode_audio(&out, stream).unwrap().len() > 150_000, "own stream {stream} is short");
+        }
+        assert!(r(&out, 3) < 0.001, "muted Discord own stream still audible");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// A clip with a stretch cut out of its middle saves as the parts kept,
     /// joined: as long as they are together, the frame after the cut the one
     /// after it in the recording, and the sound joined without a click.

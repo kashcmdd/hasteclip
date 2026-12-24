@@ -2736,6 +2736,30 @@ mod tests {
     }
 
     #[test]
+    fn playback_mix_respects_muted_tracks() {
+        let pcm = Pcm::from_tracks(vec![tone(440.0, 1.0), tone(440.0, 1.0)]);
+        let tracks = vec![
+            TrackEdit { index: 0, gain: 1.0, muted: false, points: Vec::new() },
+            TrackEdit { index: 1, gain: 1.0, muted: true, points: Vec::new() },
+        ];
+        let shared = shared_for(pcm, tracks);
+        shared.playing.store(true, Ordering::Relaxed);
+        shared.end.store(PREVIEW_RATE as u64, Ordering::Relaxed);
+        let mut mix = mixer(shared.clone(), 48_000.0, 2);
+        let mut one = vec![0.0f32; 960];
+        mix(&mut one, std::time::Duration::ZERO);
+        let peak = one.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        // One 0.5 amplitude sine gives ~0.5; two unmuted sum to ~1.0.
+        assert!(peak > 0.45 && peak < 0.55, "muted track still in the sound: peak {peak}");
+        // Muting the remaining track silences it at once.
+        shared.mix.lock().unwrap().tracks[0].muted = true;
+        let mut zero = vec![0.0f32; 960];
+        mix(&mut zero, std::time::Duration::ZERO);
+        let peak = zero.iter().fold(0.0f32, |a, b| a.max(b.abs()));
+        assert!(peak < 1e-6, "muting the last track left sound: peak {peak}");
+    }
+
+    #[test]
     fn scrubbing_keeps_the_pitch() {
         let pcm = vec![tone(440.0, 20.0)];
         for speed in [0.5, 1.0, 2.0, 4.0, -1.0] {

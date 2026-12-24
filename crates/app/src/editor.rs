@@ -15,7 +15,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver};
 
 use egui::{Align2, Color32, FontId, Key, Pos2, Rect, Sense, Stroke, Vec2};
-use media::{ClipInfo, Edit};
+use media::{ClipInfo, Edit, TrackEdit};
 
 use crate::filmstrip::Filmstrip;
 use crate::handoff::{Handoff, Kept};
@@ -555,14 +555,42 @@ fn downloading_ui(ui: &mut egui::Ui, rect: Rect, coming: Option<&Coming>) {
     ui.ctx().request_repaint_after(std::time::Duration::from_millis(100));
 }
 
+/// The edit's tracks lined up with `info.source_tracks()`, which is also the
+/// order `pcm` is decoded in. A sidecar from an older layout or a hand-edited
+/// file may have too few tracks, another order or stale stream indices:
+/// keeping the volume/mute/keyframes by stream index stops a mute from landing
+/// on another track's sound.
+fn tracks_for(info: &ClipInfo, tracks: Vec<TrackEdit>) -> Vec<TrackEdit> {
+    info.source_tracks()
+        .iter()
+        .map(|a| match tracks.iter().find(|t| t.index == a.index) {
+            Some(t) => TrackEdit { index: a.index, ..t.clone() },
+            None => TrackEdit { index: a.index, gain: 1.0, muted: !a.in_mix, points: Vec::new() },
+        })
+        .collect()
+}
+
 impl Ready {
     fn new(ctx: &egui::Context, target: &EditTarget, l: Loaded, snap: bool, from: Option<Resume>, handoff: &mut Handoff) -> Self {
         let source = &target.source;
         let mut edit = store::load_edit(target).unwrap_or_else(|| Edit::new(&l.info));
-        // Sidecar from an older layout or a hand-edited file: make it fit.
-        if edit.tracks.len() != l.pcm.len() {
-            edit.tracks = Edit::new(&l.info).tracks;
-        }
+        // Sidecar from an older layout or a hand-edited file: make it fit,
+        // keyed by the audio stream each track is.
+        edit.tracks = tracks_for(&l.info, edit.tracks);
+        log::debug!(
+            "editor: {} sound tracks: {}",
+            edit.tracks.len(),
+            edit.tracks
+                .iter()
+                .map(|t| format!(
+                    "{}(stream {}, {})",
+                    l.info.audio.iter().find(|a| a.index == t.index).map_or("?".to_owned(), |a| a.label()),
+                    t.index,
+                    if t.muted { "muted" } else { "on" }
+                ))
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
         edit.end = edit.end.min(l.info.duration);
         let gains = edit.tracks.clone();
         let n = l.pcm.len();
@@ -641,6 +669,34 @@ impl Ready {
         }
     }
 
+    /// Hand the player what's heard now: each track's volume/mute from the
+    /// edit (in the order the source tracks are decoded in), with only the
+    /// soloed track audible while one is. Called on every frame and right
+    /// after a control changes it, so a click never waits for a repaint.
+    fn apply_mix(&self) {
+        let mut mix = tracks_for(&self.info, self.edit.tracks.clone());
+        if let Some(solo) = self.solo {
+            for (i, t) in mix.iter_mut().enumerate() {
+                t.muted |= i != solo;
+            }
+        }
+        self.player.set_mix(mix);
+    }
+
+    /// Mute or unmute lane `i` (its track in the edit), as one undo step.
+    fn toggle_mute(&mut self, i: usize, muted: bool) {
+        let Some(track) = self.edit.tracks.get(i) else { return };
+        if track.muted == muted {
+            return;
+        }
+        let label = self.info.source_tracks().get(i).map_or_else(|| format!("Track {}", i + 1), |a| a.label());
+        let stream = track.index;
+        self.push_undo(self.edit.clone());
+        self.edit.tracks[i].muted = muted;
+        log::info!("editor: {} \"{label}\" (audio stream {stream}, track {})", if muted { "muted" } else { "unmuted" }, i + 1);
+        self.apply_mix();
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, target: &EditTarget, preview_share: &mut Option<f32>, delete_permanently: bool) -> EditorOutcome {
         // The clip as named in the library; decoding uses `target.source`.
         let source = target.clip.as_path();
@@ -659,13 +715,7 @@ impl Ready {
             resp
         });
         // What's heard: the edit, with only the soloed track if there is one.
-        let mut mix = self.edit.tracks.clone();
-        if let Some(solo) = self.solo {
-            for (i, t) in mix.iter_mut().enumerate() {
-                t.muted |= i != solo;
-            }
-        }
-        self.player.set_mix(mix);
+        self.apply_mix();
         // What's cut out, skipped while playing.
         self.player.set_cuts(&self.edit.kept());
         // As loud as you listen, in the player too (they share it): the
@@ -941,6 +991,9 @@ impl Ready {
 
         // --- Timeline: ruler, video and sound lanes on one time axis ---
         self.timeline(ui, timeline);
+        // Volume, mute or solo changed on a lane or its menu this frame: the
+        // sound follows before the frame ends.
+        self.apply_mix();
         if let Some(e) = self.player.audio_error() {
             ui.colored_label(crate::theme::pal(ui).warn, format!("No sound preview: {e}"));
         }
@@ -2563,11 +2616,11 @@ impl Ready {
                 };
                 let muted = track.muted;
                 if put(m_rect, "M", muted, false, if muted { "Unmute" } else { "Mute" }) {
-                    self.push_undo(self.edit.clone());
-                    self.edit.tracks[i].muted = !muted;
+                    self.toggle_mute(i, !muted);
                 }
                 if put(s_rect, "S", solo_before == Some(i), true, "Solo: hear only this track (not saved)") {
                     self.solo = if solo_before == Some(i) { None } else { Some(i) };
+                    self.apply_mix();
                 }
             }
             // Right-click: the volume (where the playhead is) to type, mute,
@@ -2602,10 +2655,7 @@ impl Ready {
                 self.set_level_at(i, now_t, db);
             }
             match pick {
-                Some(0) => {
-                    self.push_undo(self.edit.clone());
-                    self.edit.tracks[i].muted = !muted;
-                }
+                Some(0) => self.toggle_mute(i, !muted),
                 Some(1) => self.solo = if solo_before == Some(i) { None } else { Some(i) },
                 Some(2) => {
                     self.push_undo(self.edit.clone());
@@ -2811,8 +2861,8 @@ impl Ready {
                     track.gain = media::from_db(db);
                 }
                 Some(Act::Mute(i)) => {
-                    self.push_undo(self.edit.clone());
-                    self.edit.tracks[i].muted = !self.edit.tracks[i].muted;
+                    let muted = self.edit.tracks.get(i).is_some_and(|t| t.muted);
+                    self.toggle_mute(i, !muted);
                 }
                 Some(Act::RemovePoint(i, k)) => self.remove_point(i, k),
                 Some(Act::Typed(i, db)) => self.set_level_at(i, vol_t, db),
@@ -3575,5 +3625,48 @@ mod downloading_tests {
         let from = Resume { at: 12.5, playing: true };
         let ed = Editor::downloading(Path::new("/nowhere/Clutch.mp4"), "cloud-id", None, true, Some(from));
         assert!(ed.resume().is_some_and(|r| r.at == 12.5 && !r.playing));
+    }
+}
+
+#[cfg(test)]
+mod track_order_tests {
+    use super::*;
+
+    fn info() -> ClipInfo {
+        let stream = |index, title: &str, in_mix| media::AudioStream { index, title: Some(title.to_owned()), in_mix };
+        ClipInfo {
+            duration: 3.0,
+            fps: 60.0,
+            width: 1920,
+            height: 1080,
+            codec: media::VideoCodec::H264,
+            video_kbps: None,
+            audio: vec![
+                stream(0, "Mix", false),
+                stream(1, "PushFPS", true),
+                stream(2, "MediaEncoder", true),
+                stream(3, "Discord", true),
+                stream(4, "Microphone", true),
+            ],
+            id: None,
+            bt601: false,
+        }
+    }
+
+    fn track(index: usize, gain: f32, muted: bool) -> TrackEdit {
+        TrackEdit { index, gain, muted, points: Vec::new() }
+    }
+
+    /// A sidecar whose tracks are shuffled, short or stale still mutes the
+    /// right stream and fills any missing track from the recording's layout.
+    #[test]
+    fn sidecar_tracks_line_up_with_the_source_streams() {
+        let info = info();
+        let shuffled = vec![track(4, 0.5, true), track(2, 1.0, false), track(9, 0.1, true)];
+        let fixed = tracks_for(&info, shuffled);
+        assert_eq!(fixed.iter().map(|t| t.index).collect::<Vec<_>>(), [1, 2, 3, 4]);
+        assert_eq!(fixed.iter().map(|t| t.muted).collect::<Vec<_>>(), [false, false, false, true]);
+        assert_eq!(fixed[1].gain, 1.0);
+        assert_eq!(fixed[3].gain, 0.5);
     }
 }
