@@ -105,6 +105,27 @@ if [ -n "${VPK_SIGN_PARAMS:-}" ]; then
 fi
 vpk '[win]' pack "${PACK_ARGS[@]}"
 
+# vpk needs the previous full package in OUT to build the delta, but must not
+# publish it as an asset of this release or leave it in the new release feed.
+python3 - "$OUT" "$VERSION" <<'PYCLEAN'
+import json, sys
+from pathlib import Path
+out, version = Path(sys.argv[1]), sys.argv[2]
+prefix = f"NitroClip-{version}-"
+for p in out.glob("NitroClip-*-full.nupkg"):
+    if p.name not in (f"{prefix}full.nupkg",):
+        p.unlink()
+feed = out / "releases.win.json"
+if feed.exists():
+    data = json.loads(feed.read_text())
+    data["Assets"] = [a for a in data.get("Assets", []) if a.get("Version") == version and str(a.get("FileName", "")).startswith(prefix)]
+    feed.write_text(json.dumps(data, separators=(",", ":")))
+legacy = out / "RELEASES"
+if legacy.exists():
+    lines = [l for l in legacy.read_text(encoding="utf-8-sig").splitlines() if f"NitroClip-{version}-" in l]
+    legacy.write_text("\ufeff" + "\n".join(lines) + ("\n" if lines else ""), encoding="utf-8")
+PYCLEAN
+
 cat > "$OUT/NITRO_RELEASE_NOTES.txt" <<'NOTES'
 NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), branded for the nitro homelab. Modified 2026-12-23; see NOTICE.md.
 - Installer: NitroClip-win-Setup.exe (per-user, no admin; unsigned, so SmartScreen may warn: More info -> Run anyway).
@@ -115,6 +136,7 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - App/crate/binary renamed to `nitroclip` (`nitroclip.exe`); startup entries and Velopack shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default (`upstream-cloud`), shrinking the default build.
 - License gate: only terminal server refusals (invalid/revoked/expired key, device limit/mismatch, blacklist) lock; rate limits, gateway/5xx and malformed replies retry; server-signed 7-day offline lease (Ed25519 pinned host key, bound to key hash/device/license expiry, with a persisted seen_at high-water mark against clock rollback) after a successful check; invalid lease data is logged and ignored without blocking online sign-in; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash. Settings → About shows License status (expires, last verified, offline grace) with Retry now.
 - Upgrade migration: copies only settings (with paths rewritten), background, sounds/links/voice samples in the background, and removes the old plaintext `hasteclip/license.json`; caches, thumbnails, proxies, updates and old account/share token files are skipped.
+- Beta update check fix: release lists are sorted newest-published first like Velopack, so Beta finds the newer beta manifest instead of failing with "The update feed doesn't match the signed release"; release packaging no longer uploads/feeds the previous full nupkg.
 - Reliable clip saving: the Saving state is driven by ordered capture-thread events (a fast shortcut/voice/control save can no longer leave the button stuck on "Saving…"), saved clips move once straight to their automatic name without replacing existing clips, small clips (under 32 MB) are flushed before "Clip saved" and larger ones in a background thread, and the toast shows the save time; a save-thread panic still reports an error, leftover `.writing` clips are validated as complete MP4s before moving to a visible `Recovered/` folder on next launch, and an unavailable clips folder falls back to a local `Recovered` folder with a banner to move them back or open the folder. Folder checks run with a timeout and short cache so offline drives don't stall save/stop. Partial scan errors show the readable clips behind a non-blocking banner and only pause metadata pruning; update manifest fetch errors are transport errors (retried/reported, not skipped). Saved links keep a 7-day grace after expiry. Live source mute/volume changes (rows, settings dialog, tray) reach the capture immediately. Releases now default to beta/prerelease so stable testers aren't notified every build.
 - Built-in clip names: clips are automatically named "Game - detail - length · time" (e.g. "Counter-Strike 2 - 3 kills on Mirage - 1m 30s · 16.12.05") or "Game - length · time" ("Desktop - 54s · 16.12.05", 24-hour with seconds) with no setting to manage; older 4.12 PM names still show as 4:12 PM; older timestamp clips and existing auto-names gain their capture time once on launch, custom names stay untouched.
 - UI readability/accessibility: custom backgrounds stay sharp with translucent frosted-glass panels (dimming is continuous 0-90%, automatically chosen from the picture's bright areas / 90th-percentile luma, with a contrast warning), brighter helper text, WCAG contrast tests per palette; Settings → App adds interface scale, text size, high contrast and reduced-motion; selected options use accent fill/outline (destructive delete in red, with first-time warning), warnings use amber icon/actions (mic signal → raise level/open sound settings; Steam → open Steam settings), page headings stay transparent over custom backgrounds (no header strip/divider), library sort/collapse are real controls, cards show favorite/tag/Nitro-share badges and share expiry, game icons fall back to the executable, stopping clipping with buffered footage asks first, voice samples are off by default with location and Delete all, legacy Hasteclip folders get a one-time move offer, and Windows supports Windows 11 snap layouts on the custom title bar.

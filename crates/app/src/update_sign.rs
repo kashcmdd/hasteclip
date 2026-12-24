@@ -210,12 +210,22 @@ pub fn allowed_channel(manifest: &Manifest, channel: crate::settings::UpdateChan
     }
 }
 
+/// Sort GitHub releases newest first by publication time, as Velopack's
+/// GithubSource does. GitHub's list puts the latest stable release before a
+/// newer prerelease, which made a Beta check pick the older signed manifest.
+pub(crate) fn newest_first(releases: &mut [serde_json::Value]) {
+    let time = |r: &serde_json::Value| {
+        r["published_at"].as_str().or_else(|| r["created_at"].as_str()).unwrap_or("").to_owned()
+    };
+    releases.sort_by(|a, b| time(b).cmp(&time(a)));
+}
+
 /// Verify the newest release eligible for `channel` and return its manifest.
 /// Stable skips GitHub prereleases and beta manifests; beta accepts the newest
 /// signed release whether stable or beta.
 pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result<Manifest, SignError> {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
-    let releases: Vec<serde_json::Value> = agent()
+    let mut releases: Vec<serde_json::Value> = agent()
         .get(&url)
         .header("User-Agent", "NitroClip-updater")
         .header("Accept", "application/vnd.github+json")
@@ -224,6 +234,7 @@ pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result
         .body_mut()
         .read_json()
         .map_err(|e| transport(format!("GitHub's answer didn't make sense: {e}")))?;
+    newest_first(&mut releases);
     for release in releases {
         if release["draft"].as_bool() == Some(true) {
             continue;
@@ -394,6 +405,18 @@ mod tests {
         assert!(super::allowed_channel(&stable_manifest, crate::settings::UpdateChannel::Beta));
         assert!(!super::allowed_channel(&parsed, crate::settings::UpdateChannel::Stable));
         assert!(super::allowed_channel(&parsed, crate::settings::UpdateChannel::Beta));
+    }
+
+    #[test]
+    fn releases_are_checked_newest_published_first() {
+        let mut releases = vec![
+            serde_json::json!({"tag_name": "v0.11.0-nitro.63", "published_at": "2026-12-24T02:09:22Z"}),
+            serde_json::json!({"tag_name": "v0.11.0-nitro.64", "published_at": "2026-12-24T06:30:55Z"}),
+            serde_json::json!({"tag_name": "v0.11.0-nitro.62", "published_at": "2026-12-23T20:38:33Z"}),
+        ];
+        super::newest_first(&mut releases);
+        let tags: Vec<&str> = releases.iter().map(|r| r["tag_name"].as_str().unwrap()).collect();
+        assert_eq!(tags, ["v0.11.0-nitro.64", "v0.11.0-nitro.63", "v0.11.0-nitro.62"]);
     }
 
     #[test]

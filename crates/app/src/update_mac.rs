@@ -112,7 +112,9 @@ pub fn check(current: &str, channel: crate::settings::UpdateChannel) -> Result<O
         .read_json::<serde_json::Value>()
         .context("GitHub's answer didn't make sense")?;
     let mut newest: Option<Release> = None;
-    for r in value.as_array().cloned().unwrap_or_default() {
+    let mut releases = value.as_array().cloned().unwrap_or_default();
+    crate::update_sign::newest_first(&mut releases);
+    for r in releases {
         if r["draft"].as_bool() == Some(true) {
             continue;
         }
