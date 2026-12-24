@@ -233,14 +233,14 @@ impl<C: Capture> Outputs<C> {
     /// of it, or all of it (`None`, or more than it keeps).
     pub(crate) fn save_clip(&mut self, dir: &Path, seconds: Option<u32>) -> Result<crate::PendingClip> {
         let session = self.session.as_ref().filter(|_| self.running.replay).context("clipping isn't running")?;
-        let dir = usable_dir(dir)
+        let dir = usable_dir_cached(dir)
             .map(|()| dir.to_path_buf())
             .unwrap_or_else(|e| {
                 let fallback = crate::output::fallback_clip_dir();
                 log::warn!("clips folder {} can't be used ({e}); saving to {}", dir.display(), fallback.display());
                 fallback
             });
-        usable_dir(&dir).with_context(|| format!("the recovery folder {} can't be used either", dir.display()))?;
+        usable_dir_cached(&dir).map_err(|e| anyhow!("the recovery folder {} can't be used either: {e}", dir.display()))?;
         let secs = clip_seconds(self.replay_seconds, seconds);
         log::info!("saving a clip of the last {secs:.0} s{} into {}", if seconds.is_some_and(|s| f64::from(s) > secs) { " (all that's kept: less than asked)" } else { "" }, dir.display());
         writer::request_clip(session.writer(), &dir, &self.container_ext, secs)
@@ -274,6 +274,42 @@ fn usable_dir(dir: &Path) -> std::io::Result<()> {
     drop(file);
     let _ = std::fs::remove_file(&probe);
     Ok(())
+}
+
+/// Check a save folder on its own short-lived thread with a deadline: an
+/// offline mapped/UNC drive can hold `create_dir_all` for tens of seconds,
+/// which mustn't stall the capture thread (and Saving/Stop handling). The
+/// answer is cached for a few seconds so every save doesn't re-probe.
+fn usable_dir_cached(dir: &Path) -> Result<(), String> {
+    use std::sync::Mutex;
+    #[derive(Clone)]
+    struct Checked {
+        dir: PathBuf,
+        at: Instant,
+        result: Result<(), String>,
+    }
+    static CACHE: Mutex<Option<Checked>> = Mutex::new(None);
+    const FRESH: Duration = Duration::from_secs(3);
+    const WAIT: Duration = Duration::from_millis(200);
+    if let Ok(cache) = CACHE.lock()
+        && let Some(c) = cache.as_ref()
+        && c.dir == dir
+        && c.at.elapsed() < FRESH
+    {
+        return c.result.clone();
+    }
+    let (tx, rx) = mpsc::channel();
+    let path = dir.to_path_buf();
+    let result = match std::thread::Builder::new().name("clip-dir-check".into()).spawn(move || {
+        let _ = tx.send(usable_dir(&path).map_err(|e| e.to_string()));
+    }) {
+        Ok(_) => rx.recv_timeout(WAIT).unwrap_or_else(|_| Err(format!("took over {} ms to answer", WAIT.as_millis()))),
+        Err(e) => Err(format!("couldn't start the folder check: {e}")),
+    };
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some(Checked { dir: dir.to_path_buf(), at: Instant::now(), result: result.clone() });
+    }
+    result
 }
 
 #[cfg(test)]

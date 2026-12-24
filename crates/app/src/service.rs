@@ -271,10 +271,19 @@ impl CaptureService {
                                 thread::spawn(move || match deliver_clip(pending, details) {
                                     Ok(path) => {
                                         let took = started.elapsed().as_secs_f64();
-                                        // Flush the just-named file off the save path:
-                                        // a crash just after "Clip saved" mustn't leave
-                                        // a half-cached file.
-                                        sync_in_background(path.clone());
+                                        // Small clips are flushed before saying "Clip
+                                        // saved"; big ones (a long replay can be ~1 GB)
+                                        // flush in the background so the UI and the
+                                        // next save aren't held up.
+                                        const FLUSH_BEFORE_SAVED: u64 = 32 << 20;
+                                        let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= FLUSH_BEFORE_SAVED);
+                                        if small {
+                                            if let Err(e) = sync_file(&path) {
+                                                log::warn!("couldn't flush saved clip {}: {e}", path.display());
+                                            }
+                                        } else {
+                                            sync_in_background(path.clone());
+                                        }
                                         log::info!("clip saved: {} (ready in {:.0} ms)", path.display(), took * 1000.0);
                                         send(&evt_tx, Evt::Saved(path, Some(took)));
                                     }
@@ -485,18 +494,18 @@ fn deliver_clip(pending: capture::PendingClip, details: Details) -> anyhow::Resu
     }
 }
 
-/// Flush a saved file to disk off the saving path, so "Clip saved" and the
-/// next save aren't held up by a slow flush, but a crash soon after it still
-/// leaves a complete file.
+/// Flush a saved file to disk.
+fn sync_file(path: &Path) -> std::io::Result<()> {
+    std::fs::OpenOptions::new().write(true).open(path)?.sync_all()
+}
+
+/// Flush a large saved file to disk off the saving path, so "Clip saved" and
+/// the next save aren't held up by a slow flush. Small clips are flushed
+/// before `Saved` is sent (see `FLUSH_BEFORE_SAVED`).
 fn sync_in_background(path: PathBuf) {
     let _ = thread::Builder::new().name("clip-sync".into()).spawn(move || {
-        match std::fs::OpenOptions::new().write(true).open(&path) {
-            Ok(file) => {
-                if let Err(e) = file.sync_all() {
-                    log::warn!("couldn't flush saved clip {}: {e}", path.display());
-                }
-            }
-            Err(e) => log::warn!("couldn't open saved clip {} to flush it: {e}", path.display()),
+        if let Err(e) = sync_file(&path) {
+            log::warn!("couldn't flush saved clip {}: {e}", path.display());
         }
     });
 }
@@ -535,27 +544,49 @@ fn landed_partial(partial: PathBuf, out: PathBuf, details: Details) -> anyhow::R
 }
 
 /// Move a freshly written file into place: retry a rename while a scanner or
-/// indexer holds it, then fall back to copy+remove (also works across drives).
+/// indexer holds it, then fall back to a *new* copy only when the rename hit
+/// a lock or a cross-device move. Never overwrite an existing clip, and clean
+/// up a copy that fails part way.
 fn place_new_file(from: &Path, to: &Path) -> std::io::Result<()> {
     match rename_new_file(from, to) {
         Ok(()) => Ok(()),
-        Err(rename_err) => match std::fs::copy(from, to) {
-            Ok(_) => {
-                let _ = std::fs::remove_file(from);
-                Ok(())
-            }
-            Err(copy_err) => Err(std::io::Error::new(
-                rename_err.kind(),
-                format!("rename failed ({rename_err}); copy failed ({copy_err})"),
-            )),
-        },
+        Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::CrossesDevices) => {
+            copy_new_file(from, to).map_err(|copy_err| {
+                std::io::Error::new(e.kind(), format!("rename failed ({e}); copy failed ({copy_err})"))
+            })
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Copy `from` to a destination that must not exist yet; partial copies are
+/// removed. `create_new` refuses to replace another clip.
+fn copy_new_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    let mut src = std::fs::File::open(from)?;
+    let mut dst = std::fs::OpenOptions::new().write(true).create_new(true).open(to)?;
+    let copied = std::io::copy(&mut src, &mut dst).and_then(|_| dst.sync_all());
+    drop(dst);
+    drop(src);
+    match copied {
+        Ok(_) => {
+            let _ = std::fs::remove_file(from);
+            Ok(())
+        }
+        Err(e) => {
+            let _ = std::fs::remove_file(to);
+            Err(e)
+        }
     }
 }
 
 /// Rename with a retry while an antivirus scan or search indexer holds it.
+/// Refuses to replace an existing file.
 fn rename_new_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
+        if to.exists() {
+            return Err(std::io::Error::new(std::io::ErrorKind::AlreadyExists, "the target already exists"));
+        }
         match std::fs::rename(from, to) {
             Ok(()) => return Ok(()),
             Err(e) if std::time::Instant::now() < deadline && e.kind() == std::io::ErrorKind::PermissionDenied => {
@@ -647,6 +678,27 @@ mod tests {
         let e = Err::<(), _>(io).context(r"couldn't finish E:\.clip.mp4").unwrap_err();
         assert_eq!(super::describe(&e), "Your disk is full. Free up some space and try again.");
         assert_eq!(super::describe(&anyhow::anyhow!("nothing was recorded")), "nothing was recorded");
+    }
+
+    /// The copy fallback never overwrites an existing clip; a failed copy
+    /// leaves no truncated file at the destination.
+    #[test]
+    fn copy_fallback_never_replaces_an_existing_clip() {
+        let dir = std::env::temp_dir().join(format!("nitroclip-place-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let (from, to) = (dir.join("from.mp4"), dir.join("to.mp4"));
+        std::fs::write(&from, b"new clip").unwrap();
+        std::fs::write(&to, b"older clip").unwrap();
+        let err = super::copy_new_file(&from, &to).unwrap_err();
+        assert_eq!(err.kind(), std::io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(&to).unwrap(), b"older clip", "the existing clip is untouched");
+        assert_eq!(std::fs::read(&from).unwrap(), b"new clip");
+        // A real copy leaves the data at the destination and removes the source.
+        let fresh = dir.join("fresh.mp4");
+        super::copy_new_file(&from, &fresh).unwrap();
+        assert_eq!(std::fs::read(&fresh).unwrap(), b"new clip");
+        assert!(!from.exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// A clip finishes at its hidden partial path and is moved once, straight

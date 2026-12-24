@@ -282,7 +282,9 @@ impl App {
             self.sources_panel(&mut panel_ui);
         }
         self.settings_dialog(ui.ctx(), frame.as_deref(), aspect);
-        self.live_audio.set_limiter(self.settings.limiter);
+        // Any change in the rows or their dialog (volume, mute, mono, noise
+        // reduction) takes effect at once in the live capture too.
+        crate::push_live_audio(&self.live_audio, &self.settings);
         if around.clicked() && !menu_open {
             self.select_nothing();
         }

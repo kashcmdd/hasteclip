@@ -704,7 +704,7 @@ pub(crate) enum Switch {
 /// Each sound source's volume, mute, noise reduction and mono, and the
 /// limiter, into the live audio: at launch and on a preset switch, all at
 /// once (the Sources page keeps them in step while it's drawn).
-fn push_live_audio(live_audio: &capture::mixer::LiveAudio, settings: &settings::RecordSettings) {
+pub(crate) fn push_live_audio(live_audio: &capture::mixer::LiveAudio, settings: &settings::RecordSettings) {
     live_audio.set_limiter(settings.limiter);
     for s in &settings.audio_sources {
         let channel = live_audio.channel(&s.id);
@@ -1078,6 +1078,8 @@ struct App {
     library_empty_guard: bool,
     /// The first folder/file a partial scan couldn't read, shown in the banner.
     library_error: Option<String>,
+    /// Clips saved to the fallback recovery folder, offered for moving in.
+    recovered_clips: usize,
     /// Which of the library's folders (games) the library shows.
     pub(crate) library_filter: library::Filter,
     /// And whether clips, screenshots or both.
@@ -1153,6 +1155,7 @@ impl App {
         sound::preload(&settings.save_sound.sound);
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
+        let recovered_outside = capture::output::recovered_clips().len();
         let saved_settings = settings.to_json();
         // On a brand-new install make the default clips folder now (an
         // existing install whose folder is missing is shown as unavailable).
@@ -1356,6 +1359,7 @@ impl App {
             library_unavailable,
             library_empty_guard,
             library_error,
+            recovered_clips: recovered_outside,
             library_filter: library::Filter::All,
             library_kind: library::ShowKind::All,
             collections,
@@ -1540,6 +1544,34 @@ impl App {
         app
     }
 
+    /// Move clips saved to the fallback recovery folder into the library.
+    /// Returns how many moved and the first failure, if any.
+    fn move_recovered_clips(&mut self) -> (usize, Option<String>) {
+        let lib = self.settings.output_dir.clone();
+        if let Err(e) = std::fs::create_dir_all(&lib) {
+            return (0, Some(format!("the clips folder {} can't be used: {e}", lib.display())));
+        }
+        let (mut moved, mut failed) = (0usize, None);
+        for src in capture::output::recovered_clips() {
+            let name = src.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "recovered.mp4".into());
+            let dest = crate::clips::free_path(&lib, &name);
+            let result = match std::fs::rename(&src, &dest) {
+                Ok(()) => Ok(()),
+                Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => std::fs::copy(&src, &dest).and_then(|_| std::fs::remove_file(&src)),
+                Err(e) => Err(e),
+            };
+            match result {
+                Ok(()) => moved += 1,
+                Err(e) => {
+                    if failed.is_none() {
+                        failed = Some(format!("{}: {e}", src.display()));
+                    }
+                }
+            }
+        }
+        (moved, failed)
+    }
+
     fn refresh_clips(&mut self) {
         self.refresh_clips_with(false);
     }
@@ -1562,6 +1594,7 @@ impl App {
             return;
         }
         let scanned = clips::scan_checked(&lib);
+        let partial = !scanned.errors.is_empty();
         if let Some(err) = scanned.errors.first() {
             if self.library_error.as_deref() != Some(err.as_str()) || !self.library_unavailable {
                 log::warn!("library scan couldn't read {} path(s): {err}", scanned.errors.len());
@@ -1569,10 +1602,9 @@ impl App {
             self.library_unavailable = true;
             self.library_empty_guard = false;
             self.library_error = Some(err.clone());
-            return;
         }
         let scanned = scanned.clips;
-        if !allow_empty && scanned.is_empty() {
+        if !partial && !allow_empty && scanned.is_empty() {
             let same = self.tags.library() == lib && self.collections.library() == lib;
             let metadata_present = if same {
                 self.tags.has_metadata() || self.collections.has_metadata()
@@ -1589,10 +1621,14 @@ impl App {
                 return;
             }
         }
-        self.library_unavailable = false;
-        self.library_empty_guard = false;
-        self.library_error = None;
+        if !partial {
+            self.library_unavailable = false;
+            self.library_empty_guard = false;
+            self.library_error = None;
+        }
         store::set_library(&lib);
+        // A partial scan still shows what could be read; pruning waits for
+        // the folder to be readable again.
         self.clips = scanned;
         // The clips only in the cloud, in the library with the rest.
         let only = self.cloud_only_clips(&self.clips);
@@ -1613,13 +1649,17 @@ impl App {
         if self.folded.library() != lib {
             self.folded = library::FoldedDays::load(&lib);
         }
-        self.collections.reconnect(&self.clips);
-        self.tags.reconnect(&self.clips);
+        if !partial {
+            self.collections.reconnect(&self.clips);
+            self.tags.reconnect(&self.clips);
+        }
         self.selection.retain(&self.clips);
-        self.library_filter.retain(&self.clips, &self.collections, &self.tags, &self.links);
-        // The last screenshot gone: the choice of clips or screenshots goes too.
-        if !self.clips.iter().any(clips::Clip::is_image) {
-            self.library_kind = library::ShowKind::All;
+        if !partial {
+            self.library_filter.retain(&self.clips, &self.collections, &self.tags, &self.links);
+            // The last screenshot gone: the choice of clips or screenshots goes too.
+            if !self.clips.iter().any(clips::Clip::is_image) {
+                self.library_kind = library::ShowKind::All;
+            }
         }
     }
 
@@ -2411,6 +2451,10 @@ impl eframe::App for App {
         self.come_to_front(ctx, _frame);
         self.background(ctx);
         self.pump_tray(ctx);
+        // Every sound control (the Sources rows, their settings dialog, the
+        // tray, presets and a control app) reaches the live channels here,
+        // even when the Sources page isn't being drawn.
+        push_live_audio(&self.live_audio, &self.settings);
         // Once all of this frame's changes are in.
         self.tell_control();
         self.handle_close(ctx);
@@ -2484,6 +2528,7 @@ impl App {
         self.last_poll = Some(now);
         self.permission = permission_now();
         laps.lap("permission");
+        self.recovered_clips = capture::output::recovered_clips().len();
         // Rescanned only when a folder actually changed (cheap, no watcher thread).
         let stamp = clips::stamp(&self.settings.output_dir);
         if stamp != self.library_stamp {
@@ -3129,6 +3174,7 @@ impl App {
     pub(crate) fn notice_up(&self) -> bool {
         let screen = cfg!(target_os = "macos") && self.permission == capture::Permission::Denied;
         self.library_unavailable
+            || self.recovered_clips > 0
             || self.tags.is_readonly()
             || matches!(self.ffmpeg_problem.get(), Some(Some(_)))
             || screen
@@ -3228,6 +3274,49 @@ impl App {
                     Ok(()) => self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Restored tags from backup"),
                     Err(e) => self.toast_error(e),
                 }
+            }
+        }
+        if self.recovered_clips > 0 {
+            let p = theme::pal(ui);
+            let mut move_in = false;
+            let mut open = false;
+            let n = self.recovered_clips;
+            let folder = capture::output::fallback_clip_dir();
+            let plural = if n == 1 { "" } else { "s" };
+            ui.add_space(8.0);
+            egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                ui.horizontal_top(|ui| {
+                    ui.label(theme::text(egui_phosphor::regular::WARNING, 20.0, theme::W::Regular).color(p.warn));
+                    ui.add_space(4.0);
+                    ui.vertical(|ui| {
+                        ui.add(egui::Label::new(theme::text(format!("{n} recovered clip{plural} saved outside the library"), 13.5, theme::W::Medium).color(p.text)).wrap());
+                        ui.add(egui::Label::new(theme::text(format!("Kept in {}. Move them into the library to see them with your other clips.", folder.display()), 12.5, theme::W::Regular).color(p.text2)).wrap());
+                    });
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if ui.add(ui_kit::Btn::normal(format!("Move {n} into library")).small().tip("Move the recovered clips into the clips folder")).clicked() {
+                            move_in = true;
+                        }
+                        if ui.add(ui_kit::Btn::ghost("Open Recovered folder").small().tip("Show the recovered clips in the file manager")).clicked() {
+                            open = true;
+                        }
+                    });
+                });
+            });
+            if open {
+                let _ = std::fs::create_dir_all(&folder);
+                let _ = crate::clips::open_in_default_app(&folder);
+            }
+            if move_in {
+                let (moved, failed) = self.move_recovered_clips();
+                if moved > 0 {
+                    self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, format!("Moved {moved} recovered clip{} into the library", if moved == 1 { "" } else { "s" }));
+                    self.refresh_clips();
+                }
+                if let Some(e) = failed {
+                    self.toast_error(format!("Couldn't move a recovered clip: {e}"));
+                }
+                self.recovered_clips = capture::output::recovered_clips().len();
             }
         }
         if let Some(Some(problem)) = self.ffmpeg_problem.get() {
@@ -3804,6 +3893,9 @@ impl App {
                 s.muted = mute;
             }
         }
+        // Muting the mic from the tray must reach a running capture at once,
+        // even though the Sources page isn't open.
+        push_live_audio(&self.live_audio, &self.settings);
         self.sync_capture_sources();
         self.toast_icon(
             if mute { egui_phosphor::regular::MICROPHONE_SLASH } else { egui_phosphor::regular::MICROPHONE },
@@ -4360,6 +4452,7 @@ impl App {
                     let outside = !path.starts_with(&self.settings.output_dir);
                     let took = took.map_or_else(String::new, |s| format!(" in {s:.1} s"));
                     if outside {
+                        self.recovered_clips = capture::output::recovered_clips().len();
                         let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
                         self.overlay_note_detail(egui_phosphor::regular::CHECK_CIRCLE, "Clip saved to recovery folder", Some(folder));
                         self.toast_action(egui_phosphor::regular::CHECK_CIRCLE, format!("Clips folder unavailable — saved to Recovered{took}"), "Play", shell::ToastAction::Show(path.clone()));
@@ -4484,6 +4577,26 @@ mod state_tests {
     /// that fell behind, by the capture's layer id: the recording's own
     /// capture (0) is the screen, but a Display source drawn from it in the
     /// screen's stead (#64) is called what that source is.
+    #[test]
+    fn pushing_settings_applies_mutes_and_volumes_to_live_channels() {
+        let live = capture::mixer::LiveAudio::new();
+        let mut mic = settings::AudioSourceCfg::new(
+            "Microphone",
+            settings::SourceKind::Microphone { device: capture::audio::DEFAULT_DEVICE.into() },
+        );
+        let id = mic.id.clone();
+        mic.volume_db = -6.0;
+        mic.muted = true;
+        let mut s = settings::RecordSettings::default();
+        s.audio_sources = vec![mic];
+        super::push_live_audio(&live, &s);
+        assert_eq!(live.channel(&id).gain(), 0.0, "a muted source records silence");
+        s.audio_sources[0].muted = false;
+        super::push_live_audio(&live, &s);
+        let expected = crate::sources_ui::from_db(-6.0);
+        assert!((live.channel(&id).gain() - expected).abs() < 1e-6, "unmuting restores its volume");
+    }
+
     #[test]
     fn empty_or_unreadable_library_is_guarded_only_with_metadata() {
         assert_eq!(super::library_state(false, false, false, false), (true, false));

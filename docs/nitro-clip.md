@@ -90,15 +90,23 @@ used as this fork's branding.
   clips folder keeps tags and collections behind a Retry banner. Settings →
   Clips exports/imports tags, favorites and collections as JSON. On Windows the
   custom maximize button is reported for Windows 11 snap layouts.
-- **Reliable clip saving.** Saved clips move once to their automatic name and
-  are flushed to disk in the background after “Clip saved”; the toast reports
-  the save time. A save-thread panic still reports an error, leftover
-  `.writing` clips are moved to a visible `Recovered/` folder on next launch,
-  and if the configured clips folder is unavailable the clip is saved to the
-  local NitroClip `Recovered` folder with a notice. An unreadable subfolder
-  also pauses tag/collection pruning behind the Retry banner. Update checks
-  distinguish a network failure from an old/malformed release, so a failed
-  manifest fetch is retried and reported instead of skipped.
+- **Reliable clip saving.** Saved clips move once to their automatic name
+  (copy fallback refuses to overwrite an existing clip); small clips (under
+  32 MB) are flushed before “Clip saved” and larger ones in a background
+  thread; the toast reports the save time. A save-thread panic still reports
+  an error, leftover `.writing` clips are validated as complete MP4s before
+  moving to a visible `Recovered/` folder on next launch, and if the
+  configured clips folder is unavailable the clip is saved to the local
+  NitroClip `Recovered` folder with a banner to move recovered clips back or
+  open that folder. Folder checks use a timeout and cache so offline mapped
+  drives don't stall save/stop. An unreadable subfolder shows the readable
+  clips behind a non-blocking banner and only pauses tag/collection pruning.
+  Update checks distinguish a network failure from an old/malformed release,
+  so a failed manifest fetch is retried and reported instead of skipped.
+  Saved links keep a 7-day grace after expiry; live source mute/volume changes
+  from rows, their settings dialog or the tray reach a running capture at
+  once. Releases default to beta/prerelease so stable-channel testers aren't
+  notified for every build.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.
@@ -147,7 +155,8 @@ used as this fork's branding.
   `NITRO_SIGNING_KEY_PASSPHRASE` for an encrypted PEM.
 - **Release and updates.** Fork Windows releases are built by the manual
   **NitroClip Release** workflow or locally with
-  `scripts/release-local.sh <version>`, publishing
+  `scripts/release-local.sh <version> [beta|stable]` (beta/prerelease is the
+  default so stable-channel testers aren't notified for every build), publishing
   `NitroClip-win-Setup.exe`, `NitroClip-win-Portable.zip`, Velopack update
   packages, `releases.win.json`/`assets.win.json`, signed manifest, and source
   zip. Installers are currently unsigned (Authenticode optional via

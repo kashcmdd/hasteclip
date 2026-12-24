@@ -91,12 +91,16 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   Windows reports the custom maximize button for Windows 11 snap layouts.
 - **Reliable clip saving.** The Saving state comes from ordered capture
   events so a fast shortcut/voice/control save can't leave it stuck; saved
-  clips move once straight to their automatic name, are flushed in the
-  background after "Clip saved", and the toast shows how long the save took.
+  clips move once straight to their automatic name without replacing existing
+  clips, small clips (under 32 MB) are flushed before "Clip saved" and larger
+  ones flush in the background, and the toast shows how long the save took.
   A failed finish is kept in a visible `Recovered/` folder on next launch
-  instead of deleted, a panic in the save thread is reported rather than
-  leaving Saving up, and if the configured clips folder is unavailable the
-  clip is saved to the local NitroClip Recovered folder with a notice.
+  only when it is a complete MP4, a panic in the save thread is reported
+  rather than leaving Saving up, and if the configured clips folder is
+  unavailable the clip is saved to the local NitroClip Recovered folder with
+  a banner to move recovered clips back into the library or open that folder.
+  Folder checks time out instead of stalling on offline drives; one unreadable
+  subfolder still shows the readable clips and pauses only pruning.
 - **Library, tray and notifications.** Favorites and custom tags (kept in
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
   filters; tags survive harmless timestamp changes (compared by size and kept
@@ -135,9 +139,10 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   (`NitroClip-release.json.sig`); updaters verify the built-in current/next
   public keys before trusting a release/feed. Settings → App → Updates lets
   you pick **Stable** (tested releases only) or **Beta** (prerelease builds
-  too). Local release builds take an optional second channel argument:
-  `./scripts/release-local.sh 0.11.0-nitro.42 beta` (marks the GitHub release
-  prerelease). Windows Authenticode signing is still optional (`VPK_SIGN_PARAMS`).
+  too). Local release builds now default to **beta/prerelease** so friends on
+  Stable aren't notified for every build; pass `stable` explicitly for a
+  stable release (`./scripts/release-local.sh <version> [beta|stable]`).
+  Windows Authenticode signing is still optional (`VPK_SIGN_PARAMS`).
 - **Build identity.** The app crate and executable are **`nitroclip`**
   (`nitroclip.exe` on Windows, `NitroClip.app` on macOS,
   `NitroClip-linux-x64.tar.gz` on Linux). Startup entries and shortcuts are

@@ -188,6 +188,7 @@ fn finish_writing_dir(dir: &Path) -> Vec<PathBuf> {
         }
         if nonzero
             && is_capture_name(&name, "clip_")
+            && complete_mp4(&path)
             && let Some(target) = keep_recovered(dir, &path, &name)
         {
             recovered.push(target);
@@ -197,6 +198,70 @@ fn finish_writing_dir(dir: &Path) -> Vec<PathBuf> {
     }
     let _ = std::fs::remove_dir(&writing);
     recovered
+}
+
+/// Whether a leftover clip has all of a plain (fast-start) MP4's top-level
+/// boxes and no truncated one: a clip interrupted mid-write has no complete
+/// `mdat`/`moov` and isn't worth keeping as a "recovered" clip.
+fn complete_mp4(path: &Path) -> bool {
+    use std::io::{Read as _, Seek as _, SeekFrom};
+    let Ok(mut f) = std::fs::File::open(path) else { return false };
+    let Ok(len) = f.metadata().map(|m| m.len()) else { return false };
+    let (mut ftyp, mut moov, mut mdat) = (false, false, false);
+    let mut at = 0u64;
+    let mut head = [0u8; 16];
+    while at + 8 <= len {
+        if f.seek(SeekFrom::Start(at)).is_err() || f.read_exact(&mut head[..8]).is_err() {
+            return false;
+        }
+        let small = u32::from_be_bytes([head[0], head[1], head[2], head[3]]);
+        let kind = [head[4], head[5], head[6], head[7]];
+        let (size, header) = if small == 1 {
+            if at + 16 > len || f.read_exact(&mut head[8..16]).is_err() {
+                return false;
+            }
+            let large = u64::from_be_bytes(head[8..16].try_into().unwrap_or_default());
+            (large, 16u64)
+        } else if small == 0 {
+            (len - at, 8u64)
+        } else {
+            (u64::from(small), 8u64)
+        };
+        if size < header || at.saturating_add(size) > len {
+            return false;
+        }
+        match &kind {
+            b"ftyp" => ftyp = true,
+            b"moov" => moov = true,
+            b"mdat" => mdat = true,
+            _ => {}
+        }
+        at = at.saturating_add(size);
+        if at == len {
+            break;
+        }
+    }
+    ftyp && moov && mdat
+}
+
+/// Clips saved to the fallback recovery folder while the configured clips
+/// folder was unavailable, for the app to offer moving into the library.
+pub fn recovered_clips() -> Vec<PathBuf> {
+    let dir = fallback_clip_dir();
+    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    let mut out: Vec<PathBuf> = entries
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| {
+            p.is_file()
+                && p.extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "mov" | "mkv" | "avi" | "webm"))
+                && (p.extension().and_then(|e| e.to_str()).is_some_and(|e| !e.eq_ignore_ascii_case("mp4") || complete_mp4(p)))
+        })
+        .collect();
+    out.sort();
+    out
 }
 
 /// Put a leftover finished clip in `dir/Recovered/` with a free name.
@@ -285,17 +350,20 @@ mod tests {
     fn recovers_from_the_writing_folder() {
         let dir = std::env::temp_dir().join(format!("hasteclip-recover-writing-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        // A recording cut off, and a clip, an edit and a screenshot half-written.
+        // A recording cut off, a complete clip left behind, an incomplete
+        // clip interrupted mid-write, an edit and a screenshot half-written.
         let file = in_progress(&dir.join("recording_2026-10-22_14-00-00.mp4"));
         assert!(file.parent().unwrap().ends_with(WRITING));
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&file, b"x").unwrap();
-        std::fs::write(in_progress(&dir.join("clip_2026-10-22_14-01-00.mp4")), b"x").unwrap();
+        fake_complete_mp4(&in_progress(&dir.join("clip_2026-10-22_14-01-00.mp4")));
+        std::fs::write(in_progress(&dir.join("clip_2026-10-22_14-04-00.mp4")), b"half a clip").unwrap();
         std::fs::write(in_progress(&dir.join("deagle clutch.mp4")), b"x").unwrap();
         // The same in a game's folder.
         let game = dir.join("osu!");
         std::fs::create_dir_all(&game).unwrap();
-        std::fs::write(in_progress(&game.join("clip_2026-10-22_14-02-00.mp4")), b"x").unwrap();
+        fake_complete_mp4(&in_progress(&game.join("clip_2026-10-22_14-02-00.mp4")));
+        std::fs::write(in_progress(&game.join("clip_2026-10-22_14-05-00.mp4")), b"truncated").unwrap();
         std::fs::write(in_progress(&game.join("screenshot_2026-10-22_14-03-00.png")), b"x").unwrap();
         std::fs::write(game.join("clip_2026-10-22_13-00-00.mp4"), b"x").unwrap();
 
@@ -306,10 +374,29 @@ mod tests {
             recovered,
             vec![dir.join("recording_2026-10-22_14-00-00.mp4"), rec_clip.clone(), game_clip.clone()]
         );
-        assert!(rec_clip.is_file() && game_clip.is_file(), "leftover clip files are recovered, not deleted");
+        assert!(rec_clip.is_file() && game_clip.is_file(), "complete leftover clips are recovered");
+        assert!(!dir.join("Recovered").join("clip_2026-10-22_14-04-00.mp4").exists(), "a truncated clip isn't recovered");
+        assert!(!game.join("Recovered").join("clip_2026-10-22_14-05-00.mp4").exists(), "a truncated game clip isn't recovered");
         assert!(!dir.join(WRITING).exists() && !game.join(WRITING).exists(), "nothing half-written is left");
         assert!(game.join("clip_2026-10-22_13-00-00.mp4").exists());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn fake_complete_mp4(path: &Path) {
+        let boxed = |kind: &[u8; 4], body: &[u8]| {
+            let mut b = Vec::new();
+            b.extend_from_slice(&((8 + body.len()) as u32).to_be_bytes());
+            b.extend_from_slice(kind);
+            b.extend_from_slice(body);
+            b
+        };
+        let mut bytes = boxed(b"ftyp", b"isom\0\0\x02\0isom");
+        bytes.extend(boxed(b"moov", b""));
+        bytes.extend(boxed(b"mdat", b"clip bytes"));
+        if let Some(dir) = path.parent() {
+            std::fs::create_dir_all(dir).unwrap();
+        }
+        std::fs::write(path, bytes).unwrap();
     }
 
     #[test]
