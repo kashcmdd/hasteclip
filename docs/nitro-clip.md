@@ -105,7 +105,10 @@ used as this fork's branding.
   so a failed manifest fetch is retried and reported instead of skipped.
   Saved links keep a 7-day grace after expiry; live source mute/volume changes
   from rows, their settings dialog or the tray reach a running capture at
-  once. Releases default to beta/prerelease so stable-channel testers aren't
+  once. In the clip editor, mute/volume/keyframes are matched to audio streams
+  by stream index when an edit loads and lane controls (M, S and their menus)
+  update the preview in the same frame; mute changes log the track and stream
+  index. Releases default to beta/prerelease so stable-channel testers aren't
   notified for every build.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
