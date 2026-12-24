@@ -11,6 +11,7 @@
 //! own from the settings it's started with (the clip length, the stream).
 
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc::{self, Sender};
 use std::time::{Duration, Instant};
 
@@ -232,10 +233,17 @@ impl<C: Capture> Outputs<C> {
     /// of it, or all of it (`None`, or more than it keeps).
     pub(crate) fn save_clip(&mut self, dir: &Path, seconds: Option<u32>) -> Result<crate::PendingClip> {
         let session = self.session.as_ref().filter(|_| self.running.replay).context("clipping isn't running")?;
-        std::fs::create_dir_all(dir)?;
+        let dir = usable_dir(dir)
+            .map(|()| dir.to_path_buf())
+            .unwrap_or_else(|e| {
+                let fallback = crate::output::fallback_clip_dir();
+                log::warn!("clips folder {} can't be used ({e}); saving to {}", dir.display(), fallback.display());
+                fallback
+            });
+        usable_dir(&dir).with_context(|| format!("the recovery folder {} can't be used either", dir.display()))?;
         let secs = clip_seconds(self.replay_seconds, seconds);
-        log::info!("saving a clip of the last {secs:.0} s{}", if seconds.is_some_and(|s| f64::from(s) > secs) { " (all that's kept: less than asked)" } else { "" });
-        writer::request_clip(session.writer(), dir, &self.container_ext, secs)
+        log::info!("saving a clip of the last {secs:.0} s{} into {}", if seconds.is_some_and(|s| f64::from(s) > secs) { " (all that's kept: less than asked)" } else { "" }, dir.display());
+        writer::request_clip(session.writer(), &dir, &self.container_ext, secs)
     }
 
     /// How far back clipping reaches (and Save clip saves), from now on.
@@ -255,8 +263,34 @@ fn clip_seconds(replay: u32, asked: Option<u32>) -> f64 {
     f64::from(asked.filter(|s| *s > 0).map_or(replay, |s| s.min(replay)))
 }
 
+/// Whether clips can actually be written in `dir`: makes it and leaves a
+/// small probe file (a missing drive or read-only folder fails here, before
+/// the replay has been copied out of memory).
+fn usable_dir(dir: &Path) -> std::io::Result<()> {
+    static PROBE: AtomicU64 = AtomicU64::new(0);
+    std::fs::create_dir_all(dir)?;
+    let probe = dir.join(format!(".nitroclip-write-{}-{}", std::process::id(), PROBE.fetch_add(1, Ordering::Relaxed)));
+    let file = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&probe)?;
+    drop(file);
+    let _ = std::fs::remove_file(&probe);
+    Ok(())
+}
+
 #[cfg(test)]
 mod length_tests {
+    #[test]
+    fn unusable_save_folders_are_detected() {
+        let base = std::env::temp_dir().join(format!("hc-usable-dir-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("not-a-folder");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(super::usable_dir(&file).is_err(), "a file can't hold clips");
+        let made = base.join("new-clips");
+        assert!(super::usable_dir(&made).is_ok(), "a new folder is made and tested");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
     #[test]
     fn a_clip_is_as_long_as_asked_up_to_what_is_kept() {
         assert_eq!(super::clip_seconds(120, None), 120.0);

@@ -89,6 +89,14 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   default with its location and Delete all; a one-time offer moves clips out
   of a legacy `…/Hasteclip` folder; game icons fall back to the executable.
   Windows reports the custom maximize button for Windows 11 snap layouts.
+- **Reliable clip saving.** The Saving state comes from ordered capture
+  events so a fast shortcut/voice/control save can't leave it stuck; saved
+  clips move once straight to their automatic name, are flushed in the
+  background after "Clip saved", and the toast shows how long the save took.
+  A failed finish is kept in a visible `Recovered/` folder on next launch
+  instead of deleted, a panic in the save thread is reported rather than
+  leaving Saving up, and if the configured clips folder is unavailable the
+  clip is saved to the local NitroClip Recovered folder with a notice.
 - **Library, tray and notifications.** Favorites and custom tags (kept in
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
   filters; tags survive harmless timestamp changes (compared by size and kept

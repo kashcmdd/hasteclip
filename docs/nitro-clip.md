@@ -35,7 +35,9 @@ used as this fork's branding.
   in `nitro_links.json`; per-link upload tokens and management URLs go to the
   OS keychain where available (file fallback), only changed links rewrite
   their keychain entries, and expired saved links are pruned with their
-  keychain entries. Unchanged clips reuse their link, and links can be
+  keychain entries once they have been expired for a week (so a wrong local
+  clock doesn't delete a still-live link before it can be revoked). Unchanged
+  clips reuse their link, and links can be
   revealed, copied (page/direct MP4/Markdown variants), opened or revoked.
   Server-issued manage URLs open an HttpOnly-cookie dashboard to extend expiry
   or revoke without the app. The dialog supports expiry (default 30 days;
@@ -88,6 +90,15 @@ used as this fork's branding.
   clips folder keeps tags and collections behind a Retry banner. Settings →
   Clips exports/imports tags, favorites and collections as JSON. On Windows the
   custom maximize button is reported for Windows 11 snap layouts.
+- **Reliable clip saving.** Saved clips move once to their automatic name and
+  are flushed to disk in the background after “Clip saved”; the toast reports
+  the save time. A save-thread panic still reports an error, leftover
+  `.writing` clips are moved to a visible `Recovered/` folder on next launch,
+  and if the configured clips folder is unavailable the clip is saved to the
+  local NitroClip `Recovered` folder with a notice. An unreadable subfolder
+  also pauses tag/collection pruning behind the Retry banner. Update checks
+  distinguish a network failure from an old/malformed release, so a failed
+  manifest fetch is retried and reported instead of skipped.
 - **Cloud and account panes hidden for now.** Upstream HasteClip account
   sign-in, plans/billing and Cloud storage are removed from Settings; cloud
   backup is disabled so the fork does not upload to upstream HasteClip cloud.

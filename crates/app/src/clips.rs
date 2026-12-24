@@ -115,19 +115,33 @@ pub fn human_bytes(bytes: u64) -> String {
     }
 }
 
+/// What one scan found: clips, and any folders/files it couldn't read (so
+/// the caller must not prune metadata for clips that may be hidden by them).
+pub struct Scanned {
+    pub clips: Vec<Clip>,
+    pub errors: Vec<String>,
+}
+
 /// The library's clips, newest first: the ones in `lib` itself and in its
 /// folders (one per game), one level deep. Missing dir → empty list (not an error).
 pub fn scan(lib: &Path) -> Vec<Clip> {
+    scan_checked(lib).clips
+}
+
+/// Like [`scan`], reporting unreadable folders/entries as well: one locked
+/// game folder or disconnected network folder must not look like deleted clips.
+pub fn scan_checked(lib: &Path) -> Scanned {
     // Only edited clips have ids; skip reading metadata when nothing's been edited.
     let any_edits = lib.join(crate::store::DIR).is_dir();
     let mut ids = Ids::of(lib);
-    let mut clips = scan_dir(lib, lib, None, any_edits, &mut ids);
-    for folder in folders(lib) {
-        clips.extend(scan_dir(lib, &lib.join(&folder), Some(&folder), any_edits, &mut ids));
+    let mut errors = Vec::new();
+    let mut clips = scan_dir(lib, lib, None, any_edits, &mut ids, &mut errors);
+    for folder in folders_checked(lib, &mut errors) {
+        clips.extend(scan_dir(lib, &lib.join(&folder), Some(&folder), any_edits, &mut ids, &mut errors));
     }
     ids.keep();
     clips.sort_by(|a, b| b.captured_at().cmp(&a.captured_at()));
-    clips
+    Scanned { clips, errors }
 }
 
 /// Ids read from the clips' files ([`crate::store::read_id`]), by path, with
@@ -184,13 +198,43 @@ impl Ids {
 /// The library's folders, by name. Hidden ones (`.hasteclip`, the edits)
 /// aren't clips.
 pub fn folders(lib: &Path) -> Vec<String> {
-    let Ok(entries) = std::fs::read_dir(lib) else { return Vec::new() };
-    entries
-        .flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
-        .filter_map(|e| e.file_name().to_str().map(str::to_owned))
-        .filter(|name| !name.starts_with('.'))
-        .collect()
+    let mut errors = Vec::new();
+    folders_checked(lib, &mut errors)
+}
+
+fn folders_checked(lib: &Path, errors: &mut Vec<String>) -> Vec<String> {
+    let entries = match std::fs::read_dir(lib) {
+        Ok(entries) => entries,
+        Err(e) => {
+            errors.push(format!("{}: {e}", lib.display()));
+            return Vec::new();
+        }
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                errors.push(format!("{}: {e}", lib.display()));
+                continue;
+            }
+        };
+        let is_dir = match entry.file_type() {
+            Ok(t) => t.is_dir(),
+            Err(e) => {
+                errors.push(format!("{}: {e}", entry.path().display()));
+                continue;
+            }
+        };
+        if !is_dir {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if !name.starts_with('.') {
+            out.push(name);
+        }
+    }
+    out
 }
 
 /// When the library or one of its folders last changed: adding, removing or
@@ -203,50 +247,66 @@ pub fn stamp(lib: &Path) -> Vec<Option<SystemTime>> {
 }
 
 /// The clips directly in `dir`, which is `lib` or its `folder`.
-fn scan_dir(lib: &Path, dir: &Path, folder: Option<&str>, any_edits: bool, ids: &mut Ids) -> Vec<Clip> {
-    let Ok(entries) = std::fs::read_dir(dir) else {
-        return Vec::new();
+fn scan_dir(lib: &Path, dir: &Path, folder: Option<&str>, any_edits: bool, ids: &mut Ids, errors: &mut Vec<String>) -> Vec<Clip> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) => {
+            errors.push(format!("{}: {e}", dir.display()));
+            return Vec::new();
+        }
     };
-    entries
-        .flatten()
-        .filter_map(|entry| {
-            let path = entry.path();
-            // Recordings are written to a hidden `.clip_….mp4` and only renamed when
-            // finished, so skipping dotfiles hides anything still being written.
-            if path.file_name()?.to_string_lossy().starts_with('.') {
-                return None;
+    let mut out = Vec::new();
+    for entry in entries {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(e) => {
+                errors.push(format!("{}: {e}", dir.display()));
+                continue;
             }
-            let ext_ok = path
-                .extension()
-                .and_then(|e| e.to_str())
-                .map(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
-                .unwrap_or(false);
-            let image = is_image(&path);
-            if !ext_ok && !image {
-                return None;
+        };
+        let path = entry.path();
+        // Recordings are written to a hidden `.clip_….mp4` and only renamed when
+        // finished, so skipping dotfiles hides anything still being written.
+        if path.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.')) {
+            continue;
+        }
+        let ext_ok = path
+            .extension()
+            .and_then(|e| e.to_str())
+            .map(|e| VIDEO_EXTS.contains(&e.to_ascii_lowercase().as_str()))
+            .unwrap_or(false);
+        let image = is_image(&path);
+        if !ext_ok && !image {
+            continue;
+        }
+        let meta = match entry.metadata() {
+            Ok(meta) => meta,
+            Err(e) => {
+                errors.push(format!("{}: {e}", path.display()));
+                continue;
             }
-            let meta = entry.metadata().ok()?;
-            if !meta.is_file() {
-                return None;
-            }
-            // Only videos are edited.
-            let id = if any_edits && !image { ids.get(&path, &meta) } else { None };
-            let original = id.as_deref().and_then(|id| crate::store::find_original(lib, id));
-            let kept_bytes = id.as_deref().map_or(0, |id| dir_bytes(&crate::store::assets_dir(lib, id)));
-            Some(Clip {
-                name: path.file_name()?.to_string_lossy().into_owned(),
-                modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
-                created: meta.created().ok(),
-                size_bytes: meta.len(),
-                id,
-                original,
-                folder: folder.map(str::to_owned),
-                kept_bytes,
-                cloud: None,
-                path,
-            })
-        })
-        .collect()
+        };
+        if !meta.is_file() {
+            continue;
+        }
+        // Only videos are edited.
+        let id = if any_edits && !image { ids.get(&path, &meta) } else { None };
+        let original = id.as_deref().and_then(|id| crate::store::find_original(lib, id));
+        let kept_bytes = id.as_deref().map_or(0, |id| dir_bytes(&crate::store::assets_dir(lib, id)));
+        out.push(Clip {
+            name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
+            modified: meta.modified().unwrap_or(SystemTime::UNIX_EPOCH),
+            created: meta.created().ok(),
+            size_bytes: meta.len(),
+            id,
+            original,
+            folder: folder.map(str::to_owned),
+            kept_bytes,
+            cloud: None,
+            path,
+        });
+    }
+    out
 }
 
 /// The bytes in the files directly in `dir` (0 if there's no such folder).
@@ -823,5 +883,43 @@ mod tests {
         // Renaming to its own name is allowed.
         assert!(path_for_name(&dir, "Ace clutch", "mp4", Some(&to)).is_ok());
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+}
+
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    #[test]
+    fn scan_reports_unreadable_folders() {
+        let lib = std::env::temp_dir().join(format!("nitroclip-scan-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(lib.join("Game")).unwrap();
+        std::fs::write(lib.join("Game").join("clip_2026-12-24_10-00-00.mp4"), b"x").unwrap();
+        let ok = scan_checked(&lib);
+        assert_eq!(ok.clips.len(), 1);
+        assert!(ok.errors.is_empty(), "{:?}", ok.errors);
+        let missing = scan_checked(&lib.join("gone"));
+        assert!(missing.clips.is_empty());
+        assert!(!missing.errors.is_empty(), "a missing/unreadable root is reported");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let locked = lib.join("Locked");
+            std::fs::create_dir_all(&locked).unwrap();
+            std::fs::write(locked.join("clip_2026-12-24_10-00-00.mp4"), b"x").unwrap();
+            let mut perms = std::fs::metadata(&locked).unwrap().permissions();
+            perms.set_mode(0o000);
+            std::fs::set_permissions(&locked, perms).unwrap();
+            if std::fs::read_dir(&locked).is_err() {
+                let bad = scan_checked(&lib);
+                assert!(!bad.errors.is_empty(), "the unreadable game folder is reported");
+                assert!(bad.errors.iter().any(|e| e.contains("Locked")), "{:?}", bad.errors);
+            }
+            let mut perms = std::fs::metadata(&locked).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&locked, perms).unwrap();
+        }
+        let _ = std::fs::remove_dir_all(&lib);
     }
 }

@@ -98,11 +98,42 @@ pub(crate) fn timestamp() -> String {
     chrono::Local::now().format("%Y-%m-%d_%H-%M-%S").to_string()
 }
 
+/// A local folder to keep clips in when the configured clips folder is
+/// unavailable (unplugged drive, read-only folder): a recovered clip beats a
+/// lost buffer. Uses the OS's local app data, else the temp folder.
+#[cfg_attr(not(any(target_os = "macos", target_os = "windows", target_os = "linux")), allow(dead_code))]
+pub fn fallback_clip_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        if let Some(d) = std::env::var_os("LOCALAPPDATA").or_else(|| std::env::var_os("APPDATA")) {
+            return PathBuf::from(d).join("nitroclip").join("Recovered");
+        }
+    }
+    #[cfg(target_os = "macos")]
+    {
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join("Library").join("Application Support").join("nitroclip").join("Recovered");
+        }
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(d) = std::env::var_os("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
+            return PathBuf::from(d).join("nitroclip").join("Recovered");
+        }
+        if let Some(home) = std::env::var_os("HOME") {
+            return PathBuf::from(home).join(".local").join("share").join("nitroclip").join("Recovered");
+        }
+    }
+    std::env::temp_dir().join("nitroclip").join("Recovered")
+}
+
 /// Recordings a previous run didn't get to finish (crash, force quit, power
 /// loss) are still playable up to the last second — they're fragmented MP4. Give
-/// them their real names so they show up in the library. Anything else left
-/// half-written (a clip being saved, an edit being rendered, a screenshot) is
-/// useless half-done, so it's removed. Returns the recovered files.
+/// them their real names so they show up in the library. A finished-looking
+/// clip left in `.writing` by an interrupted/failed rename goes to that
+/// folder's visible `Recovered/` folder instead of being deleted. Anything
+/// else half-written (an edit being rendered, a screenshot) is removed.
+/// Returns the recovered files.
 pub fn recover_unfinished(dir: &Path) -> Vec<PathBuf> {
     let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut recovered = Vec::new();
@@ -114,9 +145,9 @@ pub fn recover_unfinished(dir: &Path) -> Vec<PathBuf> {
             continue;
         }
         // Clips are saved straight into their game's folder: one cut off there
-        // is removed the same way. (Recordings are written in the library itself.)
+        // is recovered the same way. (Recordings are written in the library itself.)
         if !name.starts_with('.') && entry.file_type().is_ok_and(|t| t.is_dir()) {
-            let _ = finish_writing_dir(&path);
+            recovered.extend(finish_writing_dir(&path));
             remove_old_unfinished_clips(&path);
             continue;
         }
@@ -137,8 +168,9 @@ pub fn recover_unfinished(dir: &Path) -> Vec<PathBuf> {
     recovered
 }
 
-/// `dir/.writing`: recordings in it go to `dir`, everything else is removed,
-/// and so is the folder once it's empty. The recordings moved.
+/// `dir/.writing`: recordings in it go to `dir`; a non-empty `clip_…` file
+/// (written, but its final rename didn't happen) goes to `dir/Recovered/`.
+/// Everything else is removed, and so is the folder once it's empty.
 fn finish_writing_dir(dir: &Path) -> Vec<PathBuf> {
     let writing = dir.join(WRITING);
     let Ok(entries) = std::fs::read_dir(&writing) else { return Vec::new() };
@@ -146,17 +178,48 @@ fn finish_writing_dir(dir: &Path) -> Vec<PathBuf> {
     for entry in entries.flatten() {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
-        if is_capture_name(&name, "recording_") && entry.metadata().is_ok_and(|m| m.len() > 0) {
+        let nonzero = entry.metadata().is_ok_and(|m| m.is_file() && m.len() > 0);
+        if nonzero && is_capture_name(&name, "recording_") {
             let target = dir.join(&name);
             if !target.exists() && std::fs::rename(&path, &target).is_ok() {
                 recovered.push(target);
                 continue;
             }
         }
+        if nonzero
+            && is_capture_name(&name, "clip_")
+            && let Some(target) = keep_recovered(dir, &path, &name)
+        {
+            recovered.push(target);
+            continue;
+        }
         let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
     }
     let _ = std::fs::remove_dir(&writing);
     recovered
+}
+
+/// Put a leftover finished clip in `dir/Recovered/` with a free name.
+fn keep_recovered(dir: &Path, from: &Path, name: &str) -> Option<PathBuf> {
+    let rec = dir.join("Recovered");
+    std::fs::create_dir_all(&rec).ok()?;
+    let path = Path::new(name);
+    let stem = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "clip".into());
+    let ext = path.extension().map(|e| e.to_string_lossy().into_owned()).unwrap_or_else(|| "mp4".into());
+    let mut target = rec.join(name);
+    let mut n = 2;
+    while target.exists() {
+        target = rec.join(format!("{stem} ({n}).{ext}"));
+        n += 1;
+    }
+    if std::fs::rename(from, &target).is_ok() {
+        return Some(target);
+    }
+    if std::fs::copy(from, &target).is_ok() {
+        let _ = std::fs::remove_file(from);
+        return Some(target);
+    }
+    None
 }
 
 fn remove_old_unfinished_clips(dir: &Path) {
@@ -237,7 +300,13 @@ mod tests {
         std::fs::write(game.join("clip_2026-10-22_13-00-00.mp4"), b"x").unwrap();
 
         let recovered = recover_unfinished(&dir);
-        assert_eq!(recovered, vec![dir.join("recording_2026-10-22_14-00-00.mp4")]);
+        let rec_clip = dir.join("Recovered").join("clip_2026-10-22_14-01-00.mp4");
+        let game_clip = game.join("Recovered").join("clip_2026-10-22_14-02-00.mp4");
+        assert_eq!(
+            recovered,
+            vec![dir.join("recording_2026-10-22_14-00-00.mp4"), rec_clip.clone(), game_clip.clone()]
+        );
+        assert!(rec_clip.is_file() && game_clip.is_file(), "leftover clip files are recovered, not deleted");
         assert!(!dir.join(WRITING).exists() && !game.join(WRITING).exists(), "nothing half-written is left");
         assert!(game.join("clip_2026-10-22_13-00-00.mp4").exists());
         let _ = std::fs::remove_dir_all(&dir);

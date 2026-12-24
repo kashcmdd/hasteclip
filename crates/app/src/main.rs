@@ -1076,6 +1076,8 @@ struct App {
     /// The folder is readable but empty while tags/collections exist: the
     /// banner offers to use the empty folder (clearing stale metadata).
     library_empty_guard: bool,
+    /// The first folder/file a partial scan couldn't read, shown in the banner.
+    library_error: Option<String>,
     /// Which of the library's folders (games) the library shows.
     pub(crate) library_filter: library::Filter,
     /// And whether clips, screenshots or both.
@@ -1123,8 +1125,8 @@ struct App {
 /// Whether the library should be guarded because its folder is unreadable or
 /// scanned empty while tags/collections exist; the second flag is the
 /// readable-but-empty case where clearing needs the user's say-so.
-fn library_state(readable: bool, scanned_empty: bool, metadata_present: bool) -> (bool, bool) {
-    if !readable {
+fn library_state(readable: bool, scanned_empty: bool, metadata_present: bool, scan_failed: bool) -> (bool, bool) {
+    if !readable || scan_failed {
         (true, false)
     } else if scanned_empty && metadata_present {
         (true, true)
@@ -1161,9 +1163,19 @@ impl App {
         if library_readable && !test_instance() && !demo::on() && clips::migrate_auto_names(&settings.output_dir) > 0 {
             log::info!("renamed older clips to the new Game - detail/length names");
         }
-        let mut clips = if library_readable { clips::scan(&settings.output_dir) } else { Vec::new() };
-        if library_readable && store::restore_edit_dates(&clips) > 0 {
-            clips = clips::scan(&settings.output_dir);
+        let (mut clips, mut scan_errors) = if library_readable {
+            let scanned = clips::scan_checked(&settings.output_dir);
+            (scanned.clips, scanned.errors)
+        } else {
+            (Vec::new(), Vec::new())
+        };
+        if library_readable && scan_errors.is_empty() && store::restore_edit_dates(&clips) > 0 {
+            let scanned = clips::scan_checked(&settings.output_dir);
+            clips = scanned.clips;
+            scan_errors = scanned.errors;
+        }
+        if let Some(err) = scan_errors.first() {
+            log::warn!("library scan couldn't read {} path(s): {err}", scan_errors.len());
         }
         let mut collections = collections::Collections::load(&settings.output_dir);
         let tags = tags::Tags::load(&settings.output_dir);
@@ -1172,8 +1184,10 @@ impl App {
         let cloud = cloud_ui::CloudState::load(&settings.output_dir);
         let metadata_present = tags.has_metadata() || collections.has_metadata();
         // Never prune tags/collections/favorites because a drive was offline,
-        // locked or still mounting: keep them and show the Retry banner.
-        let (library_unavailable, library_empty_guard) = library_state(library_readable, clips.is_empty(), metadata_present);
+        // locked or still mounting, or one folder couldn't be read: keep them
+        // and show the Retry banner.
+        let (library_unavailable, library_empty_guard) = library_state(library_readable, clips.is_empty(), metadata_present, !scan_errors.is_empty());
+        let library_error = scan_errors.first().cloned();
         if !library_unavailable {
             collections.reconnect(&clips);
             // Assets of clips deleted in Finder go to the Bin.
@@ -1341,6 +1355,7 @@ impl App {
             library_stamp: Vec::new(),
             library_unavailable,
             library_empty_guard,
+            library_error,
             library_filter: library::Filter::All,
             library_kind: library::ShowKind::All,
             collections,
@@ -1503,7 +1518,7 @@ impl App {
             }
         }
         if !recovered.is_empty() {
-            app.toast("Recovered a recording that was cut off last time");
+            app.toast(format!("Recovered {} unfinished file{} from last time — check the Recovered folders", recovered.len(), if recovered.len() == 1 { "" } else { "s" }));
         }
         // Input Monitoring allowed: shortcuts work while a game holds the screen too.
         #[cfg(target_os = "macos")]
@@ -1538,11 +1553,25 @@ impl App {
     fn refresh_clips_with(&mut self, allow_empty: bool) {
         let lib = self.settings.output_dir.clone();
         if std::fs::read_dir(&lib).is_err() {
+            if !self.library_unavailable || self.library_error.is_some() {
+                log::warn!("library folder {} couldn't be read", lib.display());
+            }
             self.library_unavailable = true;
             self.library_empty_guard = false;
+            self.library_error = Some(format!("{}: couldn't be read", lib.display()));
             return;
         }
-        let scanned = clips::scan(&lib);
+        let scanned = clips::scan_checked(&lib);
+        if let Some(err) = scanned.errors.first() {
+            if self.library_error.as_deref() != Some(err.as_str()) || !self.library_unavailable {
+                log::warn!("library scan couldn't read {} path(s): {err}", scanned.errors.len());
+            }
+            self.library_unavailable = true;
+            self.library_empty_guard = false;
+            self.library_error = Some(err.clone());
+            return;
+        }
+        let scanned = scanned.clips;
         if !allow_empty && scanned.is_empty() {
             let same = self.tags.library() == lib && self.collections.library() == lib;
             let metadata_present = if same {
@@ -1552,15 +1581,17 @@ impl App {
                 let cols = collections::Collections::load(&lib);
                 tags.has_metadata() || cols.has_metadata()
             };
-            let (unavailable, guard) = library_state(true, true, metadata_present);
+            let (unavailable, guard) = library_state(true, true, metadata_present, false);
             if unavailable {
                 self.library_unavailable = true;
                 self.library_empty_guard = guard;
+                self.library_error = None;
                 return;
             }
         }
         self.library_unavailable = false;
         self.library_empty_guard = false;
+        self.library_error = None;
         store::set_library(&lib);
         self.clips = scanned;
         // The clips only in the cloud, in the library with the rest.
@@ -3114,15 +3145,20 @@ impl App {
             let backup = tags::Tags::backup_available(&self.settings.output_dir);
             let folder = self.settings.output_dir.display().to_string();
             let empty = self.library_empty_guard;
+            let scan_error = self.library_error.clone().filter(|_| !empty);
             let title = if empty {
                 format!("Clips folder is empty: {folder}")
+            } else if scan_error.is_some() {
+                format!("Some of the clips folder couldn't be read: {folder}")
             } else {
                 format!("Clips folder unavailable: {folder}")
             };
             let note = if empty {
-                "Your tags, favorites and collections were left untouched in case a drive is still mounting. Retry, or use the empty folder to clear them."
+                "Your tags, favorites and collections were left untouched in case a drive is still mounting. Retry, or use the empty folder to clear them.".to_owned()
+            } else if let Some(err) = scan_error {
+                format!("{err}. Your tags, favorites and collections were left untouched; reconnect any drive or network folder, then retry.")
             } else {
-                "Your tags, favorites and collections were left untouched. Reconnect the drive or folder, then retry."
+                "Your tags, favorites and collections were left untouched. Reconnect the drive or folder, then retry.".to_owned()
             };
             ui.add_space(8.0);
             egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
@@ -4313,7 +4349,7 @@ impl App {
                     self.saving = self.saving.saturating_sub(1);
                     self.toast_error(e);
                 }
-                Evt::Saved(path) => {
+                Evt::Saved(path, took) => {
                     self.saving = self.saving.saturating_sub(1);
                     // A new clip is never hidden in a folded Today.
                     self.folded.set(chrono::Local::now().date_naive(), false);
@@ -4321,12 +4357,20 @@ impl App {
                     proxy::prebuild(&self.ctx(), &path);
                     self.last_saved = Some((path.clone(), Instant::now()));
                     self.refresh_clips();
-                    let title = self.clips.iter().find(|c| c.path == path).map(|c| c.title()).unwrap_or_else(|| file_stem(&path));
-                    self.overlay_note_detail(egui_phosphor::regular::CHECK_CIRCLE, "Clip saved", Some(title.clone()));
-                    self.toast_action(egui_phosphor::regular::CHECK_CIRCLE, format!("Saved {title}"), "Play", shell::ToastAction::Show(path.clone()));
+                    let outside = !path.starts_with(&self.settings.output_dir);
+                    let took = took.map_or_else(String::new, |s| format!(" in {s:.1} s"));
+                    if outside {
+                        let folder = path.parent().map(|p| p.display().to_string()).unwrap_or_default();
+                        self.overlay_note_detail(egui_phosphor::regular::CHECK_CIRCLE, "Clip saved to recovery folder", Some(folder));
+                        self.toast_action(egui_phosphor::regular::CHECK_CIRCLE, format!("Clips folder unavailable — saved to Recovered{took}"), "Play", shell::ToastAction::Show(path.clone()));
+                    } else {
+                        let title = self.clips.iter().find(|c| c.path == path).map(|c| c.title()).unwrap_or_else(|| file_stem(&path));
+                        self.overlay_note_detail(egui_phosphor::regular::CHECK_CIRCLE, "Clip saved", Some(title.clone()));
+                        self.toast_action(egui_phosphor::regular::CHECK_CIRCLE, format!("Saved {title}{took}"), "Play", shell::ToastAction::Show(path.clone()));
+                        // Showing another game's clips: show this one too.
+                        self.library_filter.reveal(&self.clips, &self.collections, &self.tags, &self.links, &path);
+                    }
                     self.settings.star.saved_one();
-                    // Showing another game's clips: show this one too.
-                    self.library_filter.reveal(&self.clips, &self.collections, &self.tags, &self.links, &path);
                 }
                 Evt::Shot(path, copied) => {
                     self.folded.set(chrono::Local::now().date_naive(), false);
@@ -4442,11 +4486,13 @@ mod state_tests {
     /// screen's stead (#64) is called what that source is.
     #[test]
     fn empty_or_unreadable_library_is_guarded_only_with_metadata() {
-        assert_eq!(super::library_state(false, false, false), (true, false));
-        assert_eq!(super::library_state(false, false, true), (true, false));
-        assert_eq!(super::library_state(true, true, true), (true, true));
-        assert_eq!(super::library_state(true, true, false), (false, false));
-        assert_eq!(super::library_state(true, false, true), (false, false));
+        assert_eq!(super::library_state(false, false, false, false), (true, false));
+        assert_eq!(super::library_state(false, false, true, false), (true, false));
+        assert_eq!(super::library_state(true, true, true, false), (true, true));
+        assert_eq!(super::library_state(true, true, false, false), (false, false));
+        assert_eq!(super::library_state(true, false, true, false), (false, false));
+        assert_eq!(super::library_state(true, false, false, true), (true, false));
+        assert_eq!(super::library_state(true, true, true, true), (true, false));
     }
 
     #[test]

@@ -901,7 +901,7 @@ pub(crate) fn capture_thread(rx: mpsc::Receiver<crate::service::Cmd>, tx: mpsc::
                             return;
                         }
                         HANDED.lock().unwrap().push((to.clone(), held, rel));
-                        let _ = tx.send(Evt::Saved(crate::service::landed(to, details)));
+                        let _ = tx.send(Evt::Saved(crate::service::landed(to, details), None));
                     });
                 }
                 Cmd::Stop(mode, ..) => {

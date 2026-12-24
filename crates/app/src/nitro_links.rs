@@ -86,12 +86,16 @@ fn store_secret(name: &str, value: &str) -> bool {
     !value.trim().is_empty() && crate::secret::save(name, value.trim())
 }
 
-/// Drop links whose expiry has passed and return their ids, so the caller
-/// can remove their keychain entries too.
+/// A local clock can be wrong (set ahead, or a fresh PC): keep expired links
+/// for a week so they can still be revoked/managed before the credentials go.
+const EXPIRY_GRACE_SECS: i64 = 7 * 24 * 3600;
+
+/// Drop links whose expiry passed over the grace period ago and return their
+/// ids, so the caller can remove their keychain entries too.
 fn prune_expired(list: &mut Vec<SavedLink>, now: i64) -> Vec<String> {
     let mut expired = Vec::new();
     list.retain(|e| {
-        let gone = e.expires_at.is_some_and(|x| x <= now);
+        let gone = e.expires_at.is_some_and(|x| x.saturating_add(EXPIRY_GRACE_SECS) <= now);
         if gone {
             expired.push(e.id.clone());
         }
@@ -446,16 +450,18 @@ mod tests {
     }
 
     #[test]
-    fn load_prunes_expired_links_and_returns_their_ids() {
+    fn prune_expired_keeps_recently_expired_for_the_grace_period() {
+        let now = 1_000_000i64;
         let mut list = vec![
-            link("expired", Some(100)),
-            link("kept", Some(101)),
+            link("recent", Some(now - 60)),
+            link("old", Some(now - EXPIRY_GRACE_SECS)),
+            link("kept", Some(now + 1)),
             link("never", None),
         ];
-        let gone = prune_expired(&mut list, 100);
-        assert_eq!(gone, ["expired"]);
+        let gone = prune_expired(&mut list, now);
+        assert_eq!(gone, ["old"]);
         let ids: Vec<&str> = list.iter().map(|e| e.id.as_str()).collect();
-        assert_eq!(ids, ["kept", "never"]);
+        assert_eq!(ids, ["recent", "kept", "never"]);
     }
 
     #[test]

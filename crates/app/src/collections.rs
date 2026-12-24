@@ -394,6 +394,22 @@ mod tests {
     }
 
     #[test]
+    fn merge_imported_drops_escaping_clip_paths() {
+        let lib = std::env::temp_dir().join(format!("hc-collections-import-{}", std::process::id()));
+        let mut cols = Collections::load(&lib);
+        let incoming = vec![Collection {
+            id: "imported".into(),
+            name: "Imported".into(),
+            clips: vec!["../outside.mp4".into(), "/absolute.mp4".into(), "Game/../up.mp4".into(), "Game\\win.mp4".into(), "Game/ok.mp4".into()],
+        }];
+        assert_eq!(cols.merge_imported(&incoming), 1);
+        let got = &cols.get("imported").unwrap().clips;
+        assert_eq!(got, &["Game/win.mp4".to_owned(), "Game/ok.mp4".to_owned()]);
+        assert!(got.iter().all(|k| crate::tags::safe_rel_key(k)));
+        let _ = std::fs::remove_dir_all(&lib);
+    }
+
+    #[test]
     fn names() {
         let mut cols = Collections::default();
         let id = cols.list.len().to_string();

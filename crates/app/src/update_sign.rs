@@ -53,18 +53,28 @@ fn hex_bytes(text: &str) -> Option<Vec<u8>> {
 pub enum SignError {
     InvalidSignature(String),
     Invalid(String),
+    /// Couldn't fetch the manifest/signature (network or server error):
+    /// retry/report it instead of treating the release as an old one.
+    Transport(String),
 }
 
 impl SignError {
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn is_invalid_signature(&self) -> bool {
         matches!(self, SignError::InvalidSignature(_))
+    }
+
+    /// A malformed/missing manifest from an old release may be skipped; a
+    /// bad signature is refused and a network failure is retried.
+    pub fn is_skippable(&self) -> bool {
+        matches!(self, SignError::Invalid(_))
     }
 }
 
 impl std::fmt::Display for SignError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SignError::InvalidSignature(m) | SignError::Invalid(m) => f.write_str(m),
+            SignError::InvalidSignature(m) | SignError::Invalid(m) | SignError::Transport(m) => f.write_str(m),
         }
     }
 }
@@ -77,6 +87,10 @@ fn invalid(msg: impl Into<String>) -> SignError {
 
 fn bad_signature(msg: impl Into<String>) -> SignError {
     SignError::InvalidSignature(msg.into())
+}
+
+fn transport(msg: impl Into<String>) -> SignError {
+    SignError::Transport(msg.into())
 }
 
 /// Decode a detached signature: raw 64 bytes from `openssl pkeyutl`, or hex.
@@ -181,8 +195,8 @@ pub fn from_github_release(release: &serde_json::Value) -> Result<Manifest, Sign
     };
     let manifest_url = url(MANIFEST_ASSET).ok_or_else(|| invalid(format!("release v{version} has no signed manifest")))?;
     let sig_url = url(SIGNATURE_ASSET).ok_or_else(|| invalid(format!("release v{version} has no manifest signature")))?;
-    let manifest_bytes = get_bytes(&manifest_url).map_err(invalid)?;
-    let sig = get_bytes(&sig_url).map_err(invalid)?;
+    let manifest_bytes = get_bytes(&manifest_url).map_err(transport)?;
+    let sig = get_bytes(&sig_url).map_err(transport)?;
     let manifest = verify(&manifest_bytes, &sig)?;
     check_version(&manifest, &version)?;
     Ok(manifest)
@@ -206,10 +220,10 @@ pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result
         .header("User-Agent", "NitroClip-updater")
         .header("Accept", "application/vnd.github+json")
         .call()
-        .map_err(|e| invalid(format!("GitHub didn't answer: {e}")))?
+        .map_err(|e| transport(format!("GitHub didn't answer: {e}")))?
         .body_mut()
         .read_json()
-        .map_err(|e| invalid(format!("GitHub's answer didn't make sense: {e}")))?;
+        .map_err(|e| transport(format!("GitHub's answer didn't make sense: {e}")))?;
     for release in releases {
         if release["draft"].as_bool() == Some(true) {
             continue;
@@ -220,14 +234,13 @@ pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result
         }
         let manifest = match from_github_release(&release) {
             Ok(manifest) => manifest,
-            // A bad signature is never skipped: someone may be tampering.
-            Err(e) if e.is_invalid_signature() => return Err(e),
-            // Older releases may have no manifest/signature assets or a
-            // malformed manifest: skip them and try the next release.
-            Err(e) => {
+            // Only an old/broken release is skipped. A bad signature is
+            // refused, and a network failure is reported so we retry.
+            Err(e) if e.is_skippable() => {
                 log::debug!("nitro update: skipping release {}: {e}", release["tag_name"].as_str().unwrap_or("?"));
                 continue;
             }
+            Err(e) => return Err(e),
         };
         if allowed_channel(&manifest, channel) {
             return Ok(manifest);
@@ -381,6 +394,24 @@ mod tests {
         assert!(super::allowed_channel(&stable_manifest, crate::settings::UpdateChannel::Beta));
         assert!(!super::allowed_channel(&parsed, crate::settings::UpdateChannel::Stable));
         assert!(super::allowed_channel(&parsed, crate::settings::UpdateChannel::Beta));
+    }
+
+    #[test]
+    fn manifest_fetch_failure_is_transport_not_skippable() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        drop(listener);
+        let release = serde_json::json!({
+            "tag_name": "v1.2.3",
+            "assets": [
+                {"name": "NitroClip-release.json", "browser_download_url": format!("http://127.0.0.1:{port}/manifest")},
+                {"name": "NitroClip-release.json.sig", "browser_download_url": format!("http://127.0.0.1:{port}/sig")}
+            ]
+        });
+        let err = super::from_github_release(&release).unwrap_err();
+        assert!(matches!(err, super::SignError::Transport(_)), "{err:?}");
+        assert!(!err.is_skippable());
+        assert!(!err.is_invalid_signature());
     }
 
     #[test]

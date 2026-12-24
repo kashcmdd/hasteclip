@@ -57,7 +57,8 @@ pub enum Evt {
     /// until its `Saved` or `SaveError` arrives on this same channel, so a
     /// fast save can't race the request that started it.
     Saving,
-    Saved(PathBuf),
+    /// A clip or recording was written; for a clip, how long it took in seconds.
+    Saved(PathBuf, Option<f64>),
     /// A clip or recording failed to finish: clears Saving and says why.
     SaveError(String),
     /// A screenshot is saved here, and was copied (or not).
@@ -267,10 +268,15 @@ impl CaptureService {
                             Ok(pending) => {
                                 let evt_tx = evt_tx.clone();
                                 let started = std::time::Instant::now();
-                                thread::spawn(move || match pending.finish_partial().and_then(|(partial, out)| landed_partial(partial, out, details)) {
+                                thread::spawn(move || match deliver_clip(pending, details) {
                                     Ok(path) => {
-                                        log::info!("clip saved: {} (ready in {:.0} ms)", path.display(), started.elapsed().as_secs_f64() * 1000.0);
-                                        send(&evt_tx, Evt::Saved(path));
+                                        let took = started.elapsed().as_secs_f64();
+                                        // Flush the just-named file off the save path:
+                                        // a crash just after "Clip saved" mustn't leave
+                                        // a half-cached file.
+                                        sync_in_background(path.clone());
+                                        log::info!("clip saved: {} (ready in {:.0} ms)", path.display(), took * 1000.0);
+                                        send(&evt_tx, Evt::Saved(path, Some(took)));
                                     }
                                     Err(e) => {
                                         log::error!("saving a clip failed after {:.0} ms: {e:#}", started.elapsed().as_secs_f64() * 1000.0);
@@ -341,7 +347,7 @@ impl CaptureService {
                                 if named != path {
                                     log::info!("recording named after what happened in the game: {}", named.display());
                                 }
-                                send(&evt_tx, Evt::Saved(named));
+                                send(&evt_tx, Evt::Saved(named, None));
                             }
                             Ok(None) if mode == Mode::Record => {
                                 send(&evt_tx, Evt::SaveError("Recording failed — nothing was written".into()));
@@ -467,6 +473,34 @@ fn send(tx: &Sender<Evt>, evt: Evt) {
     let _ = tx.send(evt);
 }
 
+/// Finish a pending clip on its own thread. A panic anywhere in the final
+/// probe/naming must still report a result, or Saving would stay up forever.
+fn deliver_clip(pending: capture::PendingClip, details: Details) -> anyhow::Result<PathBuf> {
+    let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(move || {
+        pending.finish_partial().and_then(|(partial, out)| landed_partial(partial, out, details))
+    }));
+    match outcome {
+        Ok(result) => result,
+        Err(_) => Err(anyhow::anyhow!("saving the clip stopped unexpectedly; anything written is recovered on next launch")),
+    }
+}
+
+/// Flush a saved file to disk off the saving path, so "Clip saved" and the
+/// next save aren't held up by a slow flush, but a crash soon after it still
+/// leaves a complete file.
+fn sync_in_background(path: PathBuf) {
+    let _ = thread::Builder::new().name("clip-sync".into()).spawn(move || {
+        match std::fs::OpenOptions::new().write(true).open(&path) {
+            Ok(file) => {
+                if let Err(e) = file.sync_all() {
+                    log::warn!("couldn't flush saved clip {}: {e}", path.display());
+                }
+            }
+            Err(e) => log::warn!("couldn't open saved clip {} to flush it: {e}", path.display()),
+        }
+    });
+}
+
 /// A just-written clip still at its hidden partial path: probe it there,
 /// choose its automatic name and move it into the library in one rename (on
 /// Windows a second rename is another chance for a scanner to hold it open).
@@ -475,24 +509,50 @@ fn landed_partial(partial: PathBuf, out: PathBuf, details: Details) -> anyhow::R
     let duration = info.as_ref().map(|i| i.duration);
     let target = auto_target(&out, &details, duration);
     let path = if target != out {
-        match rename_new_file(&partial, &target) {
+        match place_new_file(&partial, &target) {
             Ok(()) => target,
             Err(e) => {
                 log::warn!("couldn't name {} after the game: {e}", out.display());
-                rename_new_file(&partial, &out).map_err(|e| anyhow::anyhow!("couldn't finish saving the clip: {e}"))?;
-                out
+                match place_new_file(&partial, &out) {
+                    Ok(()) => out,
+                    Err(e2) => {
+                        return Err(anyhow::anyhow!(
+                            "couldn't finish saving the clip (kept at {}): {e2}",
+                            partial.display()
+                        ));
+                    }
+                }
             }
         }
     } else {
-        rename_new_file(&partial, &out).map_err(|e| anyhow::anyhow!("couldn't finish saving the clip: {e}"))?;
-        out
+        match place_new_file(&partial, &out) {
+            Ok(()) => out,
+            Err(e) => return Err(anyhow::anyhow!("couldn't finish saving the clip (kept at {}): {e}", partial.display())),
+        }
     };
     keep_moments(&path, &details, info.as_ref());
     Ok(path)
 }
 
-/// Move a freshly written partial file into place, retrying while an
-/// antivirus scan or search indexer holds it (as [`finish_rename`] does).
+/// Move a freshly written file into place: retry a rename while a scanner or
+/// indexer holds it, then fall back to copy+remove (also works across drives).
+fn place_new_file(from: &Path, to: &Path) -> std::io::Result<()> {
+    match rename_new_file(from, to) {
+        Ok(()) => Ok(()),
+        Err(rename_err) => match std::fs::copy(from, to) {
+            Ok(_) => {
+                let _ = std::fs::remove_file(from);
+                Ok(())
+            }
+            Err(copy_err) => Err(std::io::Error::new(
+                rename_err.kind(),
+                format!("rename failed ({rename_err}); copy failed ({copy_err})"),
+            )),
+        },
+    }
+}
+
+/// Rename with a retry while an antivirus scan or search indexer holds it.
 fn rename_new_file(from: &Path, to: &Path) -> std::io::Result<()> {
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     loop {
@@ -552,7 +612,7 @@ pub(crate) fn landed(path: PathBuf, details: Details) -> PathBuf {
     let duration = info.as_ref().map(|i| i.duration);
     let to = auto_target(&path, &details, duration);
     let path = if to != path {
-        match rename_new_file(&path, &to) {
+        match place_new_file(&path, &to) {
             Ok(()) => to,
             Err(e) => {
                 log::warn!("couldn't name {} after the game: {e}", path.display());
