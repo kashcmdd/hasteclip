@@ -2925,6 +2925,90 @@ impl App {
 }
 
 // --- Capture status beside the recorder ---
+/// An action in a notice card: small, right-aligned button with a tooltip.
+struct BannerAction {
+    label: String,
+    tip: String,
+    normal: bool,
+}
+
+impl BannerAction {
+    fn normal(label: impl Into<String>, tip: impl Into<String>) -> Self {
+        Self { label: label.into(), tip: tip.into(), normal: true }
+    }
+
+    fn ghost(label: impl Into<String>, tip: impl Into<String>) -> Self {
+        Self { label: label.into(), tip: tip.into(), normal: false }
+    }
+
+    fn button(&self) -> ui_kit::Btn<'static> {
+        let b = if self.normal { ui_kit::Btn::normal(self.label.clone()) } else { ui_kit::Btn::ghost(self.label.clone()) }.small();
+        if self.tip.is_empty() { b } else { b.tip(self.tip.clone()) }
+    }
+}
+
+/// A notice above the library: warning icon, title and note that wrap, and
+/// actions at the right of the words when there's room, else under them.
+/// Returns which action was clicked. The action row is laid out at the
+/// words' height, so it stays the size of the card instead of taking the
+/// page's remaining height and stretching the card (and hiding the library)
+/// down the window.
+fn notice_card(ui: &mut egui::Ui, title: &str, note: &str, actions: &[BannerAction]) -> Option<usize> {
+    let p = theme::pal(ui);
+    let mut clicked = None;
+    ui.add_space(8.0);
+    egui::Frame::new()
+        .fill(p.raise)
+        .corner_radius(ui_kit::CARD_RADIUS)
+        .inner_margin(egui::Margin::symmetric(16, 14))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 12.0;
+                ui.label(theme::text(egui_phosphor::regular::WARNING, 20.0, theme::W::Regular).color(p.warn));
+                let gap = 6.0;
+                let buttons_w: f32 = actions.iter().map(|a| a.button().width(ui)).sum::<f32>() + gap * actions.len().saturating_sub(1) as f32;
+                let room = ui.available_width();
+                // Beside the words if they still get a comfortable column;
+                // otherwise the actions go under them.
+                let beside = actions.is_empty() || room - buttons_w - 12.0 >= 220.0;
+                let words_w = if beside { (room - buttons_w - 12.0).max(120.0) } else { room };
+                let block = ui
+                    .allocate_ui_with_layout(egui::vec2(words_w, 0.0), egui::Layout::top_down(egui::Align::Min), |ui| {
+                        ui.spacing_mut().item_spacing.y = 2.0;
+                        ui.add(egui::Label::new(theme::text(title, 13.5, theme::W::Medium).color(p.text)).wrap());
+                        ui.add(egui::Label::new(theme::text(note, 12.5, theme::W::Regular).color(p.text2)).wrap());
+                        if !beside {
+                            ui.add_space(8.0);
+                            ui.horizontal(|ui| {
+                                ui.spacing_mut().item_spacing.x = gap;
+                                for (i, a) in actions.iter().enumerate() {
+                                    if a.button().show(ui).clicked() {
+                                        clicked = Some(i);
+                                    }
+                                }
+                            });
+                        }
+                    })
+                    .response
+                    .rect;
+                if beside {
+                    // As tall as the words, so the buttons sit in their middle
+                    // without stretching the card.
+                    ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), block.height().max(ui_kit::SMALL_H)), egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for (i, a) in actions.iter().enumerate().rev() {
+                            if a.button().show(ui).clicked() {
+                                clicked = Some(i);
+                            }
+                        }
+                    });
+                }
+            });
+        });
+    clicked
+}
+
 impl App {
     /// How the capture kept up in its last whole second, for the status by
     /// the recorder: looked up a few times a second while capturing.
@@ -3185,10 +3269,8 @@ impl App {
     /// (ffmpeg missing; on macOS, Screen Recording not allowed).
     fn permission_banner(&mut self, ui: &mut egui::Ui) {
         if self.library_unavailable {
-            let p = theme::pal(ui);
-            let mut retry = false;
-            let mut restore = false;
-            let mut use_empty = false;
+            let mut actions = Vec::new();
+            let mut codes = Vec::new();
             let backup = tags::Tags::backup_available(&self.settings.output_dir);
             let folder = self.settings.output_dir.display().to_string();
             let empty = self.library_empty_guard;
@@ -3207,70 +3289,38 @@ impl App {
             } else {
                 "Your tags, favorites and collections were left untouched. Reconnect the drive or folder, then retry.".to_owned()
             };
-            ui.add_space(8.0);
-            egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.label(theme::text(egui_phosphor::regular::WARNING, 20.0, theme::W::Regular).color(p.warn));
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.add(egui::Label::new(theme::text(title, 13.5, theme::W::Medium).color(p.text)).wrap());
-                        ui.add(egui::Label::new(theme::text(note, 12.5, theme::W::Regular).color(p.text2)).wrap());
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(ui_kit::Btn::normal("Retry").small()).clicked() {
-                            retry = true;
-                        }
-                        if empty && ui.add(ui_kit::Btn::ghost("Use empty folder").small().tip("Clear the tags, favorites and collections guarded for the missing clips")).clicked() {
-                            use_empty = true;
-                        }
-                        if backup && ui.add(ui_kit::Btn::ghost("Restore tags backup").small().tip("Replace tags.json with the last good .bak copy")).clicked() {
-                            restore = true;
-                        }
-                    });
-                });
-            });
-            if restore {
-                match self.tags.restore_backup() {
+            if backup {
+                codes.push(1);
+                actions.push(BannerAction::ghost("Restore tags backup", "Replace tags.json with the last good .bak copy"));
+            }
+            if empty {
+                codes.push(2);
+                actions.push(BannerAction::ghost("Use empty folder", "Clear the tags, favorites and collections guarded for the missing clips"));
+            }
+            codes.push(0);
+            actions.push(BannerAction::normal("Retry", ""));
+            match notice_card(ui, &title, &note, &actions).map(|i| codes[i]) {
+                Some(0) => self.refresh_clips(),
+                Some(1) => match self.tags.restore_backup() {
                     Ok(()) => self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Restored tags from backup"),
                     Err(e) => self.toast_error(e),
-                }
-            }
-            if use_empty {
-                self.refresh_clips_allow_empty();
-            } else if retry {
-                self.refresh_clips();
+                },
+                Some(2) => self.refresh_clips_allow_empty(),
+                _ => {}
             }
         }
         if self.tags.is_readonly() && !self.library_unavailable {
-            let p = theme::pal(ui);
-            let mut restore = false;
             let backup = tags::Tags::backup_available(&self.settings.output_dir);
             let note = if backup {
                 "tags.json couldn't be read, so tags and favorites won't be saved yet. Restore the last good backup, or fix the file."
             } else {
                 "tags.json couldn't be read, so tags and favorites won't be saved yet. Fix or remove .hasteclip/tags.json to resume."
             };
-            ui.add_space(8.0);
-            egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.label(theme::text(egui_phosphor::regular::WARNING, 20.0, theme::W::Regular).color(p.warn));
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.add(egui::Label::new(theme::text("Tags file couldn't be read", 13.5, theme::W::Medium).color(p.text)).wrap());
-                        ui.add(egui::Label::new(theme::text(note, 12.5, theme::W::Regular).color(p.text2)).wrap());
-                    });
-                    if backup {
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.add(ui_kit::Btn::normal("Restore tags backup").small().tip("Replace tags.json with the last good .bak copy")).clicked() {
-                                restore = true;
-                            }
-                        });
-                    }
-                });
-            });
-            if restore {
+            let mut actions = Vec::new();
+            if backup {
+                actions.push(BannerAction::ghost("Restore tags backup", "Replace tags.json with the last good .bak copy"));
+            }
+            if notice_card(ui, "Tags file couldn't be read", note, &actions) == Some(0) {
                 match self.tags.restore_backup() {
                     Ok(()) => self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, "Restored tags from backup"),
                     Err(e) => self.toast_error(e),
@@ -3278,46 +3328,32 @@ impl App {
             }
         }
         if self.recovered_clips > 0 {
-            let p = theme::pal(ui);
-            let mut move_in = false;
-            let mut open = false;
             let n = self.recovered_clips;
             let folder = capture::output::fallback_clip_dir();
             let plural = if n == 1 { "" } else { "s" };
-            ui.add_space(8.0);
-            egui::Frame::new().fill(p.raise).corner_radius(ui_kit::CARD_RADIUS).inner_margin(egui::Margin::symmetric(16, 14)).show(ui, |ui| {
-                ui.set_width(ui.available_width());
-                ui.horizontal_top(|ui| {
-                    ui.label(theme::text(egui_phosphor::regular::WARNING, 20.0, theme::W::Regular).color(p.warn));
-                    ui.add_space(4.0);
-                    ui.vertical(|ui| {
-                        ui.add(egui::Label::new(theme::text(format!("{n} recovered clip{plural} saved outside the library"), 13.5, theme::W::Medium).color(p.text)).wrap());
-                        ui.add(egui::Label::new(theme::text(format!("Kept in {}. Move them into the library to see them with your other clips.", folder.display()), 12.5, theme::W::Regular).color(p.text2)).wrap());
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.add(ui_kit::Btn::normal(format!("Move {n} into library")).small().tip("Move the recovered clips into the clips folder")).clicked() {
-                            move_in = true;
-                        }
-                        if ui.add(ui_kit::Btn::ghost("Open Recovered folder").small().tip("Show the recovered clips in the file manager")).clicked() {
-                            open = true;
-                        }
-                    });
-                });
-            });
-            if open {
-                let _ = std::fs::create_dir_all(&folder);
-                let _ = crate::clips::open_in_default_app(&folder);
-            }
-            if move_in {
-                let (moved, failed) = self.move_recovered_clips();
-                if moved > 0 {
-                    self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, format!("Moved {moved} recovered clip{} into the library", if moved == 1 { "" } else { "s" }));
-                    self.refresh_clips();
+            let actions = [
+                BannerAction::ghost("Open Recovered folder", "Show the recovered clips in the file manager"),
+                BannerAction::normal(format!("Move {n} into library"), "Move the recovered clips into the clips folder"),
+            ];
+            let title = format!("{n} recovered clip{plural} saved outside the library");
+            let note = format!("Kept in {}. Move them into the library to see them with your other clips.", folder.display());
+            match notice_card(ui, &title, &note, &actions) {
+                Some(0) => {
+                    let _ = std::fs::create_dir_all(&folder);
+                    let _ = crate::clips::open_in_default_app(&folder);
                 }
-                if let Some(e) = failed {
-                    self.toast_error(format!("Couldn't move a recovered clip: {e}"));
+                Some(1) => {
+                    let (moved, failed) = self.move_recovered_clips();
+                    if moved > 0 {
+                        self.toast_icon(egui_phosphor::regular::ARROW_COUNTER_CLOCKWISE, format!("Moved {moved} recovered clip{} into the library", if moved == 1 { "" } else { "s" }));
+                        self.refresh_clips();
+                    }
+                    if let Some(e) = failed {
+                        self.toast_error(format!("Couldn't move a recovered clip: {e}"));
+                    }
+                    self.recovered_clips = capture::output::recovered_clips().len();
                 }
-                self.recovered_clips = capture::output::recovered_clips().len();
+                _ => {}
             }
         }
         if let Some(Some(problem)) = self.ffmpeg_problem.get() {
@@ -4607,6 +4643,52 @@ mod state_tests {
         assert_eq!(super::library_state(true, false, true, false), (false, false));
         assert_eq!(super::library_state(true, false, false, true), (true, false));
         assert_eq!(super::library_state(true, true, true, true), (true, false));
+    }
+
+    /// A notice above the library keeps its own height, wide or narrow: its
+    /// action row must not take the page's remaining height and stretch the
+    /// card (which hides the library) down the window.
+    #[test]
+    fn a_notice_card_stays_compact_and_keeps_its_actions() {
+        for (width, actions) in [
+            (900.0, 2),
+            (420.0, 2),
+            (420.0, 3),
+        ] {
+            let ctx = egui::Context::default();
+            theme::install_fonts(&ctx);
+            let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(1200.0, 600.0));
+            let mut used = egui::Rect::NOTHING;
+            for _ in 0..2 {
+                let raw = egui::RawInput { screen_rect: Some(screen), max_texture_side: Some(8192), ..Default::default() };
+                let mut out = ctx.run_ui(raw, |ui| {
+                    let mut cui = ui.new_child(
+                        egui::UiBuilder::new()
+                            .max_rect(egui::Rect::from_min_size(egui::pos2(20.0, 20.0), egui::vec2(width, 560.0)))
+                            .layout(egui::Layout::top_down(egui::Align::Min)),
+                    );
+                    let list: Vec<BannerAction> = match actions {
+                        2 => vec![
+                            BannerAction::ghost("Open Recovered folder", "Show the recovered clips in the file manager"),
+                            BannerAction::normal("Move 1 into library", "Move the recovered clips into the clips folder"),
+                        ],
+                        _ => vec![
+                            BannerAction::ghost("Restore tags backup", "Replace tags.json with the last good .bak copy"),
+                            BannerAction::ghost("Use empty folder", "Clear the tags, favorites and collections guarded for the missing clips"),
+                            BannerAction::normal("Retry", ""),
+                        ],
+                    };
+                    let title = "1 recovered clip saved outside the library";
+                    let note = "Kept in C:\\Users\\someone\\AppData\\Local\\nitroclip\\Recovered. Move them into the library to see them with your other clips.";
+                    assert_eq!(notice_card(&mut cui, title, note, &list), None);
+                    used = cui.min_rect();
+                });
+                out.textures_delta.clear();
+            }
+            assert!(used.height() < 180.0, "the card stretched to {:?} at width {width} with {actions} actions", used);
+            assert!(used.height() > 40.0, "the card didn't lay out at width {width}");
+            assert!(used.width() > 200.0, "the card is too narrow at width {width}: {:?}", used);
+        }
     }
 
     #[test]
