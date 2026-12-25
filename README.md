@@ -122,7 +122,9 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   folder and window title; game icon URLs avoid query strings and the badge
   is dropped rather than losing the activity if Discord rejects one;
   chat/desktop apps like RustCord are ignored, and an open game stays
-  recognised while alt-tabbed.
+  recognised while alt-tabbed. Replies from Discord's pipe are drained and
+  updates are coalesced to its 15-second limit, so the activity keeps
+  updating instead of freezing after hours or when Discord restarts.
 - **NitroWake voice commands.** On Windows the bundled `NitroWake.exe` listens
   offline for `nitro clip that`, `nitro screenshot that`, `nitro mark that`,
   `nitro start/stop clipping`, `nitro start/stop recording`,

@@ -16,8 +16,9 @@ use std::sync::{Arc, OnceLock, mpsc};
 use std::time::{Duration, Instant, SystemTime};
 
 use discord_rich_presence::activity::{Activity, Assets, Button, Timestamps};
-use discord_rich_presence::{DiscordIpc, DiscordIpcClient};
 use serde::{Deserialize, Serialize};
+
+use crate::discord_ipc::Client;
 
 /// The NitroClip application in Discord's developer portal. Discord takes the
 /// activity's title and app icon from this application (the activity's own
@@ -91,31 +92,58 @@ impl Presence {
 }
 
 fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
-    let mut client: Option<DiscordIpcClient> = None;
+    let mut client: Option<Client> = None;
     let mut wanted: Option<Status> = None;
+    // What Discord last took; `Some(None)` is nothing shown. `None` means out
+    // of step with `wanted` and due to be sent again.
+    let mut shown: Option<Option<Status>> = Some(None);
+    // When the last attempt went out, so updates respect Discord's one per
+    // 15 seconds limit: changes in between are merged into the latest here
+    // instead of being silently dropped by Discord.
+    let mut last_send: Option<Instant> = None;
+
     loop {
-        match rx.recv_timeout(RETRY_EVERY) {
-            Ok(status) => wanted = status,
-            // Nothing new to show: stay quiet. With a status wanted, re-send
-            // every RETRY_EVERY even while connected so a Discord client that
-            // restarted (new pipe, old handle dead) gets noticed and reconnected.
-            Err(mpsc::RecvTimeoutError::Timeout) if wanted.is_none() => continue,
-            Err(mpsc::RecvTimeoutError::Timeout) => {}
-            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        // Off and already cleared: sleep until there's something to show.
+        if wanted.is_none() && client.is_none() && shown.as_ref() == Some(&None) {
+            match rx.recv() {
+                Ok(status) => wanted = status,
+                Err(_) => break,
+            }
+            continue;
         }
-        let Some(status) = &wanted else {
-            // Off: hang up, which clears the activity too.
+        // Turned off: closing the pipe clears the activity at once.
+        if wanted.is_none() {
             if let Some(mut c) = client.take() {
                 let _ = c.clear_activity();
-                let _ = c.close();
+                c.close();
             }
             connected.store(false, Ordering::Relaxed);
+            shown = Some(None);
+            last_send = None;
             continue;
-        };
+        }
+        // Wait for the rate-limit window (taking newer statuses meanwhile),
+        // then send the latest, or a keepalive so a restarted Discord client
+        // is noticed and reconnected.
+        let now = Instant::now();
+        let due = last_send.map_or(now, |t| t + RETRY_EVERY);
+        if now < due {
+            match rx.recv_timeout(due - now) {
+                Ok(status) => wanted = status,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => break,
+            }
+            continue;
+        }
+        let status = wanted.as_ref().expect("wanted checked above");
         if client.is_none() {
-            let mut c = DiscordIpcClient::new(CLIENT_ID);
-            if c.connect().is_ok() {
-                client = Some(c);
+            match Client::connect(CLIENT_ID) {
+                Ok(c) => client = Some(c),
+                Err(e) => {
+                    log::debug!("discord: connect failed: {e}");
+                    last_send = Some(Instant::now());
+                    continue;
+                }
             }
         }
         let result = match &mut client {
@@ -130,33 +158,34 @@ fn run(rx: mpsc::Receiver<Option<Status>>, connected: Arc<AtomicBool>) {
                                 log::debug!("discord: game icon was rejected ({first}); showing the game without it");
                                 Ok(())
                             }
-                            Err(e) => Err(e.to_string()),
+                            Err(e) => Err(e),
                         }
                     } else {
-                        Err(first.to_string())
+                        Err(first)
                     }
                 }
             },
             None => Err("Discord isn't connected".to_owned()),
         };
-        let ok = match result {
-            Ok(()) => true,
+        last_send = Some(Instant::now());
+        match result {
+            Ok(()) => {
+                shown = Some(wanted.clone());
+                connected.store(true, Ordering::Relaxed);
+            }
             Err(e) => {
                 log::debug!("discord: setting activity failed: {e}");
-                false
+                // Discord quit (or never ran): start over on the next try.
+                client = None;
+                shown = None;
+                connected.store(false, Ordering::Relaxed);
             }
-        };
-        if !ok {
-            // Discord quit (or never ran): start over on the next try.
-            client = None;
         }
-        connected.store(ok, Ordering::Relaxed);
     }
     if let Some(mut c) = client {
-        let _ = c.close();
+        c.close();
     }
 }
-
 fn activity(status: &Status) -> Activity<'_> {
     activity_with(status, true)
 }

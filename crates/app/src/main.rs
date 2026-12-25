@@ -56,6 +56,7 @@ mod scenes_ui;
 mod visuals_ui;
 mod webcam_ui;
 mod discord;
+mod discord_ipc;
 mod editor;
 mod export_ui;
 mod feedback;

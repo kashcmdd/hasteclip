@@ -65,7 +65,9 @@ used as this fork's branding.
   game icon URLs avoid query strings and the badge is dropped rather than
   losing the activity if Discord rejects one. Chat/desktop apps like
   RustCord are never treated as games, and an open game stays recognised
-  while alt-tabbed.
+  while alt-tabbed. Replies from Discord's pipe are drained and updates are
+  coalesced to its 15-second limit, so the activity keeps updating instead
+  of freezing after hours or when Discord restarts.
 - **Built-in clip names.** Saved clips are automatically named
   `Game - detail - length · time` (`Counter-Strike 2 - 3 kills on Mirage -
   1m 30s · 16.12.05`, `osu! - 412pp ... - 1m 05s · 16.12.05`) or `Game -
