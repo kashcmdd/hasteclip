@@ -36,6 +36,13 @@ const AUDIO_RATE: u32 = 48_000;
 const AAC_FRAMES: u32 = 1024;
 /// A fragment is written once this much video is pending.
 const FRAGMENT_SECS: u32 = 1;
+/// While a clip is written, sync it to disk every this many bytes so the
+/// final flush before "Clip saved" is the last small part, not the whole clip.
+#[cfg(not(test))]
+const SYNC_EVERY: u64 = 64 << 20;
+/// Small enough that the muxer tests exercise the chunked-sync path.
+#[cfg(test)]
+const SYNC_EVERY: u64 = 4 << 10;
 
 /// What goes in the file, known before the first frame.
 #[derive(Debug, Clone)]
@@ -378,15 +385,24 @@ impl Muxer {
                 self.write(&ftyp)?;
                 self.write(&moov)?;
                 self.write_mdat_header(data_len)?;
+                let mut unsynced = 0u64;
                 for (_, data) in &samples {
                     self.file.write_all(data)?;
+                    unsynced += data.len() as u64;
+                    if unsynced >= SYNC_EVERY {
+                        self.file.flush()?;
+                        self.file.get_ref().sync_data()?;
+                        unsynced = 0;
+                    }
                 }
                 self.file.flush()?;
             }
         }
-        // Plain clips are flushed as they close (a sync here stalled Saving…
-        // on slow disks/antivirus); crash-safe recordings still sync before
-        // and after their relabelled index.
+        // Plain clips were synced every [`SYNC_EVERY`] while written; the
+        // caller flushes their last small part before saying "Clip saved" (a
+        // single sync of a whole long clip stalled Saving on slow disks or
+        // antivirus). Crash-safe recordings sync before and after their
+        // relabelled index.
         if fragmented {
             self.file.get_ref().sync_all()?;
         }

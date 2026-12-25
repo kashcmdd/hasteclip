@@ -6,7 +6,9 @@
 //! and the activity stays stuck on whatever was last shown. The client also
 //! bounds writes so a wedged Discord can't hold the presence thread forever.
 
-use std::io::{self, Read, Write};
+use std::io;
+#[cfg(unix)]
+use std::io::{Read, Write};
 use std::time::{Duration, Instant};
 
 use discord_rich_presence::activity::Activity;
@@ -15,6 +17,15 @@ use serde_json::{Value, json};
 /// The largest frame accepted from Discord: a sanity bound on the length
 /// header, far above any reply.
 const MAX_FRAME: usize = 8 << 20;
+
+/// Bound on one write to Discord's pipe, so a Discord that stopped reading
+/// can't park the presence thread forever.
+#[cfg(windows)]
+const WRITE_TIMEOUT: Duration = Duration::from_secs(2);
+/// A reply is only read once PeekNamedPipe says bytes are waiting, so this
+/// only bounds a stuck read.
+#[cfg(windows)]
+const READ_TIMEOUT: Duration = Duration::from_millis(250);
 
 pub struct Client {
     pipe: Pipe,
@@ -204,51 +215,156 @@ fn close_message(payload: &[u8]) -> String {
 }
 
 #[cfg(windows)]
-type Pipe = std::fs::File;
+struct Pipe {
+    handle: windows::Win32::Foundation::HANDLE,
+    /// Manual-reset event for overlapped reads and writes.
+    event: windows::Win32::Foundation::HANDLE,
+}
+
+#[cfg(windows)]
+impl Drop for Pipe {
+    fn drop(&mut self) {
+        use windows::Win32::Foundation::{CloseHandle, HANDLE};
+        if self.event != HANDLE::default() {
+            let _ = unsafe { CloseHandle(self.event) };
+        }
+        if self.handle != HANDLE::default() {
+            let _ = unsafe { CloseHandle(self.handle) };
+        }
+    }
+}
 
 #[cfg(windows)]
 fn connect_pipe() -> io::Result<Pipe> {
-    use std::os::windows::fs::OpenOptionsExt;
+    use windows::Win32::Foundation::{CloseHandle, HANDLE};
+    use windows::Win32::Storage::FileSystem::{CreateFileW, FILE_FLAG_OVERLAPPED, FILE_GENERIC_READ, FILE_GENERIC_WRITE, FILE_SHARE_READ, FILE_SHARE_WRITE, OPEN_EXISTING};
+    use windows::Win32::System::Threading::CreateEventW;
+    use windows::core::PCWSTR;
     // Discord listens on `discord-ipc-0`..`9` in the named pipe namespace.
     for i in 0..10 {
         let path = format!(r"\\?\pipe\discord-ipc-{i}");
-        // 0x3: FILE_READ_DATA | FILE_WRITE_DATA, as Discord's pipe expects.
-        if let Ok(pipe) = std::fs::OpenOptions::new().access_mode(0x3).open(&path) {
-            return Ok(pipe);
+        let wide: Vec<u16> = path.encode_utf16().chain(std::iter::once(0)).collect();
+        // Overlapped so every read and write can be bounded with a timeout.
+        let handle = match unsafe {
+            CreateFileW(
+                PCWSTR(wide.as_ptr()),
+                FILE_GENERIC_READ.0 | FILE_GENERIC_WRITE.0,
+                FILE_SHARE_READ | FILE_SHARE_WRITE,
+                None,
+                OPEN_EXISTING,
+                FILE_FLAG_OVERLAPPED,
+                None,
+            )
+        } {
+            Ok(handle) => handle,
+            Err(_) => continue,
+        };
+        let event = match unsafe { CreateEventW(None, true, false, None) } {
+            Ok(event) => event,
+            Err(e) => {
+                let _ = unsafe { CloseHandle(handle) };
+                return Err(io::Error::other(e.message()));
+            }
+        };
+        if event == HANDLE::default() {
+            let _ = unsafe { CloseHandle(handle) };
+            continue;
         }
+        return Ok(Pipe { handle, event });
     }
     Err(io::Error::new(io::ErrorKind::NotFound, "no Discord pipe found (is Discord running?)"))
 }
 
 #[cfg(windows)]
+struct Pending {
+    overlapped: windows::Win32::System::IO::OVERLAPPED,
+    buf: Vec<u8>,
+}
+
+#[cfg(windows)]
+impl Pipe {
+    /// One overlapped ReadFile/WriteFile, waiting at most `timeout`. On a
+    /// timeout the I/O is cancelled; if cancellation doesn't finish in time
+    /// its heap state is leaked rather than freed while the kernel may still
+    /// touch it, and the caller drops the connection.
+    fn op(&mut self, buf: Vec<u8>, writing: bool, timeout: Duration) -> io::Result<(Vec<u8>, usize)> {
+        use windows::Win32::Foundation::{ERROR_IO_PENDING, WAIT_OBJECT_0};
+        use windows::Win32::Storage::FileSystem::{ReadFile, WriteFile};
+        use windows::Win32::System::IO::{CancelIoEx, GetOverlappedResult, OVERLAPPED};
+        use windows::Win32::System::Threading::{ResetEvent, WaitForSingleObject};
+        let _ = unsafe { ResetEvent(self.event) };
+        let mut pending = Box::new(Pending { overlapped: OVERLAPPED { hEvent: self.event, ..Default::default() }, buf });
+        let res = {
+            let Pending { overlapped, buf } = &mut *pending;
+            let mut n = 0u32;
+            let r = if writing {
+                unsafe { WriteFile(self.handle, Some(&buf[..]), Some(&mut n), Some(overlapped)) }
+            } else {
+                unsafe { ReadFile(self.handle, Some(&mut buf[..]), Some(&mut n), Some(overlapped)) }
+            };
+            r.map(|()| n)
+        };
+        let n = match res {
+            Ok(n) => n as usize,
+            Err(e) if e.code() == ERROR_IO_PENDING.to_hresult() => {
+                let wait = timeout.as_millis().clamp(1, u32::MAX as u128) as u32;
+                if unsafe { WaitForSingleObject(self.event, wait) } != WAIT_OBJECT_0 {
+                    let _ = unsafe { CancelIoEx(self.handle, Some(&pending.overlapped)) };
+                    // Wait briefly for cancellation so `pending` isn't freed
+                    // while the kernel still has the I/O. If it still hasn't
+                    // finished, leaking is safer than use-after-free (the
+                    // caller drops this pipe on the error).
+                    if unsafe { WaitForSingleObject(self.event, 1000) } != WAIT_OBJECT_0 {
+                        std::mem::forget(pending);
+                    }
+                    return Err(io::Error::new(io::ErrorKind::TimedOut, "Discord's pipe timed out"));
+                }
+                let mut done = 0u32;
+                unsafe { GetOverlappedResult(self.handle, &pending.overlapped, &mut done, false) }
+                    .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e.message()))?;
+                done as usize
+            }
+            Err(e) => return Err(io::Error::new(io::ErrorKind::BrokenPipe, e.message())),
+        };
+        let Pending { buf, .. } = *pending;
+        Ok((buf, n))
+    }
+}
+
+#[cfg(windows)]
 impl PipeExt for Pipe {
     fn available_into(&mut self, inbox: &mut Vec<u8>) -> io::Result<()> {
-        use std::os::windows::io::AsRawHandle;
-        use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::Pipes::PeekNamedPipe;
-        let mut available = 0u32;
-        let ok = unsafe { PeekNamedPipe(HANDLE(self.as_raw_handle()), None, 0, None, Some(&mut available), None) };
-        if ok.is_err() {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, "Discord's pipe closed"));
-        }
-        if available > 0 {
-            let mut buf = vec![0u8; available as usize];
-            let n = self.read(&mut buf)?;
+        loop {
+            let mut available = 0u32;
+            unsafe { PeekNamedPipe(self.handle, None, 0, None, Some(&mut available), None) }
+                .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e.message()))?;
+            if available == 0 {
+                return Ok(());
+            }
+            let want = available.min(64 * 1024) as usize;
+            let (buf, n) = self.op(vec![0u8; want], false, READ_TIMEOUT)?;
             if n == 0 {
                 return Err(io::Error::new(io::ErrorKind::UnexpectedEof, "Discord's pipe closed"));
             }
             inbox.extend_from_slice(&buf[..n]);
         }
-        Ok(())
     }
 
     fn send_all(&mut self, data: &[u8]) -> io::Result<()> {
-        Write::write_all(self, data)?;
-        self.flush()
+        let mut at = 0;
+        while at < data.len() {
+            let (_, n) = self.op(data[at..].to_vec(), true, WRITE_TIMEOUT)?;
+            if n == 0 {
+                return Err(io::Error::new(io::ErrorKind::WriteZero, "Discord's pipe took no bytes"));
+            }
+            at += n;
+        }
+        Ok(())
     }
 
     fn shut(&mut self) {
-        // Dropping the file closes the pipe handle.
+        // Dropping the Pipe closes its handles.
     }
 }
 
@@ -319,7 +435,7 @@ impl PipeExt for Pipe {
     }
 }
 
-trait PipeExt: Read {
+trait PipeExt {
     fn available_into(&mut self, inbox: &mut Vec<u8>) -> io::Result<()>;
     fn send_all(&mut self, data: &[u8]) -> io::Result<()>;
     fn shut(&mut self);

@@ -92,15 +92,17 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
 - **Reliable clip saving.** The Saving state comes from ordered capture
   events so a fast shortcut/voice/control save can't leave it stuck; saved
   clips move once straight to their automatic name without replacing existing
-  clips, small clips (under 32 MB) are flushed before "Clip saved" and larger
-  ones flush in the background, and the toast shows how long the save took.
-  A failed finish is kept in a visible `Recovered/` folder on next launch
-  only when it is a complete MP4, a panic in the save thread is reported
-  rather than leaving Saving up, and if the configured clips folder is
-  unavailable the clip is saved to the local NitroClip Recovered folder with
+  clips, clips sync to disk in 64 MB chunks while written so only the last
+  small part is flushed before "Clip saved", and the toast shows how long the
+  save took. A failed finish is kept in a visible `Recovered/` folder on next
+  launch only when it is a complete MP4/MOV, a panic in the save thread is
+  reported rather than leaving Saving up, and if the configured clips folder
+  really fails the clip is saved to the local NitroClip Recovered folder with
   a banner to move recovered clips back into the library or open that folder.
-  Folder checks time out instead of stalling on offline drives; one unreadable
-  subfolder still shows the readable clips and pauses only pruning.
+  Folder checks run off-thread with one probe at a time; a slow probe is
+  unknown and tries the configured folder rather than mistaking a slow disk
+  for a broken one. One unreadable subfolder still shows the readable clips
+  and pauses only pruning.
 - **Library, tray and notifications.** Favorites and custom tags (kept in
   `.hasteclip/tags.json`, included in archive export/import) with sidebar
   filters; tags survive harmless timestamp changes (compared by size and kept

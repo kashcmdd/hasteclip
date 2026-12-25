@@ -200,9 +200,10 @@ fn finish_writing_dir(dir: &Path) -> Vec<PathBuf> {
     recovered
 }
 
-/// Whether a leftover clip has all of a plain (fast-start) MP4's top-level
-/// boxes and no truncated one: a clip interrupted mid-write has no complete
-/// `mdat`/`moov` and isn't worth keeping as a "recovered" clip.
+/// Whether a leftover MP4/MOV clip has all of a plain (fast-start) file's
+/// top-level boxes and no truncated one: a clip interrupted mid-write has no
+/// complete `mdat`/`moov` and isn't worth keeping as a "recovered" clip.
+/// MOV uses the same box layout as MP4 for what our writer produces.
 fn complete_mp4(path: &Path) -> bool {
     use std::io::{Read as _, Seek as _, SeekFrom};
     let Ok(mut f) = std::fs::File::open(path) else { return false };
@@ -247,17 +248,28 @@ fn complete_mp4(path: &Path) -> bool {
 /// Clips saved to the fallback recovery folder while the configured clips
 /// folder was unavailable, for the app to offer moving into the library.
 pub fn recovered_clips() -> Vec<PathBuf> {
-    let dir = fallback_clip_dir();
-    let Ok(entries) = std::fs::read_dir(&dir) else { return Vec::new() };
+    recovered_clips_in(&fallback_clip_dir())
+}
+
+/// The recovered clips in `dir`: MP4 and MOV files must have complete
+/// top-level boxes; the other containers get just the extension check.
+fn recovered_clips_in(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
     let mut out: Vec<PathBuf> = entries
         .flatten()
         .map(|e| e.path())
         .filter(|p| {
-            p.is_file()
-                && p.extension()
-                    .and_then(|e| e.to_str())
-                    .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "mp4" | "mov" | "mkv" | "avi" | "webm"))
-                && (p.extension().and_then(|e| e.to_str()).is_some_and(|e| !e.eq_ignore_ascii_case("mp4") || complete_mp4(p)))
+            if !p.is_file() {
+                return false;
+            }
+            let Some(ext) = p.extension().and_then(|e| e.to_str()).map(|e| e.to_ascii_lowercase()) else {
+                return false;
+            };
+            match ext.as_str() {
+                "mp4" | "mov" => complete_mp4(p),
+                "mkv" | "avi" | "webm" => true,
+                _ => false,
+            }
         })
         .collect();
     out.sort();
@@ -379,6 +391,23 @@ mod tests {
         assert!(!game.join("Recovered").join("clip_2026-10-22_14-05-00.mp4").exists(), "a truncated game clip isn't recovered");
         assert!(!dir.join(WRITING).exists() && !game.join(WRITING).exists(), "nothing half-written is left");
         assert!(game.join("clip_2026-10-22_13-00-00.mp4").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn recovered_clips_check_mp4_and_mov_boxes() {
+        let dir = std::env::temp_dir().join(format!("hasteclip-recovered-clips-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let complete_mov = dir.join("a-complete.mov");
+        let complete_mp4 = dir.join("b-complete.mp4");
+        fake_complete_mp4(&complete_mov);
+        fake_complete_mp4(&complete_mp4);
+        std::fs::write(dir.join("truncated.mov"), b"half a clip").unwrap();
+        std::fs::write(dir.join("truncated.mp4"), b"half a clip").unwrap();
+        std::fs::write(dir.join("other.mkv"), b"not checked here").unwrap();
+        std::fs::write(dir.join("notes.txt"), b"not a clip").unwrap();
+        assert_eq!(super::recovered_clips_in(&dir), vec![complete_mov, complete_mp4, dir.join("other.mkv")]);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

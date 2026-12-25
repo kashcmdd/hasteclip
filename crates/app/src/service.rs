@@ -270,20 +270,14 @@ impl CaptureService {
                                 let started = std::time::Instant::now();
                                 thread::spawn(move || match deliver_clip(pending, details) {
                                     Ok(path) => {
-                                        let took = started.elapsed().as_secs_f64();
-                                        // Small clips are flushed before saying "Clip
-                                        // saved"; big ones (a long replay can be ~1 GB)
-                                        // flush in the background so the UI and the
-                                        // next save aren't held up.
-                                        const FLUSH_BEFORE_SAVED: u64 = 32 << 20;
-                                        let small = std::fs::metadata(&path).is_ok_and(|m| m.len() <= FLUSH_BEFORE_SAVED);
-                                        if small {
-                                            if let Err(e) = sync_file(&path) {
-                                                log::warn!("couldn't flush saved clip {}: {e}", path.display());
-                                            }
-                                        } else {
-                                            sync_in_background(path.clone());
+                                        // A clip is synced in chunks while it's written
+                                        // (mp4mux), so this last flush is small (and on
+                                        // macOS it flushes what AVAssetWriter wrote):
+                                        // "Clip saved" only comes after it's durable.
+                                        if let Err(e) = sync_file(&path) {
+                                            log::warn!("couldn't flush saved clip {}: {e}", path.display());
                                         }
+                                        let took = started.elapsed().as_secs_f64();
                                         log::info!("clip saved: {} (ready in {:.0} ms)", path.display(), took * 1000.0);
                                         send(&evt_tx, Evt::Saved(path, Some(took)));
                                     }
@@ -497,17 +491,6 @@ fn deliver_clip(pending: capture::PendingClip, details: Details) -> anyhow::Resu
 /// Flush a saved file to disk.
 fn sync_file(path: &Path) -> std::io::Result<()> {
     std::fs::OpenOptions::new().write(true).open(path)?.sync_all()
-}
-
-/// Flush a large saved file to disk off the saving path, so "Clip saved" and
-/// the next save aren't held up by a slow flush. Small clips are flushed
-/// before `Saved` is sent (see `FLUSH_BEFORE_SAVED`).
-fn sync_in_background(path: PathBuf) {
-    let _ = thread::Builder::new().name("clip-sync".into()).spawn(move || {
-        if let Err(e) = sync_file(&path) {
-            log::warn!("couldn't flush saved clip {}: {e}", path.display());
-        }
-    });
 }
 
 /// A just-written clip still at its hidden partial path: probe it there,

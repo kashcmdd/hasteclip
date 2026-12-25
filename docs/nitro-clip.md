@@ -97,16 +97,18 @@ used as this fork's branding.
   Clips exports/imports tags, favorites and collections as JSON. On Windows the
   custom maximize button is reported for Windows 11 snap layouts.
 - **Reliable clip saving.** Saved clips move once to their automatic name
-  (copy fallback refuses to overwrite an existing clip); small clips (under
-  32 MB) are flushed before “Clip saved” and larger ones in a background
-  thread; the toast reports the save time. A save-thread panic still reports
-  an error, leftover `.writing` clips are validated as complete MP4s before
-  moving to a visible `Recovered/` folder on next launch, and if the
-  configured clips folder is unavailable the clip is saved to the local
-  NitroClip `Recovered` folder with a banner to move recovered clips back or
-  open that folder. Folder checks use a timeout and cache so offline mapped
-  drives don't stall save/stop. An unreadable subfolder shows the readable
-  clips behind a non-blocking banner and only pauses tag/collection pruning.
+  (copy fallback refuses to overwrite an existing clip); clips sync to disk
+  in 64 MB chunks while written so only the last small part is flushed
+  before “Clip saved”; the toast reports the save time. A save-thread panic
+  still reports an error, leftover `.writing` clips are validated as complete
+  MP4/MOV files before moving to a visible `Recovered/` folder on next
+  launch, and if the configured clips folder really fails the clip is saved
+  to the local NitroClip `Recovered` folder with a banner to move recovered
+  clips back or open that folder. Folder checks run off-thread with one
+  probe at a time and a short cache; a timeout is unknown and tries the
+  configured folder, so a slow disk or NAS isn't mistaken for unavailable.
+  An unreadable subfolder shows the readable clips behind a non-blocking
+  banner and only pauses tag/collection pruning.
   Update checks distinguish a network failure from an old/malformed release,
   so a failed manifest fetch is retried and reported instead of skipped.
   Saved links keep a 7-day grace after expiry; live source mute/volume changes

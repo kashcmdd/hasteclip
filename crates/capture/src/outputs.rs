@@ -233,14 +233,18 @@ impl<C: Capture> Outputs<C> {
     /// of it, or all of it (`None`, or more than it keeps).
     pub(crate) fn save_clip(&mut self, dir: &Path, seconds: Option<u32>) -> Result<crate::PendingClip> {
         let session = self.session.as_ref().filter(|_| self.running.replay).context("clipping isn't running")?;
-        let dir = usable_dir_cached(dir)
-            .map(|()| dir.to_path_buf())
-            .unwrap_or_else(|e| {
+        // Only a real error sends the clip to the recovery folder; a slow
+        // probe (unknown) keeps the configured folder.
+        let dir = match usable_dir_cached(dir) {
+            Ok(()) => dir.to_path_buf(),
+            Err(e) => {
                 let fallback = crate::output::fallback_clip_dir();
                 log::warn!("clips folder {} can't be used ({e}); saving to {}", dir.display(), fallback.display());
+                usable_dir_cached(&fallback)
+                    .map_err(|e| anyhow!("the recovery folder {} can't be used either: {e}", fallback.display()))?;
                 fallback
-            });
-        usable_dir_cached(&dir).map_err(|e| anyhow!("the recovery folder {} can't be used either: {e}", dir.display()))?;
+            }
+        };
         let secs = clip_seconds(self.replay_seconds, seconds);
         log::info!("saving a clip of the last {secs:.0} s{} into {}", if seconds.is_some_and(|s| f64::from(s) > secs) { " (all that's kept: less than asked)" } else { "" }, dir.display());
         writer::request_clip(session.writer(), &dir, &self.container_ext, secs)
@@ -276,40 +280,100 @@ fn usable_dir(dir: &Path) -> std::io::Result<()> {
     Ok(())
 }
 
-/// Check a save folder on its own short-lived thread with a deadline: an
-/// offline mapped/UNC drive can hold `create_dir_all` for tens of seconds,
-/// which mustn't stall the capture thread (and Saving/Stop handling). The
-/// answer is cached for a few seconds so every save doesn't re-probe.
-fn usable_dir_cached(dir: &Path) -> Result<(), String> {
-    use std::sync::Mutex;
-    #[derive(Clone)]
-    struct Checked {
-        dir: PathBuf,
-        at: Instant,
-        result: Result<(), String>,
+/// A cached answer from [`usable_dir`]: a real success or error, never a
+/// timeout.
+#[derive(Clone)]
+struct DirCheck {
+    dir: PathBuf,
+    at: Instant,
+    result: Result<(), String>,
+}
+
+/// At most one folder probe runs at a time, so a stalled network drive can't
+/// leave a pile of blocked threads behind.
+struct DirProbes {
+    cached: Option<DirCheck>,
+    in_flight: Option<PathBuf>,
+}
+
+static DIR_PROBES: std::sync::Mutex<DirProbes> = std::sync::Mutex::new(DirProbes { cached: None, in_flight: None });
+const DIR_CHECK_FRESH: Duration = Duration::from_secs(3);
+/// How long a save waits for a probe before treating the answer as unknown.
+const DIR_CHECK_WAIT: Duration = Duration::from_millis(200);
+
+fn dir_probes() -> std::sync::MutexGuard<'static, DirProbes> {
+    DIR_PROBES.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// Clears the in-flight mark and caches a real answer when the probe thread
+/// finishes (if it panics, only the mark is cleared).
+struct DirProbeGuard {
+    dir: PathBuf,
+    result: Option<Result<(), String>>,
+}
+
+impl Drop for DirProbeGuard {
+    fn drop(&mut self) {
+        let mut probes = dir_probes();
+        if probes.in_flight.as_ref() == Some(&self.dir) {
+            probes.in_flight = None;
+        }
+        if let Some(result) = self.result.take() {
+            probes.cached = Some(DirCheck { dir: std::mem::take(&mut self.dir), at: Instant::now(), result });
+        }
     }
-    static CACHE: Mutex<Option<Checked>> = Mutex::new(None);
-    const FRESH: Duration = Duration::from_secs(3);
-    const WAIT: Duration = Duration::from_millis(200);
-    if let Ok(cache) = CACHE.lock()
-        && let Some(c) = cache.as_ref()
-        && c.dir == dir
-        && c.at.elapsed() < FRESH
+}
+
+/// Check a save folder on its own short-lived thread so an offline mapped or
+/// UNC drive's `create_dir_all` can't stall the capture thread (and
+/// Saving/Stop handling). A timeout is unknown, not a failure: the configured
+/// folder is tried rather than sending clips to Recovered because a slow HDD
+/// or NAS took longer than [`DIR_CHECK_WAIT`]. Only a real error returns
+/// `Err`; finished answers are cached for a few seconds, and at most one
+/// probe runs at a time.
+fn usable_dir_cached(dir: &Path) -> Result<(), String> {
     {
-        return c.result.clone();
+        let probes = dir_probes();
+        if let Some(c) = probes.cached.as_ref()
+            && c.dir == dir
+            && c.at.elapsed() < DIR_CHECK_FRESH
+        {
+            return c.result.clone();
+        }
+    }
+    {
+        let mut probes = dir_probes();
+        if probes.in_flight.is_some() {
+            // A probe is still stuck somewhere (or just finishing): don't
+            // add another thread; treat this check as unknown for now.
+            return Ok(());
+        }
+        probes.in_flight = Some(dir.to_path_buf());
     }
     let (tx, rx) = mpsc::channel();
     let path = dir.to_path_buf();
-    let result = match std::thread::Builder::new().name("clip-dir-check".into()).spawn(move || {
-        let _ = tx.send(usable_dir(&path).map_err(|e| e.to_string()));
-    }) {
-        Ok(_) => rx.recv_timeout(WAIT).unwrap_or_else(|_| Err(format!("took over {} ms to answer", WAIT.as_millis()))),
-        Err(e) => Err(format!("couldn't start the folder check: {e}")),
-    };
-    if let Ok(mut cache) = CACHE.lock() {
-        *cache = Some(Checked { dir: dir.to_path_buf(), at: Instant::now(), result: result.clone() });
+    let worker = path.clone();
+    let spawned = std::thread::Builder::new().name("clip-dir-check".into()).spawn(move || {
+        let mut guard = DirProbeGuard { dir: worker, result: None };
+        let result = usable_dir(&guard.dir).map_err(|e| e.to_string());
+        guard.result = Some(result.clone());
+        drop(guard);
+        let _ = tx.send(result);
+    });
+    match spawned {
+        Ok(_) => match rx.recv_timeout(DIR_CHECK_WAIT) {
+            Ok(result) => result,
+            Err(mpsc::RecvTimeoutError::Timeout) | Err(mpsc::RecvTimeoutError::Disconnected) => Ok(()),
+        },
+        Err(e) => {
+            let mut probes = dir_probes();
+            if probes.in_flight.as_ref() == Some(&path) {
+                probes.in_flight = None;
+            }
+            log::warn!("couldn't start the clips folder check: {e}");
+            Ok(())
+        }
     }
-    result
 }
 
 #[cfg(test)]
@@ -324,6 +388,20 @@ mod length_tests {
         assert!(super::usable_dir(&file).is_err(), "a file can't hold clips");
         let made = base.join("new-clips");
         assert!(super::usable_dir(&made).is_ok(), "a new folder is made and tested");
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn folder_probe_caches_real_errors_and_checks_new_folders() {
+        let base = std::env::temp_dir().join(format!("hc-probe-cache-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        let file = base.join("not-a-folder");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(super::usable_dir_cached(&file).is_err(), "a file is a real failure");
+        assert!(super::usable_dir_cached(&file).is_err(), "the cached failure is kept briefly");
+        let made = base.join("new-clips");
+        assert!(super::usable_dir_cached(&made).is_ok(), "another folder is checked once the probe finishes");
         let _ = std::fs::remove_dir_all(&base);
     }
 
