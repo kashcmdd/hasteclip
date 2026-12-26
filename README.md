@@ -142,15 +142,21 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   the GPL source can be built and run independently. The client does not
   enforce tamper-resistant/anti-debug checks.
 - **Signed release manifest & update channels.** Each release publishes
-  `NitroClip-release.json` with SHA-256 hashes, a signed timestamp, its
-  `stable`/`beta` channel and a detached Ed25519 signature
-  (`NitroClip-release.json.sig`); updaters verify the built-in current/next
-  public keys before trusting a release/feed. Settings → App → Updates lets
-  you pick **Stable** (tested releases only) or **Beta** (prerelease builds
-  too). Local release builds now default to **beta/prerelease** so friends on
-  Stable aren't notified for every build; pass `stable` explicitly for a
-  stable release (`./scripts/release-local.sh <version> [beta|stable]`).
-  Windows Authenticode signing is still optional (`VPK_SIGN_PARAMS`).
+  immutable artifacts plus `NitroClip-release.json` with SHA-256 hashes, a
+  signed timestamp, its original channel and a detached Ed25519 signature
+  (`NitroClip-release.json.sig`). Updates follow signed channel pointers on
+  `nitrocmd.app` (`/updates/stable.json` and `/updates/beta.json`, each with a
+  `.sig`) using the same signed-manifest format; updaters verify the built-in
+  current/next public keys, asset hashes and the Velopack feed hash before
+  trusting anything. Settings → App → Updates lets you pick **Stable** (tested
+  releases only) or **Beta** (beta builds too). Local release builds default
+  to **beta**; pass `stable` explicitly (`./scripts/release-local.sh <version>
+  [beta|stable]`). Publishing verifies the release before and after publish
+  (`scripts/verify-release.sh`), signs new channel pointers, deploys
+  `nitrocmd.app` and verifies the live pointers; `scripts/channel-pointer.sh
+  <stable|beta> <version>` can promote a tested beta or roll a channel back
+  without rebuilding or changing an existing release. Windows Authenticode
+  signing is still optional (`VPK_SIGN_PARAMS`).
 - **Build identity.** The app crate and executable are **`nitroclip`**
   (`nitroclip.exe` on Windows, `NitroClip.app` on macOS,
   `NitroClip-linux-x64.tar.gz` on Linux). Startup entries and shortcuts are

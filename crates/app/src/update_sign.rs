@@ -1,6 +1,8 @@
 //! Authenticated release metadata. Releases publish a JSON manifest listing
 //! every update asset's SHA-256, signed by the fork's Ed25519 release key.
-//! Updaters verify that signature with the public key built into the app
+//! Updates follow signed channel pointers on `nitrocmd.app` that carry the
+//! same manifest format and naming the release each channel currently offers;
+//! updaters verify the signature with the public keys built into the app
 //! before trusting a download version/checksum/feed entry.
 //!
 //! Two public keys are trusted at once so the release key can be rotated:
@@ -17,6 +19,10 @@ pub const NEXT_PUBLIC_KEY_HEX: &str = "f59af384760a056a40b95f87dbf59f7392808cde3
 const TRUSTED_KEYS: [&str; 2] = [PUBLIC_KEY_HEX, NEXT_PUBLIC_KEY_HEX];
 pub const MANIFEST_ASSET: &str = "NitroClip-release.json";
 pub const SIGNATURE_ASSET: &str = "NitroClip-release.json.sig";
+/// The release repository whose GitHub releases hold the download assets.
+pub const REPO_SLUG: &str = "kashcmdd/hasteclip";
+/// Signed channel pointers on the public site (Cloudflare Pages).
+pub const POINTERS_BASE: &str = "https://nitrocmd.app/updates";
 
 fn default_channel() -> String {
     "stable".into()
@@ -210,6 +216,68 @@ pub fn allowed_channel(manifest: &Manifest, channel: crate::settings::UpdateChan
     }
 }
 
+/// The signed channel pointer's file name (without extension): `stable` or
+/// `beta`. Beta accepts stable manifests too, so publishing a stable release
+/// can move both pointers to the same signed manifest.
+fn pointer_file(channel: crate::settings::UpdateChannel) -> &'static str {
+    match channel {
+        crate::settings::UpdateChannel::Stable => "stable",
+        crate::settings::UpdateChannel::Beta => "beta",
+    }
+}
+
+/// Base URL for the signed channel pointers. `NITROCLIP_UPDATES_URL` is a
+/// development/test override (like the old release-list override).
+fn pointers_base() -> String {
+    std::env::var("NITROCLIP_UPDATES_URL").unwrap_or_else(|_| POINTERS_BASE.to_owned()).trim_end_matches('/').to_owned()
+}
+
+/// A safe version string for the signed pointer: it becomes part of a URL and
+/// a GitHub tag (`v{version}`), so only version characters are allowed.
+fn valid_version(version: &str) -> bool {
+    !version.is_empty()
+        && version.len() <= 64
+        && version.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        && version.as_bytes().first().is_some_and(|b| b.is_ascii_alphanumeric())
+}
+
+/// The download URL for one asset of `version`'s GitHub release.
+pub fn release_asset_url(version: &str, asset: &str) -> String {
+    format!("https://github.com/{REPO_SLUG}/releases/download/v{version}/{asset}")
+}
+
+/// Verify a signed channel pointer against a channel: either trusted key's
+/// signature over the manifest bytes, a valid version, and the channel the
+/// manifest is allowed for.
+fn verify_pointer_with_keys(
+    manifest_bytes: &[u8],
+    signature: &[u8],
+    channel: crate::settings::UpdateChannel,
+    keys: &[&str],
+) -> Result<Manifest, SignError> {
+    let manifest = verify_with_keys(manifest_bytes, signature, keys)?;
+    if !valid_version(&manifest.version) {
+        return Err(invalid("update channel pointer has an invalid version"));
+    }
+    if !allowed_channel(&manifest, channel) {
+        return Err(invalid(format!("the update channel pointer is for {} but this updater follows {}", manifest.channel, pointer_file(channel))));
+    }
+    Ok(manifest)
+}
+
+/// Fetch and verify the signed pointer for `channel` from [`POINTERS_BASE`].
+/// The pointer is a signed manifest naming the version and hashes of the
+/// assets in its GitHub release. A missing pointer, invalid signature, transport
+/// error or wrong channel is an error (never silently falls back to another
+/// release).
+pub fn pointer_for(channel: crate::settings::UpdateChannel) -> Result<Manifest, SignError> {
+    let name = pointer_file(channel);
+    let base = pointers_base();
+    let manifest_bytes = get_bytes(&format!("{base}/{name}.json")).map_err(transport)?;
+    let signature = get_bytes(&format!("{base}/{name}.json.sig")).map_err(transport)?;
+    verify_pointer_with_keys(&manifest_bytes, &signature, channel, &TRUSTED_KEYS)
+}
+
 /// Sort GitHub releases newest first by publication time, as Velopack's
 /// GithubSource does. GitHub's list puts the latest stable release before a
 /// newer prerelease, which made a Beta check pick the older signed manifest.
@@ -222,7 +290,9 @@ pub(crate) fn newest_first(releases: &mut [serde_json::Value]) {
 
 /// Verify the newest release eligible for `channel` and return its manifest.
 /// Stable skips GitHub prereleases and beta manifests; beta accepts the newest
-/// signed release whether stable or beta.
+/// signed release whether stable or beta. Kept for the GitHub release-list
+/// migration/fallback checks; installed updaters use [`pointer_for`].
+#[allow(dead_code)]
 pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result<Manifest, SignError> {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
     let mut releases: Vec<serde_json::Value> = agent()
@@ -464,5 +534,50 @@ mod tests {
         let malformed = super::verify_with_key(malformed_bytes, malformed_sig.as_ref(), &pub_hex).unwrap_err();
         assert!(!malformed.is_invalid_signature(), "{malformed:?}");
         assert!(matches!(malformed, super::SignError::Invalid(_)));
+    }
+
+    #[test]
+    #[ignore = "network: nitrocmd.app live channel pointers"]
+    fn fetches_live_signed_pointers() {
+        for channel in [crate::settings::UpdateChannel::Stable, crate::settings::UpdateChannel::Beta] {
+            let manifest = super::pointer_for(channel).unwrap_or_else(|e| panic!("{channel:?} pointer: {e}"));
+            assert!(manifest.version.starts_with("0.11.0-nitro."), "{:?}", manifest.version);
+            assert!(manifest.assets.contains_key("releases.win.json"));
+            assert!(manifest.assets.contains_key("NitroClip-win-Setup.exe"));
+        }
+    }
+
+    #[test]
+    fn signed_channel_pointers_check_channel_and_version() {
+        let (pair, pub_hex) = keypair();
+        let keys = [pub_hex.as_str()];
+        let make = |channel: &str, version: &str| {
+            let body = serde_json::json!({
+                "version": version,
+                "created_at": "2026-12-26T00:00:00Z",
+                "channel": channel,
+                "assets": {"NitroClip-win-Setup.exe": "00"}
+            })
+            .to_string()
+            .into_bytes();
+            let sig = pair.sign(&body);
+            (body, sig)
+        };
+        let (stable, sig) = make("stable", "0.11.0-nitro.71");
+        assert!(super::verify_pointer_with_keys(&stable, sig.as_ref(), crate::settings::UpdateChannel::Stable, &keys).is_ok());
+        let (beta, sig) = make("beta", "0.11.0-nitro.72");
+        assert!(super::verify_pointer_with_keys(&beta, sig.as_ref(), crate::settings::UpdateChannel::Beta, &keys).is_ok());
+        // Stable must never accept a beta-only pointer; Beta accepts stable.
+        assert!(super::verify_pointer_with_keys(&beta, sig.as_ref(), crate::settings::UpdateChannel::Stable, &keys).is_err());
+        assert!(super::verify_pointer_with_keys(&stable, pair.sign(&stable).as_ref(), crate::settings::UpdateChannel::Beta, &keys).is_ok());
+        // Version strings that could escape a URL/tag are refused even if signed.
+        let (bad, sig) = make("stable", "../evil");
+        assert!(super::verify_pointer_with_keys(&bad, sig.as_ref(), crate::settings::UpdateChannel::Stable, &keys).is_err());
+        // A pointer cannot redirect to another channel's release path.
+        let (wrong, sig) = make("beta", "0.11.0-nitro.71");
+        assert!(matches!(
+            super::verify_pointer_with_keys(&wrong, sig.as_ref(), crate::settings::UpdateChannel::Stable, &keys).unwrap_err(),
+            super::SignError::Invalid(_)
+        ));
     }
 }

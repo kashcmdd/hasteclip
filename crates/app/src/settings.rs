@@ -22,7 +22,7 @@ pub enum UpdateChannel {
     /// Tested releases only.
     #[default]
     Stable,
-    /// Includes GitHub prerelease builds (beta channel).
+    /// Beta builds too (the newest beta or stable channel pointer).
     Beta,
 }
 

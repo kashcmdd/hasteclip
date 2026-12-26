@@ -1,9 +1,9 @@
 //! Updating the Linux app: the release tarball, unpacked in place.
 //!
 //! The app runs from the folder its tarball was unpacked into (the binary,
-//! ffmpeg, lib/, the desktop entry). An update is the next release's tarball:
-//! found on GitHub (the newest release that has one: not every release is
-//! built for Linux), downloaded and checked against its `.sha256`, and
+//! ffmpeg, lib/, the desktop entry). An update is the release named by the
+//! signed channel pointer on `nitrocmd.app`: its tarball is downloaded from
+//! that GitHub release, checked against the signed manifest's SHA-256, and
 //! unpacked beside the folder. When the app quits, the folder's contents are
 //! swapped for the new ones (the running binary can be replaced: Linux keeps
 //! the old file for as long as it runs), and the new version is started if
@@ -20,8 +20,6 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 const TARBALL: &str = "NitroClip-linux-x64.tar.gz";
-/// GitHub's API for the repo's releases, newest first.
-const RELEASES: &str = "https://api.github.com/repos/kashcmdd/hasteclip/releases?per_page=10";
 
 /// The installed app: the folder the binary is in, if it's one we can update
 /// (unpacked from a release, ours to write to).
@@ -58,47 +56,18 @@ pub struct Release {
     sha256: String,
 }
 
-/// The newest release that has a Linux tarball, if it's newer than `current`.
+/// The newest release for `channel` that has a Linux tarball, if it's newer
+/// than `current`. The signed channel pointer names the release and its asset
+/// hashes; the tarball itself comes from that release on GitHub.
 pub fn check(current: &str, channel: crate::settings::UpdateChannel) -> Result<Option<Release>> {
-    // `HASTECLIP_RELEASES=<url>`: another list in GitHub's form, to try an update.
-    let url = std::env::var("HASTECLIP_RELEASES").unwrap_or_else(|_| RELEASES.to_owned());
-    let value = ureq::get(&url)
-        .header("User-Agent", "NitroClip-updater")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .context("GitHub didn't answer")?
-        .body_mut()
-        .read_json::<serde_json::Value>()
-        .context("GitHub's answer didn't make sense")?;
-    let mut newest: Option<Release> = None;
-    let mut releases = value.as_array().cloned().unwrap_or_default();
-    crate::update_sign::newest_first(&mut releases);
-    for r in releases {
-        if r["draft"].as_bool() == Some(true) {
-            continue;
-        }
-        if channel == crate::settings::UpdateChannel::Stable && r["prerelease"].as_bool() == Some(true) {
-            continue;
-        }
-        let assets = r["assets"].as_array().cloned().unwrap_or_default();
-        let url = |name: &str| assets.iter().find(|a| a["name"].as_str() == Some(name)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_owned);
-        let Some(tarball) = url(TARBALL) else { continue };
-        // Releases from before signed manifests don't count; a release that
-        // carries a manifest with a bad signature is refused outright.
-        if url(crate::update_sign::MANIFEST_ASSET).is_none() {
-            continue;
-        }
-        let manifest = crate::update_sign::from_github_release(&r).map_err(|e| anyhow::anyhow!(e))?;
-        if !crate::update_sign::allowed_channel(&manifest, channel) {
-            continue;
-        }
-        let sha256 = crate::update_sign::expected_sha(&manifest, TARBALL).map_err(|e| anyhow::anyhow!(e))?.to_owned();
-        newest = Some(Release { version: manifest.version, tarball, sha256 });
-        break;
+    let manifest = crate::update_sign::pointer_for(channel).map_err(|e| anyhow::anyhow!(e))?;
+    if !newer(&manifest.version, current) {
+        return Ok(None);
     }
-    Ok(newest.filter(|r| newer(&r.version, current)))
+    let sha256 = crate::update_sign::expected_sha(&manifest, TARBALL).map_err(|e| anyhow::anyhow!(e))?.to_owned();
+    let tarball = crate::update_sign::release_asset_url(&manifest.version, TARBALL);
+    Ok(Some(Release { version: manifest.version, tarball, sha256 }))
 }
-
 /// Whether version `a` is newer than `b` ("1.10.0" > "1.9.2").
 fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();

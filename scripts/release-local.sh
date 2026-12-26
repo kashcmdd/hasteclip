@@ -135,6 +135,7 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Separate NitroClip data: settings/background/key state migrated once from `hasteclip` to `nitroclip` (caches/thumbnails/proxies skipped); control port 52132, GSI port 52129; default clips folder `Videos/nitroclip`; Linux web pages disabled (no upstream CEF fetch).
 - App/crate/binary renamed to `nitroclip` (`nitroclip.exe`); startup entries and Velopack shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default (`upstream-cloud`), shrinking the default build.
 - License gate: only terminal server refusals (invalid/revoked/expired key, device limit/mismatch, blacklist) lock; rate limits, gateway/5xx and malformed replies retry; server-signed 7-day offline lease (Ed25519 pinned host key, bound to key hash/device/license expiry, with a persisted seen_at high-water mark against clock rollback) after a successful check; invalid lease data is logged and ignored without blocking online sign-in; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash. Settings → About shows License status (expires, last verified, offline grace) with Retry now.
+- Signed update channel pointers: `nitrocmd.app/updates/stable.json` and `/updates/beta.json` (with `.sig`) now name each channel's release and asset hashes using the existing Ed25519 manifest format. Windows, Linux and macOS updaters verify the signed pointer, version, every asset hash and the Velopack feed hash/entries instead of using GitHub's unauthenticated release-list API; `scripts/channel-pointer.sh <stable|beta> <version>` signs/promotes/rolls back a pointer without touching existing releases, and `scripts/verify-release.sh` verifies local/remote releases and live pointers before/after publish.
 - Recovery and library banners: fixed the banner row stretching to the full window height (which hid the library and left its buttons floating mid-window); the actions now stay beside the notice, or under it in a narrow window, and the banner stays compact.
 - Upgrade migration: copies only settings (with paths rewritten), background, sounds/links/voice samples in the background, and removes the old plaintext `hasteclip/license.json`; caches, thumbnails, proxies, updates and old account/share token files are skipped.
 - Discord activity: fixes the profile activity getting stuck on an old game/state after running for a while — replies from Discord's local pipe are now drained (left unread they filled the pipe and froze updates), updates are coalesced to Discord's 15-second limit with a keepalive that notices Discord restarts, and rejected activities/errors are read and retried. Discord pipe reads/writes use overlapped I/O with timeouts and cancellation on Windows (and timeouts on Unix), so a Discord that stops reading can't wedge the presence thread. Also fixes Geometry Dash (and other games) not being named in Rich Presence — the game stays tracked while Discord activity is on even when clipping isn't running ("Playing Geometry Dash", "Clipping/Recording/Streaming Geometry Dash", or "Ready to clip" with no game), Geometry Dash has a built-in fallback when Discord's games list isn't loaded yet/unavailable, game icon URLs have no query string, and a rejected game badge falls back to showing the game without the badge instead of losing the activity update.
@@ -177,6 +178,9 @@ if [ -n "${NITRO_SIGNING_KEY_PASSPHRASE:-}" ]; then
 fi
 openssl pkeyutl "${OPENSSL_ARGS[@]}"
 
+echo "== verify release =="
+"$ROOT/scripts/verify-release.sh" "$VERSION" --channel "$CHANNEL" --local-dir "$OUT"
+
 echo "== publish =="
 if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   echo "Release $TAG already exists; refusing to overwrite a published release." >&2
@@ -187,4 +191,12 @@ if [ "$CHANNEL" = "beta" ]; then
 else
   gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" --latest "$OUT"/*
 fi
-gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}' 
+gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}'
+
+echo "== verify published release =="
+REMOTE_ARGS=("$VERSION" --remote --channel "$CHANNEL")
+if [ "$CHANNEL" = "stable" ]; then REMOTE_ARGS+=(--latest); fi
+"$ROOT/scripts/verify-release.sh" "${REMOTE_ARGS[@]}"
+
+echo "== publish channel pointer =="
+"$ROOT/scripts/channel-pointer.sh" "$CHANNEL" "$VERSION" --deploy

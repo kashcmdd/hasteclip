@@ -1,7 +1,9 @@
 //! Keeping the installed app up to date.
 //!
-//! Releases are published to GitHub by the release workflow and installed with
-//! Velopack (per user, no admin prompt). The installed app checks in the
+//! Signed channel pointers on `nitrocmd.app` (`stable.json` / `beta.json`)
+//! name the release and asset hashes for each update channel; the release
+//! artifacts themselves live on GitHub. Installed copies use Velopack (per
+//! user, no admin prompt). The installed app checks in the
 //! background (at launch, then every half hour), downloads a new version quietly and installs it the next time
 //! you quit — nothing ever interrupts a game or a recording. Once one is
 //! downloaded, an "Update ready" button offers to restart into it now.
@@ -28,6 +30,11 @@
 
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
+
+#[cfg(windows)]
+use std::io::Read;
+#[cfg(windows)]
+use std::path::Path;
 
 /// Where releases are published.
 pub const REPO: &str = "https://github.com/kashcmdd/hasteclip";
@@ -69,7 +76,6 @@ struct Shared {
     status: Status,
     /// Check and download on our own (the setting).
     auto: bool,
-    channel: crate::settings::UpdateChannel,
     /// The downloaded update.
     #[cfg(windows)]
     ready: Option<velopack::VelopackAsset>,
@@ -92,14 +98,16 @@ impl Updater {
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Unavailable,
             auto,
-            channel,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             ready: None,
         }));
         #[cfg(windows)]
         {
-            // Fails when not installed through the installer.
-            let manager = velopack::UpdateManager::new(velopack::sources::GithubSource::new(REPO, None, channel == crate::settings::UpdateChannel::Beta), None, None).ok();
+            // Fails when not installed through the installer. The source
+            // follows the signed channel pointer rather than GitHub's
+            // prerelease flags, so promotions/rollbacks are signed pointers.
+            let source = ChannelSource::new(channel);
+            let manager = velopack::UpdateManager::new(source, None, None).ok();
             let check_now = manager.as_ref().map(|m| {
                 {
                     let mut s = shared.lock().unwrap();
@@ -138,7 +146,7 @@ impl Updater {
                 let shared = shared.clone();
                 std::thread::Builder::new()
                     .name("updates".into())
-                    .spawn(move || run_linux(dir, shared, rx, ctx))
+                    .spawn(move || run_linux(dir, shared, rx, ctx, channel))
                     .expect("spawn update thread");
                 tx
             });
@@ -162,7 +170,7 @@ impl Updater {
                 let shared = shared.clone();
                 std::thread::Builder::new()
                     .name("updates".into())
-                    .spawn(move || run_mac(app, shared, rx, ctx))
+                    .spawn(move || run_mac(app, shared, rx, ctx, channel))
                     .expect("spawn update thread");
                 tx
             });
@@ -264,6 +272,122 @@ pub fn apply_queued() {
     }
 }
 
+/// Windows update source backed by the signed channel pointer on
+/// `nitrocmd.app`. It verifies the pointer signature, downloads the release's
+/// feed from the tag it names, checks the feed's hash and every asset's hash
+/// against that signed manifest, then downloads the selected package from the
+/// same GitHub release. No unauthenticated GitHub release-list lookup is
+/// needed, and promoting/rolling back a channel is signing a new pointer.
+#[cfg(windows)]
+#[derive(Clone)]
+struct ChannelSource {
+    channel: crate::settings::UpdateChannel,
+    /// The signed manifest from the last feed fetch, for downloads.
+    verified: Arc<Mutex<Option<crate::update_sign::Manifest>>>,
+}
+
+#[cfg(windows)]
+impl ChannelSource {
+    fn new(channel: crate::settings::UpdateChannel) -> Self {
+        Self { channel, verified: Arc::new(Mutex::new(None)) }
+    }
+}
+
+#[cfg(windows)]
+impl velopack::sources::UpdateSource for ChannelSource {
+    fn get_release_feed(
+        &self,
+        _channel: &str,
+        _app: &velopack::bundle::Manifest,
+        _staged_user_id: &str,
+    ) -> Result<velopack::VelopackAssetFeed, velopack::Error> {
+        let manifest = crate::update_sign::pointer_for(self.channel)
+            .map_err(|e| velopack::Error::Other(format!("couldn't verify the signed update pointer: {e}")))?;
+        let feed_name = "releases.win.json";
+        let expected_feed = crate::update_sign::expected_sha(&manifest, feed_name).map_err(velopack::Error::Other)?.to_owned();
+        let feed_url = crate::update_sign::release_asset_url(&manifest.version, feed_name);
+        let feed_bytes = crate::update_sign::get_bytes(&feed_url).map_err(velopack::Error::Other)?;
+        if !crate::update_sign::sha256_hex(&feed_bytes).eq_ignore_ascii_case(&expected_feed) {
+            return Err(velopack::Error::Other("the update feed doesn't match the signed release".into()));
+        }
+        let feed: velopack::VelopackAssetFeed = serde_json::from_slice(&feed_bytes)?;
+        let mut has_full = false;
+        for asset in &feed.Assets {
+            if asset.Version != manifest.version {
+                return Err(velopack::Error::Other(format!(
+                    "the update feed lists {} but the signed release is {}",
+                    asset.Version, manifest.version
+                )));
+            }
+            let expected = crate::update_sign::expected_sha(&manifest, &asset.FileName).map_err(velopack::Error::Other)?;
+            if !asset.SHA256.eq_ignore_ascii_case(expected) {
+                return Err(velopack::Error::Other(format!("feed asset {} doesn't match the signed release", asset.FileName)));
+            }
+            if asset.Type.eq_ignore_ascii_case("Full") {
+                has_full = true;
+            }
+        }
+        if !has_full {
+            return Err(velopack::Error::Other("the update feed has no full package for this release".into()));
+        }
+        *self.verified.lock().unwrap() = Some(manifest);
+        Ok(feed)
+    }
+
+    fn download_release_entry(
+        &self,
+        asset: &velopack::VelopackAsset,
+        local_file: &Path,
+        progress_sender: Option<mpsc::Sender<i16>>,
+    ) -> Result<(), velopack::Error> {
+        let manifest = self
+            .verified
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| velopack::Error::Other("no verified update release for this download".into()))?;
+        if asset.Version != manifest.version {
+            return Err(velopack::Error::Other("the update package is for a different release than the signed pointer".into()));
+        }
+        let expected = crate::update_sign::expected_sha(&manifest, &asset.FileName).map_err(velopack::Error::Other)?.to_owned();
+        let url = crate::update_sign::release_asset_url(&manifest.version, &asset.FileName);
+        let result = (|| -> Result<(), velopack::Error> {
+            let mut response = ureq::get(&url).header("User-Agent", "NitroClip-updater").call()?;
+            let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
+            let mut body = response.body_mut().with_config().limit(1 << 30).reader();
+            let mut file = std::fs::File::create(local_file)?;
+            use sha2::{Digest as _, Sha256};
+            let mut hasher = Sha256::new();
+            let mut buf = vec![0u8; 1 << 16];
+            let mut got = 0u64;
+            loop {
+                let n = body.read(&mut buf).map_err(velopack::Error::Io)?;
+                if n == 0 {
+                    break;
+                }
+                std::io::Write::write_all(&mut file, &buf[..n])?;
+                hasher.update(&buf[..n]);
+                got += n as u64;
+                if let Some(total) = total.filter(|t| *t > 0)
+                    && let Some(tx) = &progress_sender
+                {
+                    let _ = tx.send((got * 100 / total).min(100) as i16);
+                }
+            }
+            drop(file);
+            let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
+            if !actual.eq_ignore_ascii_case(&expected) {
+                return Err(velopack::Error::Other("the downloaded update doesn't match the signed release".into()));
+            }
+            Ok(())
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(local_file);
+        }
+        result
+    }
+}
+
 /// The background thread: check on a schedule (when automatic) or on request,
 /// downloading whatever's new.
 #[cfg(windows)]
@@ -289,43 +413,10 @@ fn run(m: velopack::UpdateManager, shared: Arc<Mutex<Shared>>, check_now: mpsc::
             }
         }
         set(Status::Checking);
-        // Authenticate the latest release before letting Velopack trust its
-        // feed: verify the signed manifest, then check the feed file's hash.
-        let channel = shared.lock().unwrap().channel;
-        let signed = match crate::update_sign::latest_for("kashcmdd/hasteclip", channel) {
-            Ok(m) => m,
-            Err(e) => {
-                told.now(format!("failed: {e}"), true);
-                set(Status::Failed(format!("Couldn't verify the update release: {e}")));
-                wait = RETRY_AFTER;
-                continue;
-            }
-        };
-        if let Err(e) = (|| -> Result<(), String> {
-            let nupkg = format!("NitroClip-{}-full.nupkg", signed.version);
-            crate::update_sign::expected_sha(&signed, &nupkg)?;
-            let feed_name = "releases.win.json";
-            let expected = crate::update_sign::expected_sha(&signed, feed_name)?;
-            let feed_url = format!("https://github.com/kashcmdd/hasteclip/releases/download/v{}/{feed_name}", signed.version);
-            let feed = crate::update_sign::get_bytes(&feed_url)?;
-            if !crate::update_sign::sha256_hex(&feed).eq_ignore_ascii_case(expected) {
-                return Err("the update feed doesn't match the signed release".into());
-            }
-            Ok(())
-        })() {
-            told.now(format!("failed: {e}"), true);
-            set(Status::Failed(format!("Couldn't verify the update release: {e}")));
-            wait = RETRY_AFTER;
-            continue;
-        }
+        // ChannelSource verifies the signed channel pointer, the release
+        // feed's signed hash and each feed asset before Velopack sees it.
         let update = match m.check_for_updates() {
             Ok(velopack::UpdateCheck::UpdateAvailable(info)) => {
-                if info.TargetFullRelease.Version != signed.version {
-                    told.now("failed: update feed doesn't match the signed release".into(), true);
-                    set(Status::Failed("The update feed doesn't match the signed release".into()));
-                    wait = RETRY_AFTER;
-                    continue;
-                }
                 log::info!("update check: {} is out, downloading it", info.TargetFullRelease.Version);
                 info
             }
@@ -336,7 +427,7 @@ fn run(m: velopack::UpdateManager, shared: Arc<Mutex<Shared>>, check_now: mpsc::
             }
             Err(e) => {
                 told.now(format!("failed: {e}"), true);
-                set(Status::Failed(format!("Couldn't check for updates: {e}")));
+                set(Status::Failed(format!("Couldn't verify or check for updates: {e}")));
                 wait = RETRY_AFTER;
                 continue;
             }
@@ -373,7 +464,7 @@ fn run(m: velopack::UpdateManager, shared: Arc<Mutex<Shared>>, check_now: mpsc::
 
 /// The background thread on Linux: like [`run`], with the release tarball.
 #[cfg(target_os = "linux")]
-fn run_linux(dir: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc::Receiver<()>, ctx: egui::Context) {
+fn run_linux(dir: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc::Receiver<()>, ctx: egui::Context, channel: crate::settings::UpdateChannel) {
     let set = |status: Status| {
         shared.lock().unwrap().status = status;
         ctx.request_repaint();
@@ -399,7 +490,6 @@ fn run_linux(dir: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mps
         }
         set(Status::Checking);
         let current = env!("CARGO_PKG_VERSION");
-        let channel = shared.lock().unwrap().channel;
         let release = match crate::update_linux::check(current, channel) {
             Ok(Some(r)) => {
                 log::info!("update check: {} is out, downloading it", r.version);
@@ -437,7 +527,7 @@ fn run_linux(dir: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mps
 
 /// The background thread on macOS: like [`run_linux`], with the release's app.
 #[cfg(target_os = "macos")]
-fn run_mac(app: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc::Receiver<()>, ctx: egui::Context) {
+fn run_mac(app: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc::Receiver<()>, ctx: egui::Context, channel: crate::settings::UpdateChannel) {
     let set = |status: Status| {
         shared.lock().unwrap().status = status;
         ctx.request_repaint();
@@ -463,7 +553,7 @@ fn run_mac(app: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc:
         }
         set(Status::Checking);
         let current = env!("CARGO_PKG_VERSION");
-        let release = match crate::update_mac::check(current, shared.lock().unwrap().channel) {
+        let release = match crate::update_mac::check(current, channel) {
             Ok(Some(r)) => {
                 log::info!("update check: {} is out, downloading it", r.version);
                 r

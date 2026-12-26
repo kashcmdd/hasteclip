@@ -1,9 +1,10 @@
 //! Updating the macOS app: the next release's `.app`, swapped in for this one.
 //!
-//! An update is the release's zipped app (`HasteClip-mac-arm64.zip`, beside
-//! the `.dmg` people install from): found on GitHub, downloaded and checked
-//! against its `.sha256`, unzipped into HasteClip's cache folder, and
-//! accepted only if it's signed with HasteClip's own certificate. That
+//! An update is the zipped app (`NitroClip-mac-arm64.zip`): the release is
+//! named by the signed channel pointer on `nitrocmd.app`, downloaded from
+//! GitHub and checked against the signed manifest's SHA-256, unzipped into
+//! NitroClip's cache folder, and accepted only if it's signed with the
+//! required certificate. That
 //! certificate is what keeps macOS's permissions (Screen Recording, Input
 //! Monitoring) with the app from one version to the next, and what says the
 //! download is ours: the checksum comes from the same place as the download,
@@ -34,8 +35,6 @@ use anyhow::{Context, Result, bail};
 use sha2::{Digest, Sha256};
 
 const ZIP: &str = "NitroClip-mac-arm64.zip";
-/// GitHub's API for the repo's releases, newest first.
-const RELEASES: &str = "https://api.github.com/repos/kashcmdd/hasteclip/releases?per_page=10";
 /// What the new app's signature must say: our identifier, our certificate
 /// (`codesign -dr -` on a release). Anything else isn't put in place.
 const REQUIREMENT: &str = r#"=identifier "io.github.nitroclip.NitroClip" and certificate root = H"57f24a68cb31a35998890f8b6f9b94b74918c2ea""#;
@@ -99,45 +98,19 @@ pub struct Release {
     sha256: String,
 }
 
-/// The newest release that has a macOS app, if it's newer than `current`.
+/// The newest release for `channel` that has a macOS app, if it's newer than
+/// `current`. The signed channel pointer names the release and its asset
+/// hashes; the zip itself comes from that release on GitHub and must also pass
+/// the code-signature check in [`download`].
 pub fn check(current: &str, channel: crate::settings::UpdateChannel) -> Result<Option<Release>> {
-    // `HASTECLIP_RELEASES=<url>`: another list in GitHub's form, to try an update.
-    let url = std::env::var("HASTECLIP_RELEASES").unwrap_or_else(|_| RELEASES.to_owned());
-    let value = ureq::get(&url)
-        .header("User-Agent", "NitroClip-updater")
-        .header("Accept", "application/vnd.github+json")
-        .call()
-        .context("GitHub didn't answer")?
-        .body_mut()
-        .read_json::<serde_json::Value>()
-        .context("GitHub's answer didn't make sense")?;
-    let mut newest: Option<Release> = None;
-    let mut releases = value.as_array().cloned().unwrap_or_default();
-    crate::update_sign::newest_first(&mut releases);
-    for r in releases {
-        if r["draft"].as_bool() == Some(true) {
-            continue;
-        }
-        if channel == crate::settings::UpdateChannel::Stable && r["prerelease"].as_bool() == Some(true) {
-            continue;
-        }
-        let assets = r["assets"].as_array().cloned().unwrap_or_default();
-        let url = |name: &str| assets.iter().find(|a| a["name"].as_str() == Some(name)).and_then(|a| a["browser_download_url"].as_str()).map(str::to_owned);
-        let Some(zip) = url(ZIP) else { continue };
-        if url(crate::update_sign::MANIFEST_ASSET).is_none() {
-            continue;
-        }
-        let manifest = crate::update_sign::from_github_release(&r).map_err(|e| anyhow::anyhow!(e))?;
-        if !crate::update_sign::allowed_channel(&manifest, channel) {
-            continue;
-        }
-        let sha256 = crate::update_sign::expected_sha(&manifest, ZIP).map_err(|e| anyhow::anyhow!(e))?.to_owned();
-        newest = Some(Release { version: manifest.version, zip, sha256 });
-        break;
+    let manifest = crate::update_sign::pointer_for(channel).map_err(|e| anyhow::anyhow!(e))?;
+    if !newer(&manifest.version, current) {
+        return Ok(None);
     }
-    Ok(newest.filter(|r| newer(&r.version, current)))
+    let sha256 = crate::update_sign::expected_sha(&manifest, ZIP).map_err(|e| anyhow::anyhow!(e))?.to_owned();
+    let zip = crate::update_sign::release_asset_url(&manifest.version, ZIP);
+    Ok(Some(Release { version: manifest.version, zip, sha256 }))
 }
-
 /// Whether version `a` is newer than `b` ("1.10.0" > "1.9.2").
 fn newer(a: &str, b: &str) -> bool {
     let parts = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
