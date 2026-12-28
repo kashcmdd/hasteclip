@@ -47,6 +47,13 @@ used as this fork's branding.
   default shared link is the page `https://clips.nitrocmd.app/<id>` (Discord
   embeds it with title/player and browsers get the styled page); the direct
   `/<id>.mp4` link, Markdown and HTML embed remain copy variants.
+- **Smart clip pipeline.** `scripts/smart_clip/smart_clip.py` transcribes a
+  saved clip locally with faster-whisper, generates a title, WebVTT/SRT
+  captions and a transcript, makes a 1280x720 titled thumbnail, uploads the
+  clip/thumbnail/captions/transcript to the NitroClip Clips service and posts a
+  Discord embed via the existing homelab reports webhook. The Clips share page
+  renders the caption track (`/c/<id>`) and a collapsible transcript (`/x/<id>`).
+  See `scripts/smart_clip/README.md`.
 - **Library, tray and overlay.** Favorites and tags are stored in
   `.hasteclip/tags.json` (trimmed, case-insensitive), filter the grid from the
   sidebar, and travel with archive export/import. Selection bar supports bulk
@@ -195,11 +202,14 @@ The service runs on `nitro` as the `clips` stack in the private homelab repo
 public at `https://clips.nitrocmd.app` through the Cloudflare Tunnel.
 
 - Public: `GET /<id>` (HTML player), `/v/<id>` (MP4, byte ranges), `/t/<id>`
-  (JPEG), `/d/<id>` (attachment), `/healthz`.
+  (JPEG), `/c/<id>` (WebVTT captions), `/x/<id>` (transcript), `/d/<id>`
+  (attachment), `/healthz`.
 - Upload API: `POST /api/v1/uploaders` (anonymous uploader token, rate-limited
   per client), `POST /api/v1/clips` (`video/mp4` only, validated `ftyp` MP4
   header, `Authorization: Bearer <token>`, title/game in base64 headers),
-  `PUT /api/v1/clips/<id>/thumb` (JPEG magic checked), owner/admin
+  `PUT /api/v1/clips/<id>/thumb` (JPEG magic checked), `PUT
+  /api/v1/clips/<id>/captions` (JSON `{vtt, transcript}`, WebVTT validated),
+  owner/admin
   `GET /api/v1/clips`, `DELETE /api/v1/clips/<id>` for revoke/takedown.
 - Resumable uploads: `POST /api/v1/uploads` starts a session, `GET
   /api/v1/uploads/<upload>` reports the offset, `PUT /api/v1/uploads/<upload>`

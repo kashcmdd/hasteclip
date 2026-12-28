@@ -64,6 +64,13 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   and vertical 9:16 copy. The master clip stays on the PC. Set `MAX_STORAGE_MB`,
   `MAX_CLIPS`, `DEFAULT_EXPIRY_HOURS` and rate limits on the server side; see
   `docs/nitro-clip.md`.
+- **Smart clip pipeline.** `scripts/smart_clip/smart_clip.py` runs a local
+  pipeline over a saved clip: faster-whisper transcription, an auto-generated
+  title, WebVTT/SRT captions and transcript, a 1280x720 title-card thumbnail
+  over a chosen frame, upload to the NitroClip Clips service (clip, thumbnail,
+  captions and transcript), and a Discord embed through the existing homelab
+  reports webhook. No paid external services; setup and options are in
+  `scripts/smart_clip/README.md`.
 - **Built-in clip names.** Every clip is automatically named
   **`Game - detail - length · time`** when a supported game reports an event
   (`Counter-Strike 2 - 3 kills on Mirage - 1m 30s · 16.12.05`, `osu! - 412pp
