@@ -3,8 +3,8 @@
 #
 # Usage:
 #   scripts/channel-pointer.sh <stable|beta> <version> [--deploy] [--revoke V]...
-#                              [--expires-days N]
-#   scripts/channel-pointer.sh refresh <stable|beta> [--deploy] [--expires-days N]
+#                              [--expires-days N] [--rollout PERCENT]
+#   scripts/channel-pointer.sh refresh <stable|beta> [--deploy] [--expires-days N] [--rollout PERCENT]
 #
 # Pointers are signed manifests (Ed25519, same keys the app trusts) with a
 # monotonic `seq`, a required `expires_at`, an optional `revoked` list, and
@@ -24,6 +24,7 @@ REPO="kashcmdd/hasteclip"
 SIGN_KEY="${NITRO_SIGNING_KEY:-$HOME/.config/nitroclip/release-signing.pem}"
 POINTER_BRANCH="${POINTER_BRANCH:-updates}"
 EXPIRES_DAYS=21
+ROLLOUT=""
 DEPLOY=0
 REVOKES=()
 REFRESH=0
@@ -36,6 +37,7 @@ while [ $# -gt 0 ]; do
     --deploy) DEPLOY=1; shift ;;
     --revoke) REVOKES+=("${2:?--revoke needs a version}"); shift 2 ;;
     --expires-days) EXPIRES_DAYS="${2:?--expires-days needs a number}"; shift 2 ;;
+    --rollout) ROLLOUT="${2:?--rollout needs a percentage}"; shift 2 ;;
     refresh) REFRESH=1; shift ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     -*) echo "channel-pointer: unknown option $1" >&2; exit 2 ;;
@@ -43,6 +45,12 @@ while [ $# -gt 0 ]; do
   esac
 done
 [ "$EXPIRES_DAYS" -ge 1 ] 2>/dev/null || { echo "channel-pointer: --expires-days must be a positive integer" >&2; exit 2; }
+if [ -n "$ROLLOUT" ]; then
+  case "$ROLLOUT" in
+    ''|*[!0-9]*) echo "channel-pointer: --rollout must be a percentage from 1 to 100" >&2; exit 2 ;;
+  esac
+  [ "$ROLLOUT" -ge 1 ] && [ "$ROLLOUT" -le 100 ] || { echo "channel-pointer: --rollout must be a percentage from 1 to 100" >&2; exit 2; }
+fi
 case "${#POSITIONAL[@]}" in
   0)
     echo "usage: channel-pointer.sh <stable|beta> <version> [--deploy] [--revoke V]... [--expires-days N]" >&2
@@ -92,10 +100,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
-if git -C "$ROOT" ls-remote --exit-code --heads origin "$POINTER_BRANCH" >/dev/null 2>&1; then
+if git -C "$ROOT" ls-remote --exit-code --heads "$ORIGIN" "$POINTER_BRANCH" >/dev/null 2>&1; then
   # A worktree shares the main repo's git config/credentials (including the
   # auth header GitHub Actions sets), so pushes work in CI too.
-  git -C "$ROOT" fetch --quiet --depth 1 origin "$POINTER_BRANCH"
+  git -C "$ROOT" fetch --quiet --depth 1 "$ORIGIN" "$POINTER_BRANCH"
   git -C "$ROOT" worktree add --quiet --detach "$UPDATES" FETCH_HEAD
   WORKTREE=1
 else
@@ -185,10 +193,10 @@ WROTE=()
 while IFS=$'\t' read -r target platform existing source_manifest; do
   [ -n "$target" ] || continue
   old_json="$UPDATES/$existing"
-  python3 - "$old_json" "$TMP/pointer.json" "$source_manifest" "$VERSION" "$target" "$EXPIRES_DAYS" "${REVOKES[@]}" <<'PY'
+  python3 - "$old_json" "$TMP/pointer.json" "$source_manifest" "$VERSION" "$target" "$EXPIRES_DAYS" "$ROLLOUT" "${REVOKES[@]}" <<'PY'
 import datetime, json, sys
 from pathlib import Path
-old_path, out_path, source_path, version, target, expires_days, *revokes = sys.argv[1:]
+old_path, out_path, source_path, version, target, expires_days, rollout_arg, *revokes = sys.argv[1:]
 old_path = Path(old_path)
 old = {}
 if old_path.is_file():
@@ -202,13 +210,24 @@ if source_path != "-":
     source = json.loads(Path(source_path).read_text())
     version = source["version"]
     assets = dict(source["assets"])
+    sizes = dict(source.get("sizes") or {})
+    notes = str(source.get("notes") or "")
 else:
     version = str(old.get("version") or version)
     assets = dict(old.get("assets") or {})
+    sizes = dict(old.get("sizes") or {})
+    notes = str(old.get("notes") or "")
     if not version or not assets:
         raise SystemExit(f"channel-pointer: can't refresh {old_path.name}: missing existing pointer")
 seq = int(old.get("seq") or 0) + 1
 revoked = sorted(set(str(v) for v in (old.get("revoked") or []) if isinstance(v, str)) | set(revokes))
+if rollout_arg:
+    rollout = int(rollout_arg)
+elif source_path == "-" and old.get("rollout") is not None:
+    # Refreshing keeps the pointer's existing rollout percentage.
+    rollout = int(old.get("rollout") or 100)
+else:
+    rollout = 100
 now = datetime.datetime.now(datetime.timezone.utc)
 created_at = now.strftime("%Y-%m-%dT%H:%M:%SZ")
 expires_at = (now + datetime.timedelta(days=int(expires_days))).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -219,8 +238,13 @@ pointer = {
     "seq": seq,
     "channel": target,
     "revoked": revoked,
+    "rollout": rollout,
     "assets": dict(sorted(assets.items())),
 }
+if sizes:
+    pointer["sizes"] = dict(sorted(sizes.items()))
+if notes:
+    pointer["notes"] = notes
 Path(out_path).write_text(json.dumps(pointer, sort_keys=True, separators=(",", ":")), encoding="utf-8")
 PY
   OPENSSL_ARGS=(-sign -inkey "$SIGN_KEY" -rawin -in "$TMP/pointer.json" -out "$TMP/pointer.json.sig")
@@ -250,7 +274,7 @@ else
   fi
   git -C "$UPDATES" -c user.name="NitroClip release" -c user.email="release@nitrocmd.app" \
     commit --quiet -m "$commit_message"
-  git -C "$UPDATES" push --quiet origin "HEAD:$POINTER_BRANCH"
+  git -C "$UPDATES" push --quiet "$ORIGIN" "HEAD:$POINTER_BRANCH"
   echo "== pushed pointer branch $POINTER_BRANCH =="
 fi
 

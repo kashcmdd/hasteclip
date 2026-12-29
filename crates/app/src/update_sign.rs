@@ -13,6 +13,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use sha2::Digest as _;
 
 /// Current release key. The matching private key stays off the repo.
 pub const PUBLIC_KEY_HEX: &str = "f5e0a3f070fc0ffe292cd3cc23ab089a243afe80d57e9a5ef4cbe9634d574e48";
@@ -52,6 +53,21 @@ pub struct Manifest {
     /// these installs the pointer's version even when it is older (rollback).
     #[serde(default)]
     pub revoked: Vec<String>,
+    /// Signed byte sizes of the release assets (optional on older manifests).
+    #[serde(default)]
+    pub sizes: BTreeMap<String, u64>,
+    /// Signed release notes shown in the update prompt (optional).
+    #[serde(default)]
+    pub notes: String,
+    /// Percentage (1–100) of installs a channel pointer rolls out to. Signed
+    /// pointers may lower it; release manifests and older pointers default to
+    /// 100 (everyone).
+    #[serde(default = "default_rollout")]
+    pub rollout: u8,
+}
+
+fn default_rollout() -> u8 {
+    100
 }
 
 fn hex_bytes(text: &str) -> Option<Vec<u8>> {
@@ -175,6 +191,20 @@ fn parse_manifest(manifest_bytes: &[u8]) -> Result<Manifest, SignError> {
             return Err(invalid("release manifest has an invalid revoked version"));
         }
     }
+    if !(1..=100).contains(&manifest.rollout) {
+        return Err(invalid("release manifest's rollout percentage is out of range"));
+    }
+    for (name, size) in &manifest.sizes {
+        if !manifest.assets.contains_key(name) {
+            return Err(invalid(format!("release manifest lists a size for unknown asset {name}")));
+        }
+        if *size == 0 {
+            return Err(invalid(format!("release manifest lists an empty size for {name}")));
+        }
+    }
+    if manifest.notes.len() > 32 * 1024 {
+        return Err(invalid("release manifest's release notes are too long"));
+    }
     Ok(manifest)
 }
 
@@ -272,6 +302,32 @@ struct PointerCache {
 struct UpdateState {
     #[serde(default)]
     pointers: BTreeMap<String, PointerCache>,
+    /// Stable random id for rollout bucketing (never sent anywhere).
+    #[serde(default)]
+    install_id: String,
+    /// A version the user asked to skip.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    skipped_version: Option<String>,
+    /// Last version that ran through the health window without crashing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_healthy_version: Option<String>,
+    /// A newly installed version waiting to prove it starts cleanly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pending_health: Option<PendingHealth>,
+    /// Versions that crashed on first launch and must not be installed again.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    bad_versions: Vec<String>,
+    /// Previous version to restore after a bad update.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    rollback_to: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PendingHealth {
+    version: String,
+    previous: Option<String>,
+    /// Whether this version has already been given a launch to become healthy.
+    launched: bool,
 }
 
 fn state_path() -> PathBuf {
@@ -299,6 +355,117 @@ fn save_state(state: &UpdateState) {
 
 fn hex_encode(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn state_install_id(state: &mut UpdateState) -> String {
+    if state.install_id.is_empty() {
+        state.install_id = uuid::Uuid::new_v4().simple().to_string();
+    }
+    state.install_id.clone()
+}
+
+/// Deterministic rollout bucket (0–99) for an install id and pointer name.
+pub fn rollout_bucket(install_id: &str, pointer: &str) -> u8 {
+    let digest = sha2::Sha256::digest(format!("{install_id}:{pointer}").as_bytes());
+    let n = u32::from_be_bytes([digest[0], digest[1], digest[2], digest[3]]);
+    (n % 100) as u8
+}
+
+/// A version the user chose to skip, if any.
+pub fn skipped_version() -> Option<String> {
+    load_state().skipped_version
+}
+
+/// Skip `version` until the user clears it or another version is offered.
+pub fn skip_version(version: &str) {
+    let mut state = load_state();
+    state.skipped_version = Some(version.to_owned());
+    save_state(&state);
+}
+
+pub fn unskip_version() {
+    let mut state = load_state();
+    state.skipped_version = None;
+    save_state(&state);
+}
+
+/// Record that `new_version` is about to replace `previous` at quit, so the
+/// next launch can prove it stays healthy.
+pub fn pending_update(new_version: &str, previous: &str) {
+    let mut state = load_state();
+    pending_update_in(&mut state, new_version, previous);
+    save_state(&state);
+}
+
+fn pending_update_in(state: &mut UpdateState, new_version: &str, previous: &str) {
+    state.pending_health = Some(PendingHealth {
+        version: new_version.to_owned(),
+        previous: (new_version != previous).then(|| previous.to_owned()),
+        launched: false,
+    });
+}
+
+fn startup_health_in(state: &mut UpdateState, current: &str) -> Option<String> {
+    if let Some(pending) = state.pending_health.clone() {
+        if pending.version == current {
+            if pending.launched {
+                // It launched once and never became healthy: treat it as bad.
+                if !state.bad_versions.iter().any(|v| v == &pending.version) {
+                    state.bad_versions.push(pending.version.clone());
+                }
+                state.pending_health = None;
+                let target = pending.previous.filter(|p| p != &pending.version && !state.bad_versions.contains(p));
+                state.rollback_to = target.clone();
+                return target;
+            }
+            let pending = state.pending_health.as_mut().expect("pending checked");
+            pending.launched = true;
+            return None;
+        }
+        // The version that was pending isn't the one running (the update
+        // never applied, or another version took its place): drop the marker.
+        state.pending_health = None;
+    }
+    if state.last_healthy_version.as_deref() != Some(current) && !state.bad_versions.iter().any(|v| v == current) {
+        let previous = state.last_healthy_version.clone().filter(|v| v != current && !state.bad_versions.contains(v));
+        state.pending_health = Some(PendingHealth { version: current.to_owned(), previous, launched: true });
+    }
+    None
+}
+
+/// Call once at startup of `current`. Returns the previous version to roll
+/// back to when `current` crashed on its first launch. Otherwise starts the
+/// health window for a changed version.
+pub fn startup_health(current: &str) -> Option<String> {
+    let mut state = load_state();
+    let result = startup_health_in(&mut state, current);
+    save_state(&state);
+    result
+}
+
+fn mark_healthy_in(state: &mut UpdateState, current: &str) {
+    if state.bad_versions.iter().any(|v| v == current) {
+        return;
+    }
+    let matches_pending = state.pending_health.as_ref().is_some_and(|p| p.version == current);
+    if matches_pending || state.last_healthy_version.as_deref() != Some(current) {
+        state.pending_health = None;
+        state.last_healthy_version = Some(current.to_owned());
+        state.rollback_to = None;
+    }
+}
+
+/// Mark `current` healthy after it has run through the startup health window.
+/// A version already marked bad stays bad.
+pub fn mark_healthy(current: &str) {
+    let mut state = load_state();
+    mark_healthy_in(&mut state, current);
+    save_state(&state);
+}
+
+/// Previous version to restore after a bad update, if a rollback is pending.
+pub fn rollback_target() -> Option<String> {
+    load_state().rollback_to
 }
 
 /// Fetch and verify the signed manifest attached to a GitHub release JSON object.
@@ -349,6 +516,10 @@ pub fn current_platform() -> &'static str {
 /// The signed channel pointer's file name (without extension). Windows uses
 /// the original `stable`/`beta` files; Linux and macOS have platform pointers
 /// so a Windows-only release can't hide their newest build.
+pub fn pointer_name(channel: crate::settings::UpdateChannel, platform: &str) -> String {
+    pointer_file(channel, platform)
+}
+
 fn pointer_file(channel: crate::settings::UpdateChannel, platform: &str) -> String {
     let base = match channel {
         crate::settings::UpdateChannel::Stable => "stable",
@@ -610,6 +781,77 @@ pub fn update_due<'a>(manifest: &'a Manifest, current: &str) -> Result<Option<&'
     }
 }
 
+/// Like [`update_due`], with local state: a skipped version is ignored, and a
+/// version that crashed on launch is never offered again. Signed `rollout`
+/// percentages are applied to normal newer updates; a revoked installed
+/// version (a real rollback) and a pending crash-recovery ignore rollout.
+pub fn update_due_state<'a>(
+    manifest: &'a Manifest,
+    current: &str,
+    pointer: &str,
+) -> Result<Option<&'a str>, SignError> {
+    let mut state = load_state();
+    let id = state_install_id(&mut state);
+    save_state(&state);
+    update_due_state_in(&state, &id, manifest, current, pointer)
+}
+
+fn update_due_state_in<'a>(
+    state: &UpdateState,
+    install_id: &str,
+    manifest: &'a Manifest,
+    current: &str,
+    pointer: &str,
+) -> Result<Option<&'a str>, SignError> {
+    if state.bad_versions.iter().any(|v| v == &manifest.version) {
+        log::info!("update: refusing version {} because it crashed on first launch", manifest.version);
+        return Ok(None);
+    }
+    if state.skipped_version.as_deref() == Some(manifest.version.as_str())
+        && !manifest.revoked.iter().any(|v| v == current)
+    {
+        log::debug!("update: version {} is skipped by the user", manifest.version);
+        return Ok(None);
+    }
+    let current_revoked = manifest.revoked.iter().any(|v| v == current);
+    if !current_revoked && manifest.rollout < 100 && rollout_bucket(install_id, pointer) >= manifest.rollout {
+        log::debug!("update: version {} is outside this install's rollout ({}%)", manifest.version, manifest.rollout);
+        return Ok(None);
+    }
+    update_due(manifest, current)
+}
+
+/// Fetch the signed manifest for the specific version a bad-update rollback
+/// targets. Returns `None` when no rollback is pending or it is already
+/// running. Only the pinned release's own signed manifest is accepted.
+pub fn recovery_manifest(current: &str) -> Result<Option<Manifest>, SignError> {
+    let Some(target) = rollback_target() else { return Ok(None) };
+    if target == current {
+        return Ok(None);
+    }
+    if !valid_version(&target) {
+        return Err(invalid("the rollback version in update state is malformed"));
+    }
+    let url = format!("https://api.github.com/repos/{REPO_SLUG}/releases/tags/v{target}");
+    let release: serde_json::Value = agent()
+        .get(&url)
+        .header("User-Agent", "NitroClip-updater")
+        .header("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| transport(format!("GitHub didn't answer for rollback v{target}: {e}")))?
+        .body_mut()
+        .read_json()
+        .map_err(|e| transport(format!("GitHub's rollback answer didn't make sense: {e}")))?;
+    let manifest = from_github_release(&release)?;
+    if manifest.version != target {
+        return Err(invalid(format!(
+            "rollback release v{target} carries a manifest for {}",
+            manifest.version
+        )));
+    }
+    Ok(Some(manifest))
+}
+
 /// Stable-channel release check (kept for callers that don't select a channel).
 #[allow(dead_code)]
 pub fn latest(repo: &str) -> Result<Manifest, SignError> {
@@ -619,6 +861,11 @@ pub fn latest(repo: &str) -> Result<Manifest, SignError> {
 #[cfg_attr(not(any(windows, test)), allow(dead_code))]
 pub fn expected_sha<'a>(manifest: &'a Manifest, asset: &str) -> Result<&'a str, String> {
     manifest.assets.get(asset).map(String::as_str).ok_or_else(|| format!("release manifest doesn't list {asset}"))
+}
+
+/// The signed byte size of an asset, when the manifest carries it.
+pub fn expected_size(manifest: &Manifest, asset: &str) -> Option<u64> {
+    manifest.sizes.get(asset).copied()
 }
 
 #[allow(dead_code)]
@@ -933,4 +1180,102 @@ mod tests {
         assert!(super::update_due(&manifest("0.11.0-nitro.72", &["0.11.0-nitro.72"]), "0.11.0-nitro.72").is_err());
         assert!(super::update_due(&manifest("0.11.0-nitro.72", &["0.11.0-nitro.72"]), "0.11.0-nitro.71").is_err());
     }
+
+    #[test]
+    fn signed_sizes_notes_and_rollout_are_validated() {
+        let good = serde_json::json!({
+            "version": "1.2.3",
+            "created_at": "2026-12-23T12:00:00Z",
+            "assets": {"a": "00"},
+            "sizes": {"a": 42},
+            "notes": "Fixed things",
+            "rollout": 25
+        });
+        let parsed = super::parse_manifest(good.to_string().as_bytes()).unwrap();
+        assert_eq!(parsed.sizes.get("a"), Some(&42));
+        assert_eq!(parsed.notes, "Fixed things");
+        assert_eq!(parsed.rollout, 25);
+        for bad in [
+            serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","assets":{"a":"00"},"sizes":{"b":1}}),
+            serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","assets":{"a":"00"},"sizes":{"a":0}}),
+            serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","assets":{"a":"00"},"rollout":0}),
+            serde_json::json!({"version":"1.2.3","created_at":"2026-12-23T12:00:00Z","assets":{"a":"00"},"rollout":101}),
+        ] {
+            assert!(super::parse_manifest(bad.to_string().as_bytes()).is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn rollout_buckets_are_stable_and_partition_installs() {
+        let a = super::rollout_bucket("install-a", "stable-linux");
+        assert_eq!(a, super::rollout_bucket("install-a", "stable-linux"));
+        assert!(a < 100);
+        let inside = (0..400).filter(|i| super::rollout_bucket(&format!("install-{i}"), "stable") < 25).count();
+        assert!(inside > 50 && inside < 150, "25% of 400 should be near 100, got {inside}");
+        assert_ne!(super::rollout_bucket("install-a", "stable"), super::rollout_bucket("install-a", "beta"));
+    }
+
+    #[test]
+    fn update_state_applies_skip_rollout_and_bad_versions() {
+        let manifest = |version: &str, rollout: u8, revoked: &[&str]| {
+            serde_json::from_value::<super::Manifest>(serde_json::json!({
+                "version": version,
+                "created_at": "2026-12-26T00:00:00Z",
+                "channel": "stable",
+                "assets": {"a": "00"},
+                "rollout": rollout,
+                "revoked": revoked
+            }))
+            .unwrap()
+        };
+        let state = super::UpdateState {
+            install_id: "install-test".into(),
+            skipped_version: Some("0.11.0-nitro.73".into()),
+            bad_versions: vec!["0.11.0-nitro.72".into()],
+            ..Default::default()
+        };
+        let id = "install-test";
+        assert_eq!(super::update_due_state_in(&state, id, &manifest("0.11.0-nitro.73", 100, &[]), "0.11.0-nitro.71", "stable").unwrap(), None);
+        assert_eq!(super::update_due_state_in(&state, id, &manifest("0.11.0-nitro.72", 100, &[]), "0.11.0-nitro.71", "stable").unwrap(), None);
+        assert_eq!(super::update_due_state_in(&state, id, &manifest("0.11.0-nitro.74", 100, &[]), "0.11.0-nitro.71", "stable").unwrap(), Some("0.11.0-nitro.74"));
+        // 1% rollout: find an install id outside it.
+        let outside = (0..300).map(|i| format!("id-{i}")).find(|i| super::rollout_bucket(i, "stable") >= 1).unwrap();
+        assert_eq!(super::update_due_state_in(&state, &outside, &manifest("0.11.0-nitro.74", 1, &[]), "0.11.0-nitro.71", "stable").unwrap(), None);
+        // A revoked installed version always gets the replacement, rollout or not.
+        assert_eq!(super::update_due_state_in(&state, &outside, &manifest("0.11.0-nitro.71", 1, &["0.11.0-nitro.70"]), "0.11.0-nitro.70", "stable").unwrap(), Some("0.11.0-nitro.71"));
+    }
+
+    #[test]
+    fn health_marks_a_crashed_update_bad_and_rolls_back_once() {
+        let mut state = super::UpdateState::default();
+        // Fresh install: healthy clears the marker.
+        assert_eq!(super::startup_health_in(&mut state, "v1"), None);
+        super::mark_healthy_in(&mut state, "v1");
+        assert_eq!(state.last_healthy_version.as_deref(), Some("v1"));
+        assert!(state.pending_health.is_none());
+        // Update to v2: first launch is given the health window, then it
+        // crashes before mark_healthy.
+        super::pending_update_in(&mut state, "v2", "v1");
+        assert_eq!(super::startup_health_in(&mut state, "v2"), None);
+        // Next launch sees the crash and targets v1.
+        assert_eq!(super::startup_health_in(&mut state, "v2"), Some("v1".into()));
+        assert!(state.bad_versions.contains(&"v2".into()));
+        assert_eq!(state.rollback_to.as_deref(), Some("v1"));
+        // Rolling back to v1, then becoming healthy clears rollback but
+        // keeps v2 refused.
+        super::pending_update_in(&mut state, "v1", "v2");
+        assert_eq!(super::startup_health_in(&mut state, "v1"), None);
+        super::mark_healthy_in(&mut state, "v1");
+        assert_eq!(state.rollback_to, None);
+        assert!(state.bad_versions.contains(&"v2".into()));
+        // A second bad rollback does not bounce back to the already-bad v2.
+        super::pending_update_in(&mut state, "v3", "v1");
+        super::startup_health_in(&mut state, "v3");
+        assert_eq!(super::startup_health_in(&mut state, "v3"), Some("v1".into()));
+        super::pending_update_in(&mut state, "v1", "v3");
+        super::startup_health_in(&mut state, "v1");
+        assert_eq!(super::startup_health_in(&mut state, "v1"), None);
+        assert_eq!(state.rollback_to, None);
+    }
 }
+

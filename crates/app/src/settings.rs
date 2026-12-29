@@ -1523,6 +1523,77 @@ impl GameTitles {
     }
 }
 
+/// A per-game recording profile: the overrides applied when capture starts
+/// while that game is detected. Every field is optional (left as the global
+/// setting); the audio mix, when set, replaces the microphone and desktop/
+/// other-source mix for that game.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameProfile {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<OutputResolution>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bitrate_mbps: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub audio: Option<GameAudioMix>,
+}
+
+impl GameProfile {
+    pub fn is_empty(&self) -> bool {
+        self.fps.is_none() && self.resolution.is_none() && self.bitrate_mbps.is_none() && self.audio.is_none()
+    }
+
+    pub fn summary(&self) -> String {
+        let mut parts = Vec::new();
+        if let Some(fps) = self.fps {
+            parts.push(format!("{fps} fps"));
+        }
+        if let Some(r) = self.resolution {
+            parts.push(r.label());
+        }
+        if let Some(mbps) = self.bitrate_mbps {
+            parts.push(format!("{mbps} Mbps"));
+        }
+        if let Some(audio) = &self.audio {
+            let mut a = Vec::new();
+            if audio.mic_muted {
+                a.push("mic muted".to_owned());
+            } else if audio.mic_db != 0.0 {
+                a.push(format!("mic {:+.1} dB", audio.mic_db));
+            }
+            if audio.desktop_muted {
+                a.push("desktop muted".to_owned());
+            } else if audio.desktop_db != 0.0 {
+                a.push(format!("desktop {:+.1} dB", audio.desktop_db));
+            }
+            if a.is_empty() {
+                a.push("audio mix".to_owned());
+            }
+            parts.push(a.join(", "));
+        }
+        if parts.is_empty() { "No overrides".to_owned() } else { parts.join(" · ") }
+    }
+}
+
+/// The microphone and desktop/other-source mix a game profile sets. Volumes
+/// are in dB (0 = unchanged); mute silences that side for the game.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameAudioMix {
+    pub mic_db: f32,
+    pub desktop_db: f32,
+    pub mic_muted: bool,
+    pub desktop_muted: bool,
+}
+
+impl Default for GameAudioMix {
+    fn default() -> Self {
+        Self { mic_db: 0.0, desktop_db: 0.0, mic_muted: false, desktop_muted: false }
+    }
+}
+
 /// The part of the screen kept, in its pixels: `w`×`h`, its top-left
 /// corner at `at`, or in the middle.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
@@ -1707,6 +1778,9 @@ pub struct RecordSettings {
     /// Game folders renamed in the library: the folder a game's clips would
     /// go in (its name, as `clips::folder_name` makes it) → the one they go in.
     pub game_folders: std::collections::BTreeMap<String, String>,
+    /// Per-game recording profiles, keyed by the game folder name.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub game_profiles: std::collections::BTreeMap<String, GameProfile>,
     /// Light, dark, or the system's.
     pub theme: Theme,
     /// Your own background picture's file name (see `background.rs`); empty
@@ -1749,6 +1823,13 @@ pub struct RecordSettings {
     pub nitro_share_expiry_hours: u32,
     /// Make the Nitro share copy 9:16 vertical (centre crop) for TikTok/Shorts.
     pub nitro_share_vertical: bool,
+    /// Post a rich Discord embed after sharing to Nitro (when a webhook is set).
+    #[serde(default)]
+    pub discord_webhook_auto: bool,
+    /// Discord webhook URL fallback when the OS credential store is unavailable
+    /// (moved into the credential store on launch where possible).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub discord_webhook_url: String,
     /// NitroWake opt-in and sensitivity.
     pub nitro_wake_enabled: bool,
     pub nitro_wake_setup_asked: bool,
@@ -1862,11 +1943,14 @@ impl Default for RecordSettings {
             clips_location_asked: false,
             folder_per_game: true,
             game_folders: Default::default(),
+            game_profiles: Default::default(),
             delete_permanently: false,
             nitro_share_url: crate::nitro_share::DEFAULT_URL.to_owned(),
             nitro_share_token: String::new(),
             nitro_share_expiry_hours: 720,
             nitro_share_vertical: false,
+            discord_webhook_auto: false,
+            discord_webhook_url: String::new(),
             nitro_wake_enabled: true,
             nitro_wake_setup_asked: true,
             nitro_wake_sensitivity: WakeSensitivity::Medium,
@@ -2112,7 +2196,52 @@ impl RecordSettings {
 
     /// The size recordings are made at.
     pub fn video_size(&self) -> capture::VideoSize {
-        capture::VideoSize { short_side: self.resolution.short_side(), shape: self.capture_shape(), exact: self.resolution.exact() }
+        self.video_size_for(self.resolution)
+    }
+
+    /// The size recordings are made at with an override resolution (a game
+    /// profile's), keeping the chosen shape unless the override is exact.
+    pub fn video_size_for(&self, resolution: OutputResolution) -> capture::VideoSize {
+        let shape = match resolution.exact() {
+            Some((w, h)) => (w > 0 && h > 0).then_some(capture::Shape { w, h, framing: capture::Framing::Fill }),
+            None => self.aspect_shape(),
+        };
+        capture::VideoSize { short_side: resolution.short_side(), shape, exact: resolution.exact() }
+    }
+
+    fn normalized_profile_key(game: &str) -> String {
+        crate::clips::folder_name(game.trim()).to_lowercase()
+    }
+
+    /// The profile for `game` (its library folder name or detected game name,
+    /// case-insensitive), if one is saved.
+    pub fn game_profile(&self, game: &str) -> Option<&GameProfile> {
+        let key = Self::normalized_profile_key(game);
+        self.game_profiles.iter().find(|(k, _)| Self::normalized_profile_key(k) == key).map(|(_, p)| p)
+    }
+
+    /// Save or replace `game`'s profile. Returns the key it's stored under.
+    pub fn set_game_profile(&mut self, game: &str, profile: GameProfile) -> String {
+        let key = Self::normalized_profile_key(game);
+        if let Some(existing) = self.game_profiles.keys().find(|k| Self::normalized_profile_key(k) == key).cloned() {
+            if profile.is_empty() {
+                self.game_profiles.remove(&existing);
+            } else {
+                self.game_profiles.insert(existing.clone(), profile);
+            }
+            existing
+        } else if profile.is_empty() {
+            crate::clips::folder_name(game.trim())
+        } else {
+            let stored = crate::clips::folder_name(game.trim());
+            self.game_profiles.insert(stored.clone(), profile);
+            stored
+        }
+    }
+
+    pub fn remove_game_profile(&mut self, game: &str) {
+        let key = Self::normalized_profile_key(game);
+        self.game_profiles.retain(|k, _| Self::normalized_profile_key(k) != key);
     }
 
     /// Where the screen's picture goes in the video, for the capture: its
@@ -5093,4 +5222,36 @@ mod scene_tests {
         let s = RecordSettings::from_json(br#"{"fps":60,"video_bitrate_mbps":20}"#).expect("legacy json loads");
         assert_eq!(s.codec, VideoCodec::H264);
     }
+
+    #[test]
+    fn game_profiles_round_trip_and_match_case_insensitively() {
+        let mut s = RecordSettings::default();
+        assert!(s.game_profile("Counter-Strike 2").is_none());
+        let profile = GameProfile {
+            fps: Some(120),
+            resolution: Some(OutputResolution::P1080),
+            bitrate_mbps: Some(24),
+            audio: Some(GameAudioMix { mic_db: -3.0, desktop_db: 1.5, mic_muted: false, desktop_muted: true }),
+        };
+        let key = s.set_game_profile("Counter-Strike 2", profile.clone());
+        assert_eq!(key, "Counter-Strike 2");
+        assert_eq!(s.game_profile("counter-strike 2"), Some(&profile));
+        assert_eq!(s.game_profile("Counter-Strike 2/").map(|p| p.fps), Some(Some(120)));
+        assert_eq!(profile.summary(), "120 fps · 1080p · 24 Mbps · mic -3.0 dB, desktop muted");
+        let json = s.to_json();
+        let loaded: RecordSettings = serde_json::from_str(&json).unwrap();
+        assert_eq!(loaded.game_profile("Counter-Strike 2"), Some(&profile));
+        let size = loaded.video_size_for(OutputResolution::P720);
+        assert_eq!(size.short_side, Some(720));
+        s.remove_game_profile("counter-strike 2");
+        assert!(s.game_profile("Counter-Strike 2").is_none());
+        // Empty profiles are not stored.
+        let mut empty = GameProfile::default();
+        assert!(empty.is_empty());
+        empty.fps = Some(60);
+        s.set_game_profile("Geometry Dash", empty);
+        s.set_game_profile("Geometry Dash", GameProfile::default());
+        assert!(s.game_profile("Geometry Dash").is_none());
+    }
+
 }

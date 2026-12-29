@@ -169,7 +169,25 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   changing existing releases. The manual GitHub release workflow performs the
   same verification and pointer publication in the protected `release`
   environment. Windows Authenticode signing is still optional
-  (`VPK_SIGN_PARAMS`).
+  (`VPK_SIGN_PARAMS`); see [`docs/release-keys.md`](docs/release-keys.md) for
+  offline key custody, rotation rehearsal (`scripts/rehearse-key-rotation.sh`)
+  and code-signing setup.
+- **Per-game recording profiles & broader game detection.** Settings → Video →
+  Profiles gives a game its own frame rate, resolution, bitrate and
+  microphone/desktop audio mix, applied when capture starts with the game
+  detected. Detection covers emulators (taking the game from their window
+  title), indie engines (Unity, Godot, GameMaker, RPG Maker, Love2D), itch.io
+  apps and `Games` folders alongside Discord's list and the big stores.
+- **Rich Discord embeds.** Set a Discord webhook URL in Settings → App (stored
+  in the OS credential store where available and never logged) to post a rich
+  embed with title, preview picture, game, length and share link from the
+  Share dialog, optionally automatically after Share to Nitro.
+- **Update safety and recovery.** Signed release manifests include asset sizes
+  and release notes; downloads resume with HTTP Range and verify the signed
+  size and SHA-256; the prompt shows what's new and can skip a version. Signed
+  pointers support rollout percentages, skip/expiry refresh, revocation and
+  rollback, and an update that crashes during its first-launch health window is
+  marked bad and restored to the previous signed release.
 - **Build identity.** The app crate and executable are **`nitroclip`**
   (`nitroclip.exe` on Windows, `NitroClip.app` on macOS,
   `NitroClip-linux-x64.tar.gz` on Linux). Startup entries and shortcuts are

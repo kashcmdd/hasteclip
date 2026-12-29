@@ -290,9 +290,20 @@ fn builtin_game(exe: &str) -> Option<Game> {
 pub fn game_for_name(name: &str) -> Option<Game> {
     if let Some(games) = games() {
         let by_name = &games.by_name;
-        let key = crate::clips::folder_name(name).to_lowercase();
-        if let Some(found) = by_name.get(&key).or_else(|| by_name.get(&name.trim().to_lowercase())) {
+        let clean = name.trim();
+        let key = crate::clips::folder_name(clean).to_lowercase();
+        if let Some(found) = by_name.get(&key).or_else(|| by_name.get(&clean.to_lowercase())) {
             return Some(found.game());
+        }
+        // Window titles often add a status suffix ("Dispatch - ...",
+        // "Counter-Strike 2 | Main menu"): try the part before a separator.
+        for sep in [" - ", " | ", " — ", " – "] {
+            if let Some((head, _)) = clean.split_once(sep) {
+                let head = crate::clips::folder_name(head).to_lowercase();
+                if let Some(found) = by_name.get(&head) {
+                    return Some(found.game());
+                }
+            }
         }
     }
     builtin_game(name)

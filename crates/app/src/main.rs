@@ -57,6 +57,7 @@ mod visuals_ui;
 mod webcam_ui;
 mod discord;
 mod discord_ipc;
+mod discord_webhook;
 mod editor;
 mod export_ui;
 mod feedback;
@@ -127,6 +128,7 @@ mod transfer;
 mod time_field;
 mod ui_kit;
 mod update;
+mod update_fetch;
 mod update_sign;
 #[cfg(target_os = "macos")]
 mod update_mac;
@@ -456,8 +458,9 @@ fn main() -> eframe::Result<()> {
     let mut settings = RecordSettings::load();
     let had_inline_share_token = !settings.nitro_share_token.is_empty();
     crate::nitro_share::migrate_token(&mut settings);
-    if had_inline_share_token
-        && settings.nitro_share_token.is_empty()
+    let had_inline_webhook = !settings.discord_webhook_url.is_empty();
+    crate::discord_webhook::migrate(&mut settings);
+    if (had_inline_share_token && settings.nitro_share_token.is_empty() || had_inline_webhook && settings.discord_webhook_url.is_empty())
         && std::env::var_os("HASTECLIP_SETTINGS").is_none()
     {
         RecordSettings::save_json(&settings.to_json());
@@ -706,10 +709,25 @@ pub(crate) enum Switch {
 /// limiter, into the live audio: at launch and on a preset switch, all at
 /// once (the Sources page keeps them in step while it's drawn).
 pub(crate) fn push_live_audio(live_audio: &capture::mixer::LiveAudio, settings: &settings::RecordSettings) {
+    push_live_audio_with_mix(live_audio, settings, None);
+}
+
+/// Push audio source controls into the live mixer, optionally overriding the
+/// microphone and desktop/other sources with a game profile's mix.
+pub(crate) fn push_live_audio_with_mix(
+    live_audio: &capture::mixer::LiveAudio,
+    settings: &settings::RecordSettings,
+    mix: Option<&settings::GameAudioMix>,
+) {
     live_audio.set_limiter(settings.limiter);
     for s in &settings.audio_sources {
         let channel = live_audio.channel(&s.id);
-        channel.set_volume(sources_ui::from_db(s.volume_db), s.muted);
+        let (db, muted) = match mix {
+            Some(mix) if matches!(s.kind, settings::SourceKind::Microphone { .. }) => (mix.mic_db, mix.mic_muted),
+            Some(mix) => (mix.desktop_db, mix.desktop_muted),
+            None => (s.volume_db, s.muted),
+        };
+        channel.set_volume(sources_ui::from_db(db), muted);
         channel.set_denoise(s.noise_reduction.into());
         channel.set_mono(s.mono);
     }
@@ -970,6 +988,17 @@ struct App {
     /// Share to Nitro: the upload running, the dialog showing its link, and
     /// a revoke in flight (see `nitro_share.rs`).
     nitro: nitro_share::NitroShare,
+    /// Settings draft/status for the Discord webhook field (saved to the
+    /// credential store rather than settings.json where available).
+    webhook_draft: Option<String>,
+    webhook_status: Option<String>,
+    /// Per-game recording profile being edited (game, draft, whether new).
+    profile_edit: Option<settings_ui::ProfileEdit>,
+    /// Choice in Settings' "Add a game profile" picker.
+    profile_add_game: String,
+    /// The game profile key the running capture started with (None: global
+    /// settings), so a clipping-only capture can restart when the game changes.
+    capture_profile: Option<String>,
     overlay: overlay::Overlay,
     /// The library's shared clips, the uploads and unshares running, the
     /// server being asked about links, and the Share with a link dialog
@@ -1328,6 +1357,11 @@ impl App {
             transfer: None,
             import: None,
             nitro: nitro_share::NitroShare::default(),
+            webhook_draft: None,
+            webhook_status: None,
+            profile_edit: None,
+            profile_add_game: String::new(),
+            capture_profile: None,
             overlay: overlay::Overlay::default(),
             links,
             link_jobs: Vec::new(),
@@ -1695,18 +1729,41 @@ impl App {
         self.toast = Some(shell::Toast { text: text.into(), icon: egui_phosphor::regular::WARNING_CIRCLE, error: true, at: Instant::now(), action: None, for_: Duration::from_secs(5) });
     }
 
+    /// The per-game profile for the game detected now, if any.
+    fn focused_game_profile(&self) -> Option<&settings::GameProfile> {
+        let (_, game) = self.games.focused()?;
+        self.settings.game_profile(&game.name)
+    }
+
+    /// The key of the profile the detected game has, if it has one.
+    fn focused_profile_key(&self) -> Option<String> {
+        let (_, game) = self.games.focused()?;
+        self.settings.game_profile(&game.name).map(|_| crate::clips::folder_name(&game.name).to_lowercase())
+    }
+
+    /// Push the live audio controls, applying the detected game's profile mix
+    /// while capture is active and the plain source settings when idle.
+    pub(crate) fn push_audio(&self) {
+        let mix = if self.rec_state.idle() { None } else { self.focused_game_profile().and_then(|p| p.audio.as_ref()) };
+        push_live_audio_with_mix(&self.live_audio, &self.settings, mix);
+    }
+
     /// Translate the UI's `RecordSettings` into the backend's `EncodeSettings`.
     fn encode_settings(&self) -> capture::EncodeSettings {
         let codec = self.recording_codec();
         let container_ext = if codec == VideoCodec::Av1 { "mp4" } else { self.settings.container.ext() };
+        let profile = self.focused_game_profile();
+        let fps = profile.and_then(|p| p.fps).unwrap_or(self.settings.fps);
+        let size = profile.and_then(|p| p.resolution).map_or_else(|| self.settings.video_size(), |r| self.settings.video_size_for(r));
+        let bitrate_kbps = profile.and_then(|p| p.bitrate_mbps).unwrap_or_else(|| self.recording_mbps()) * 1000;
         capture::EncodeSettings {
             output_dir: self.settings.output_dir.clone(),
             container_ext: container_ext.to_owned(),
-            fps: self.settings.fps,
+            fps,
             blend_samples: self.settings.blend_samples(),
             blend_shape: self.settings.blend_shape.into(),
-            video_bitrate_kbps: self.recording_mbps() * 1000,
-            size: self.settings.video_size(),
+            video_bitrate_kbps: bitrate_kbps,
+            size,
             codec: codec.into(),
             encoder: self.settings.encoder.into(),
             replay_seconds: self.settings.replay_seconds,
@@ -1931,7 +1988,7 @@ impl App {
     /// deleted): its sound into the live audio, the pictures drawn for the
     /// other's sources forgotten, and what a scene switch lets go.
     pub(crate) fn after_preset_switch(&mut self) {
-        push_live_audio(&self.live_audio, &self.settings);
+        self.push_audio();
         self.canvas.pictures.clear();
         self.canvas.drawing.clear();
         self.canvas.sizes.clear();
@@ -2269,6 +2326,7 @@ impl eframe::App for App {
         self.import_dialog(&ctx);
         self.link_dialog(&ctx);
         self.nitro_dialog(&ctx);
+        self.profile_dialog(&ctx);
         self.nitro_links_dialog(&ctx);
         self.plans_dialog(&ctx);
         self.close_dialog(&ctx);
@@ -2455,7 +2513,7 @@ impl eframe::App for App {
         // Every sound control (the Sources rows, their settings dialog, the
         // tray, presets and a control app) reaches the live channels here,
         // even when the Sources page isn't being drawn.
-        push_live_audio(&self.live_audio, &self.settings);
+        self.push_audio();
         // Once all of this frame's changes are in.
         self.tell_control();
         self.handle_close(ctx);
@@ -2538,6 +2596,7 @@ impl App {
         }
         laps.lap("library scan");
         self.track_game();
+        self.sync_game_profile();
         self.update_presence();
         laps.lap("game, discord");
         // Persist settings as they change; no Save button to forget.
@@ -3147,6 +3206,29 @@ impl App {
     /// Follow the game in focus for Discord (while its activity is on, even
     /// without clipping) or the capture's clip folder: the last one in focus,
     /// for as long as it's open.
+    /// Replay-buffer-only capture started before the game did (auto-start at
+    /// launch) switches to/from a per-game profile when the detected game
+    /// changes. Recordings and streams keep their encoder until they stop.
+    fn sync_game_profile(&mut self) {
+        if !(self.rec_state.clipping && !self.rec_state.recording && !self.rec_state.streaming) {
+            return;
+        }
+        let wanted = self.focused_profile_key();
+        if wanted == self.capture_profile {
+            return;
+        }
+        log::info!(
+            "game profile changed ({} -> {}); restarting clipping with the new video settings",
+            self.capture_profile.as_deref().unwrap_or("default"),
+            wanted.as_deref().unwrap_or("default")
+        );
+        self.service.stop(capture::Mode::ReplayBuffer, None, games::Details::default());
+        self.rec_state = self.rec_state.with(capture::Mode::ReplayBuffer, false);
+        self.capture_profile = None;
+        self.start_replay_buffer();
+        self.push_audio();
+    }
+
     fn track_game(&mut self) {
         if self.rec_state.idle() && !self.settings.discord_presence {
             self.clipped_game = None;
@@ -3248,6 +3330,13 @@ impl App {
             format!("NitroClip {version} is ready. Click to restart into it now (clipping {after}), or it installs when you quit.")
         } else {
             format!("NitroClip {version} is ready. Click to restart into it now, or it installs when you quit.")
+        };
+        let tip = match self.updater.notes() {
+            Some(notes) if !notes.trim().is_empty() => {
+                let snippet: String = notes.trim().chars().take(240).collect();
+                format!("{tip}\n\nWhat's new: {snippet}")
+            }
+            _ => tip,
         };
         let b = ui_kit::Btn::ghost("Update ready").with_icon(egui_phosphor::regular::ARROW_CIRCLE_UP).tip(tip.clone()).locked(recording.then_some(tip));
         if b.show(ui).clicked() && self.updater.install_on_exit(true) {
@@ -3933,7 +4022,7 @@ impl App {
         }
         // Muting the mic from the tray must reach a running capture at once,
         // even though the Sources page isn't open.
-        push_live_audio(&self.live_audio, &self.settings);
+        self.push_audio();
         self.sync_capture_sources();
         self.toast_icon(
             if mute { egui_phosphor::regular::MICROPHONE_SLASH } else { egui_phosphor::regular::MICROPHONE },
@@ -4082,6 +4171,7 @@ impl App {
         }
         if self.rec_state.idle() {
             self.refresh_audio_devices();
+            self.capture_profile = self.focused_profile_key();
             self.capturing_video = Some(self.video_source());
             self.capturing_sources = self.capture_sources();
             self.started_sources = self.capturing_sources.clone();
@@ -4091,6 +4181,8 @@ impl App {
         if mode == capture::Mode::ReplayBuffer {
             self.capturing_replay = Some(self.settings.replay_seconds);
         }
+        let profile_mix = self.focused_game_profile().and_then(|p| p.audio.as_ref());
+        push_live_audio_with_mix(&self.live_audio, &self.settings, profile_mix);
         self.service.start(mode, self.encode_settings());
         // Optimistic state; a State/Error event confirms or corrects it.
         self.rec_state = self.rec_state.with(mode, true);
@@ -4177,6 +4269,10 @@ impl App {
         }
         self.service.stop(mode, dir, details);
         self.rec_state = self.rec_state.with(mode, false);
+        if self.rec_state.idle() {
+            self.capture_profile = None;
+        }
+        self.push_audio();
         match mode {
             capture::Mode::Record => self.rec_started = None,
             capture::Mode::Stream => self.stream_started = None,

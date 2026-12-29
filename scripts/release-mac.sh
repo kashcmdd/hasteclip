@@ -115,6 +115,8 @@ if [ -n "${MAC_SIGNING_P12:-}" ]; then
     sign="$(security find-identity -p codesigning "$keychain" | awk '/"HasteClip"/ {print $2; exit}')"
     [ -n "$sign" ] || { echo "the signing certificate wasn't found" >&2; exit 1; }
     echo "signing: with $sign"
+else
+    echo "WARNING: MAC_SIGNING_P12 is empty; building an ad hoc-signed app (updates from it will be refused by the app's release signature check)." >&2
 fi
 codesign --force --sign "$sign" ${keychain:+--keychain "$keychain"} "$app/Contents/MacOS/nitroclip"
 codesign --force --sign "$sign" ${keychain:+--keychain "$keychain"} "$app"

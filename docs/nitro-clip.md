@@ -182,7 +182,22 @@ used as this fork's branding.
   warns loudly when it's empty, and published releases are never overwritten.
   The CI signing key lives in the protected GitHub `release` environment
   (required reviewer), not a repository-wide secret. Local signing supports
-  `NITRO_SIGNING_KEY_PASSPHRASE` for an encrypted PEM.
+  `NITRO_SIGNING_KEY_PASSPHRASE` for an encrypted PEM. Signed manifests carry
+  asset byte sizes and release notes; the update prompt shows What's new and
+  Skip this version. Interrupted downloads resume with HTTP Range and verify
+  the signed size/checksum. Pointers support signed `rollout` percentages,
+  crash-window bad-version recovery to the previous signed release, and the
+  release workflow builds Linux and macOS artifacts alongside Windows through
+  the same verification and pointer publication. See
+  [`docs/release-keys.md`](release-keys.md) for offline key custody, rotation
+  rehearsal and Windows Authenticode signing.
+- **Per-game profiles, game detection and Discord embeds.** Settings → Video →
+  Profiles overrides FPS, resolution, bitrate and the microphone/desktop mix
+  per detected game. Detection recognises emulators (game taken from the
+  window title), Unity/Godot/GameMaker/RPG Maker/Love2D indie folders, itch.io
+  apps and `Games` folders. Settings → App accepts a Discord webhook (stored in
+  the credential store where available) for rich clip embeds from the Share
+  dialog, optionally posted automatically on Share to Nitro.
 - **Release and updates.** Fork Windows releases are built by the manual
   **NitroClip Release** workflow or locally with
   `scripts/release-local.sh <version> [beta|stable]` (beta/prerelease is the

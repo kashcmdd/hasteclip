@@ -98,6 +98,13 @@ def load_manifest(path: Path, signature_path: Path) -> dict:
     if "revoked" in manifest:
         if not isinstance(manifest["revoked"], list) or any(not isinstance(v, str) or not VERSION_RE.fullmatch(v) for v in manifest["revoked"]):
             die("manifest has an invalid revoked list")
+    if "rollout" in manifest:
+        rollout = manifest["rollout"]
+        if not isinstance(rollout, int) or isinstance(rollout, bool) or not 1 <= rollout <= 100:
+            die(f"manifest has an invalid rollout: {rollout!r}")
+    if "notes" in manifest:
+        if not isinstance(manifest["notes"], str) or len(manifest["notes"]) > 32 * 1024:
+            die("manifest has invalid release notes")
     assets = manifest.get("assets")
     if not isinstance(assets, dict) or not assets:
         die("manifest has no assets")
@@ -106,6 +113,15 @@ def load_manifest(path: Path, signature_path: Path) -> dict:
             die(f"manifest has an unsafe asset name: {name!r}")
         if not isinstance(digest, str) or not HASH_RE.fullmatch(digest):
             die(f"manifest has an invalid hash for {name}: {digest!r}")
+    if "sizes" in manifest:
+        sizes = manifest["sizes"]
+        if not isinstance(sizes, dict):
+            die("manifest has invalid asset sizes")
+        for name, size in sizes.items():
+            if name not in assets:
+                die(f"manifest lists a size for unknown asset {name!r}")
+            if not isinstance(size, int) or isinstance(size, bool) or size <= 0:
+                die(f"manifest has an invalid size for {name}: {size!r}")
     return manifest
 
 
@@ -150,7 +166,7 @@ def check_feed(path: Path, manifest: dict) -> None:
         die("releases.win.json has no Full package")
 
 
-def verify_local(directory: Path, manifest: dict) -> None:
+def verify_local(directory: Path, manifest: dict, platforms: list[str]) -> None:
     for name, expected in manifest["assets"].items():
         path = directory / name
         if not path.is_file():
@@ -158,18 +174,28 @@ def verify_local(directory: Path, manifest: dict) -> None:
         actual = sha256_file(path)
         if actual.lower() != expected.lower():
             die(f"release asset {name} has hash {actual}, expected {expected}")
+        if "sizes" in manifest and manifest["sizes"].get(name) != path.stat().st_size:
+            die(f"release asset {name} has size {path.stat().st_size}, signed size is {manifest['sizes'].get(name)}")
     version = manifest["version"]
-    for required in [
-        "NitroClip-win-Setup.exe",
-        "NitroClip-win-Portable.zip",
-        "releases.win.json",
-        f"NitroClip-{version}-full.nupkg",
-        f"NitroClip-source-{version}.zip",
-    ]:
-        if required not in manifest["assets"]:
-            die(f"manifest is missing required asset {required}")
-    check_feed(directory / "releases.win.json", manifest)
-    print(f"verified local release v{version} ({manifest['channel']}): {len(manifest['assets'])} assets, feed and signature")
+    required = []
+    if "windows" in platforms:
+        required += [
+            "NitroClip-win-Setup.exe",
+            "NitroClip-win-Portable.zip",
+            "releases.win.json",
+            f"NitroClip-{version}-full.nupkg",
+        ]
+    if "linux" in platforms:
+        required.append("NitroClip-linux-x64.tar.gz")
+    if "macos" in platforms:
+        required += ["NitroClip-mac-arm64.zip", "NitroClip-mac-arm64.dmg"]
+    required.append(f"NitroClip-source-{version}.zip")
+    for name in required:
+        if name not in manifest["assets"]:
+            die(f"manifest is missing required asset {name}")
+    if "releases.win.json" in manifest["assets"]:
+        check_feed(directory / "releases.win.json", manifest)
+    print(f"verified local release v{version} ({manifest['channel']}, {', '.join(platforms)}): {len(manifest['assets'])} assets, feed and signature")
 
 
 def main() -> int:
@@ -181,7 +207,11 @@ def main() -> int:
     parser.add_argument("--pointer-channel", choices=("stable", "beta"), help="verify this manifest as the named channel's pointer")
     parser.add_argument("--assets-dir", type=Path, help="verify every listed asset and the Windows feed in this directory")
     parser.add_argument("--feed", type=Path, help="verify this releases.win.json against the manifest")
+    parser.add_argument("--require-platforms", default="windows", help="comma-separated platforms whose artifacts must be present (windows,linux,macos)")
     args = parser.parse_args()
+    platforms = [p.strip() for p in args.require_platforms.split(",") if p.strip()]
+    if any(p not in ("windows", "linux", "macos") for p in platforms):
+        die(f"unknown --require-platforms value: {args.require_platforms!r}")
 
     manifest = load_manifest(args.manifest, args.signature)
     if args.expect_version and manifest["version"] != args.expect_version:
@@ -211,7 +241,7 @@ def main() -> int:
     if args.pointer_channel and args.expect_version and manifest["version"] != args.expect_version:
         die(f"pointer points at {manifest['version']}, expected {args.expect_version}")
     if args.assets_dir:
-        verify_local(args.assets_dir, manifest)
+        verify_local(args.assets_dir, manifest, platforms)
     elif args.feed:
         check_feed(args.feed, manifest)
     if args.pointer_channel:

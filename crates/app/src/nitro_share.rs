@@ -54,6 +54,8 @@ pub struct NitroShare {
     /// and after uploads/revokes, so the keychain/file isn't read every frame).
     pub(crate) saved_links: Vec<crate::nitro_links::SavedLink>,
     saved_links_at: Option<Instant>,
+    /// A Discord webhook post running on its own thread.
+    webhook_job: Option<Receiver<Result<(), String>>>,
 }
 
 impl NitroShare {
@@ -103,6 +105,8 @@ pub struct Shared {
     pub manage_url: Option<String>,
     /// A newly auto-registered uploader token, saved to settings for revoke.
     pub new_token: Option<String>,
+    /// Public preview picture URL, once its upload succeeded.
+    pub thumb_url: Option<String>,
 }
 
 /// The Share to Nitro dialog for one clip.
@@ -113,7 +117,7 @@ pub struct Dialog {
 
 enum View {
     Busy,
-    Shared { id: String, url: String, page_url: String, manage_url: Option<String>, copied: Option<Instant> },
+    Shared { id: String, url: String, page_url: String, thumb_url: Option<String>, manage_url: Option<String>, copied: Option<Instant> },
     Error(String),
 }
 
@@ -303,7 +307,7 @@ fn parse_shared(body: &[u8]) -> Result<Shared, String> {
     if created.id.is_empty() || created.url.is_empty() { return Err("the share server didn't return a link".into()); }
     let page_url = created.page_url.filter(|p| !p.trim().is_empty()).unwrap_or_else(|| crate::nitro_links::page_url_from_video(&created.url));
     let manage_url = created.manage_url.filter(|u| !u.trim().is_empty());
-    Ok(Shared { id: created.id, url: created.url, page_url, manage_url, new_token: None })
+    Ok(Shared { id: created.id, url: created.url, page_url, manage_url, new_token: None, thumb_url: None })
 }
 
 enum UploadStep {
@@ -887,9 +891,12 @@ fn run_upload(base: String, configured_token: String, clip: PathBuf, named: Name
     shared.new_token = new_token;
     if let Some(bytes) = thumb_bytes {
         phase.store(PHASE_THUMB, Ordering::Relaxed);
-        if let Err(e) = upload_thumb(&base, &token, &shared.id, &bytes) {
-            // A preview picture is nice to have, not worth failing the share over.
-            log::warn!("nitro share: uploaded the clip, but its preview picture didn't go: {e}");
+        match upload_thumb(&base, &token, &shared.id, &bytes) {
+            Ok(()) => shared.thumb_url = Some(format!("{}/t/{}", base.trim_end_matches('/'), shared.id)),
+            Err(e) => {
+                // A preview picture is nice to have, not worth failing the share over.
+                log::warn!("nitro share: uploaded the clip, but its preview picture didn't go: {e}");
+            }
         }
     }
     Ok(shared)
@@ -931,7 +938,7 @@ impl App {
             self.toast_icon(icon::LINK, "Already shared — link copied");
             let page_url = link.page_url();
             let manage_url = link.manage_url.clone();
-            self.nitro.dialog = Some(Dialog { clip, view: View::Shared { id: link.id, url: link.url, page_url, manage_url, copied: Some(Instant::now()) } });
+            self.nitro.dialog = Some(Dialog { clip, view: View::Shared { id: link.id, url: link.url, page_url, thumb_url: None, manage_url, copied: Some(Instant::now()) } });
             return;
         }
         let found = self.clips.iter().find(|c| c.path == clip);
@@ -1043,12 +1050,66 @@ impl App {
         self.nitro.revoke = Some(RevokeJob { id: Some(id), done });
     }
 
+    /// Post a shared clip's rich embed to the configured Discord webhook on
+    /// its own thread. Does nothing if no webhook is set or one is already
+    /// posting. Never logs the webhook URL.
+    fn post_share_to_discord(&mut self, clip: &Path, title: &str, game: Option<&str>, page_url: &str, thumb_url: Option<&str>) {
+        let webhook = crate::discord_webhook::url(&self.settings);
+        if webhook.trim().is_empty() {
+            return;
+        }
+        if self.nitro.webhook_job.is_some() {
+            self.toast("A Discord post is already on its way");
+            return;
+        }
+        let (tx, rx) = std::sync::mpsc::channel();
+        let (clip, title, game, page_url, thumb_url) = (
+            clip.to_path_buf(),
+            title.to_owned(),
+            game.map(str::to_owned),
+            page_url.to_owned(),
+            thumb_url.map(str::to_owned),
+        );
+        let ctx = self.ctx();
+        log::info!("discord webhook: posting embed for a shared clip");
+        if let Err(e) = std::thread::Builder::new()
+            .name("discord-webhook".into())
+            .spawn(move || {
+                let result = crate::discord_webhook::post_shared_clip(&webhook, &clip, &title, &page_url, thumb_url.as_deref(), game.as_deref());
+                if let Err(e) = &result {
+                    log::warn!("discord webhook: post failed: {e}");
+                }
+                let _ = tx.send(result);
+                ctx.request_repaint();
+            })
+        {
+            log::warn!("discord webhook: couldn't start post thread: {e}");
+            self.toast_error("Couldn't start posting to Discord");
+            return;
+        }
+        self.nitro.webhook_job = Some(rx);
+    }
+
     /// Each frame: collect finished uploads and revokes, and repaint while
     /// the dialog has a busy state or copy confirmation.
     pub(crate) fn pump_nitro(&mut self) {
         // Loaded once and refreshed after app changes (never polled: reading
         // the keychain/file every couple of seconds hitched the UI thread).
         self.ensure_nitro_links();
+        let webhook_result = self.nitro.webhook_job.as_ref().and_then(|rx| match rx.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(Err("the Discord post stopped unexpectedly".to_owned())),
+            Ok(result) => Some(result),
+        });
+        if let Some(result) = webhook_result {
+            self.nitro.webhook_job = None;
+            match result {
+                Ok(()) => self.toast_icon(icon::CHECK_CIRCLE, "Posted to Discord"),
+                Err(e) => self.toast_error(format!("Couldn't post to Discord: {e}")),
+            }
+        } else if self.nitro.webhook_job.is_some() {
+            self.ctx().request_repaint_after(Duration::from_millis(200));
+        }
         let upload_result = self.nitro.job.as_ref().and_then(|job| match job.done.try_recv() {
             Err(TryRecvError::Empty) => None,
             Err(TryRecvError::Disconnected) => Some(Err("the upload stopped unexpectedly".to_owned())),
@@ -1064,11 +1125,18 @@ impl App {
                     if let Some(t) = &shared.new_token {
                         store_token(&mut self.settings, t);
                     }
+                    let auto_post = self.settings.discord_webhook_auto && !crate::discord_webhook::url(&self.settings).trim().is_empty();
+                    if auto_post && let Some(clip_path) = &clip {
+                        let found = self.clips.iter().find(|c| c.path == *clip_path);
+                        let title = found.map(crate::links::page_title).unwrap_or_else(|| clip_path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into()));
+                        let game = found.and_then(|c| c.folder.clone());
+                        self.post_share_to_discord(clip_path, &title, game.as_deref(), &shared.page_url, shared.thumb_url.as_deref());
+                    }
                     self.ctx().copy_text(shared.page_url.clone());
                     self.toast_icon(icon::LINK, format!("Link copied — paste it anywhere ({})", crate::hotkey_label_cmd("V")));
                     if let Some(clip) = clip {
                         let still_shown = self.nitro.dialog.as_ref().is_some_and(|d| d.clip == clip);
-                        let dialog = Dialog { clip, view: View::Shared { id: shared.id, url: shared.url, page_url: shared.page_url, manage_url: shared.manage_url, copied: Some(Instant::now()) } };
+                        let dialog = Dialog { clip, view: View::Shared { id: shared.id, url: shared.url, page_url: shared.page_url, thumb_url: shared.thumb_url.clone(), manage_url: shared.manage_url, copied: Some(Instant::now()) } };
                         if still_shown || self.nitro.dialog.is_none() {
                             self.nitro.dialog = Some(dialog);
                         }
@@ -1159,6 +1227,12 @@ impl App {
             .as_ref()
             .map(|c| c.title())
             .unwrap_or_else(|| clip.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Clip".into()));
+        let game_for_post = found.as_ref().and_then(|c| c.folder.clone());
+        let shared_post = match &dialog.view {
+            View::Shared { page_url, thumb_url, .. } => Some((page_url.clone(), thumb_url.clone())),
+            _ => None,
+        };
+        let webhook_ready = !crate::discord_webhook::url(&self.settings).trim().is_empty();
         let mut action = None;
         let modal = ui_kit::dialog(ctx, "nitro_share", 420.0, |ui| {
             let p = theme::pal(ui);
@@ -1211,6 +1285,9 @@ impl App {
                             if Btn::ghost("Open manage page").small().show(ui).clicked() {
                                 ctx.open_url(egui::OpenUrl::new_tab(manage.clone()));
                             }
+                        }
+                        if webhook_ready && Btn::ghost("Post to Discord").small().tip("Post a rich embed with this clip's title, preview and link to your Discord webhook").show(ui).clicked() {
+                            action = Some(Action::PostDiscord);
                         }
                     });
                     ui.add_space(8.0);
@@ -1266,6 +1343,11 @@ impl App {
                 }
             }
             Some(Action::Revoke(id)) => self.revoke_nitro(id),
+            Some(Action::PostDiscord) => {
+                if let Some((page_url, thumb_url)) = shared_post {
+                    self.post_share_to_discord(&clip, &share_title, game_for_post.as_deref(), &page_url, thumb_url.as_deref());
+                }
+            }
             Some(Action::Cancel) => {
                 if let Some(job) = &self.nitro.job {
                     job.progress.cancel.store(true, Ordering::Relaxed);
@@ -1423,6 +1505,7 @@ impl App {
 enum Action {
     Copy(String),
     Revoke(String),
+    PostDiscord,
     Retry,
     Cancel,
     Close,

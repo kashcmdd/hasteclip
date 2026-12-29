@@ -37,6 +37,12 @@ jobs:
 
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
 
+      - name: Rehearse release key custody and check release scripts
+        run: |
+          scripts/rehearse-key-rotation.sh
+          bash -n scripts/*.sh
+          python3 -m py_compile scripts/verify_release.py
+
       - run: cargo clippy --workspace --all-targets
 
       # The tests run ffmpeg (making test clips, trimming, sharing): the

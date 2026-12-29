@@ -289,11 +289,18 @@ fn identify(id: &str, path: &Path, by_place: Option<String>, apps: &[(String, St
     if ordinary_app(id) {
         return None;
     }
+    let named = |name: &str| crate::discord::game_for_name(name).unwrap_or_else(|| Game { name: name.to_owned(), icon: None });
+    let title = capture::foreground_window_title();
+    if let Some(game) = emulator_game(id, path, title.as_deref()) {
+        return Some(game);
+    }
     if let Some(game) = crate::discord::known_game(id, path) {
         return Some(game);
     }
-    let named = |name: &str| crate::discord::game_for_name(name).unwrap_or_else(|| Game { name: name.to_owned(), icon: None });
     if let Some(name) = by_place {
+        return Some(named(&name));
+    }
+    if let Some(name) = indie_engine_name(id, path) {
         return Some(named(&name));
     }
     if let Some(desc) = capture::app_file_description(path)
@@ -326,10 +333,13 @@ fn identify_exe_only(id: &str, apps: &[(String, String)]) -> Option<Game> {
     if ordinary_app(id) {
         return None;
     }
+    let named = |name: &str| crate::discord::game_for_name(name).unwrap_or_else(|| Game { name: name.to_owned(), icon: None });
+    if let Some(label) = emulator_label(id) {
+        return Some(named(label));
+    }
     if let Some(game) = crate::discord::known_game(id, Path::new("")) {
         return Some(game);
     }
-    let named = |name: &str| crate::discord::game_for_name(name).unwrap_or_else(|| Game { name: name.to_owned(), icon: None });
     let lower = id.to_lowercase();
     if let Some(stem) = lower.strip_suffix(".exe")
         && let Some(game) = crate::discord::game_for_name(stem)
@@ -340,6 +350,190 @@ fn identify_exe_only(id: &str, apps: &[(String, String)]) -> Option<Game> {
         return Some(named(&name));
     }
     apps.iter().find(|(a, _)| a.eq_ignore_ascii_case(id)).map(|(_, name)| named(name))
+}
+
+/// Emulator executables and the label used for clips from them. The game
+/// itself usually comes from the focused window's title (e.g. "Super Mario
+/// Galaxy - Dolphin"); the label is the fallback when the title doesn't name
+/// one.
+const EMULATORS: [(&str, &str); 44] = [
+    ("retroarch", "RetroArch"),
+    ("dolphin", "Dolphin"),
+    ("dolphin-emu", "Dolphin"),
+    ("dolphinqt", "Dolphin"),
+    ("dolphinwxs", "Dolphin"),
+    ("pcsx2", "PCSX2"),
+    ("pcsx2-qt", "PCSX2"),
+    ("pcsx2-qt.exe", "PCSX2"),
+    ("rpcs3", "RPCS3"),
+    ("duckstation", "DuckStation"),
+    ("duckstation-qt", "DuckStation"),
+    ("ppsspp", "PPSSPP"),
+    ("ppssppqt", "PPSSPP"),
+    ("ppssppwindows", "PPSSPP"),
+    ("ppssppwindows64", "PPSSPP"),
+    ("cemu", "Cemu"),
+    ("ryujinx", "Ryujinx"),
+    ("yuzu", "yuzu"),
+    ("citron", "Citron"),
+    ("sudachi", "Sudachi"),
+    ("citra", "Citra"),
+    ("citra-qt", "Citra"),
+    ("lime3ds", "Lime3DS"),
+    ("azahar", "Azahar"),
+    ("mgba", "mGBA"),
+    ("mgba-qt", "mGBA"),
+    ("melonds", "melonDS"),
+    ("melonds-qt", "melonDS"),
+    ("desmume", "DeSmuME"),
+    ("desmume-x64", "DeSmuME"),
+    ("snes9x", "Snes9x"),
+    ("snes9x-x64", "Snes9x"),
+    ("fceux", "FCEUX"),
+    ("mesen", "Mesen"),
+    ("mesen2", "Mesen"),
+    ("nestopia", "Nestopia"),
+    ("ares", "ares"),
+    ("flycast", "Flycast"),
+    ("redream", "Redream"),
+    ("xenia", "Xenia"),
+    ("xenia_canary", "Xenia"),
+    ("xemu", "xemu"),
+    ("vita3k", "Vita3K"),
+    ("scummvm", "ScummVM"),
+];
+
+/// The emulator label for an executable/bundle id, if it is one.
+fn emulator_label(id: &str) -> Option<&'static str> {
+    let lower = id.to_ascii_lowercase();
+    let leaf = lower.rsplit(['/', '\\']).next().unwrap_or(&lower);
+    let stem = leaf.strip_suffix(".exe").unwrap_or(leaf);
+    EMULATORS.iter().find(|(name, _)| *name == stem).map(|(_, label)| *label)
+}
+
+/// The game title from an emulator's window title, if the title names one.
+pub fn emulator_title(title: &str, label: &str) -> Option<String> {
+    let mut t = title.trim();
+    if t.is_empty() {
+        return None;
+    }
+    let lower = t.to_ascii_lowercase();
+    let label_lower = label.to_ascii_lowercase();
+    // Drop a leading/trailing "<title> - Dolphin" or "Dolphin: <title>" label.
+    for sep in [" - ", " — ", " | ", ": "] {
+        if let Some((left, right)) = t.split_once(sep) {
+            if left.trim().eq_ignore_ascii_case(label) {
+                t = right.trim();
+                break;
+            }
+            if right.trim().eq_ignore_ascii_case(label) {
+                t = left.trim();
+                break;
+            }
+            if sep != ": " && t.len() > 50 && lower.starts_with(&label_lower) {
+                t = right.trim();
+                break;
+            }
+        }
+    }
+    // Strip a bracketed emulator/core suffix, e.g. "Game [Dolphin]".
+    for bracket in ['[', '('] {
+        if let Some(i) = t.rfind(bracket)
+            && t[i..].to_ascii_lowercase().contains(&label_lower)
+            && i > 0
+        {
+            t = t[..i].trim();
+        }
+    }
+    let t = t.trim_matches(|c: char| c == '-' || c == '|' || c == '—' || c.is_whitespace());
+    if t.is_empty() || t.eq_ignore_ascii_case(label) {
+        return None;
+    }
+    // Version-only titles ("RetroArch 1.17.0", "Dolphin 2407") don't name a game.
+    let words: Vec<&str> = t.split_whitespace().collect();
+    if words.len() <= 2 && words.first().is_some_and(|w| w.eq_ignore_ascii_case(label) || label_lower.starts_with(&w.to_ascii_lowercase())) && words.iter().any(|w| w.chars().any(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    if lower == label_lower || lower.starts_with(&format!("{label_lower} ")) && words.len() == 2 && words[1].chars().all(|c| c.is_ascii_digit() || c == '.') {
+        return None;
+    }
+    Some(t.chars().take(120).collect())
+}
+
+/// Emulator detection: the emulator's label when no window title names the
+/// game, otherwise the game named in the title (using Discord's spelling/icon
+/// when it knows it).
+fn emulator_game(id: &str, path: &Path, title: Option<&str>) -> Option<Game> {
+    let leaf = path.file_name().and_then(|n| n.to_str());
+    let label = emulator_label(id).or_else(|| leaf.and_then(emulator_label))?;
+    let named = |name: &str| crate::discord::game_for_name(name).unwrap_or_else(|| Game { name: name.to_owned(), icon: None });
+    if let Some(name) = title.and_then(|t| emulator_title(t, label)) {
+        return Some(named(&name));
+    }
+    Some(named(label))
+}
+
+/// Indie-game folders installed outside the big stores: itch.io's app folder,
+/// and games (Unity, Godot, GameMaker, RPG Maker or Love2D) identified by the
+/// files beside their executable. Returns a clean game name from the folder.
+pub fn indie_engine_name(id: &str, path: &Path) -> Option<String> {
+    let exe = if path.as_os_str().is_empty() { Path::new(id) } else { path };
+    let parent = exe.parent()?;
+    // macOS app bundle: look for engine markers inside Contents.
+    let bundle = exe.ancestors().find(|p| p.extension().is_some_and(|e| e == "app"));
+    if let Some(app) = bundle {
+        let contents = app.join("Contents");
+        let markers = [
+            contents.join("Frameworks").join("UnityPlayer.dylib"),
+            contents.join("Frameworks").join("libgodot.2.dylib"),
+            contents.join("Frameworks").join("Godot"),
+            contents.join("Resources").join("Data"),
+        ];
+        let has_pck = std::fs::read_dir(contents.join("Resources")).ok().is_some_and(|it| it.flatten().any(|e| e.path().extension().is_some_and(|x| x == "pck")));
+        if markers.iter().any(|m| m.exists()) || has_pck {
+            return app.file_stem().and_then(|s| s.to_str()).map(clean_game_folder_name).filter(|n| !n.is_empty());
+        }
+    }
+    let marker_names = ["UnityPlayer.dll", "GameAssembly.dll", "data.win", "love.dll", "RPG_RT.ini"];
+    let has_marker = |dir: &Path| {
+        marker_names.iter().any(|m| dir.join(m).exists())
+            || std::fs::read_dir(dir).ok().is_some_and(|it| {
+                it.flatten().any(|e| {
+                    let p = e.path();
+                    let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("").to_ascii_lowercase();
+                    (p.is_dir() && name.ends_with("_data") && name.len() > 5)
+                        || name.ends_with(".pck")
+                        || name == "godot" || name.starts_with("libgodot")
+                })
+            })
+    };
+    // The engine markers sit beside the executable, or at the root above a
+    // Binaries/Win64/ (or bin/x64/) folder.
+    let mut folder = None;
+    let mut dir = Some(parent);
+    for _ in 0..4 {
+        let Some(d) = dir else { break };
+        if has_marker(d) {
+            folder = Some(d);
+            break;
+        }
+        dir = d.parent();
+    }
+    let folder = folder?;
+    folder.file_name().and_then(|s| s.to_str()).map(clean_game_folder_name).filter(|n| !n.is_empty())
+}
+
+fn clean_game_folder_name(raw: &str) -> String {
+    let mut name = raw.trim().to_owned();
+    for suffix in [" (64-bit)", " (32-bit)", " (x64)", " (x86)", " (Demo)"] {
+        if name.to_ascii_lowercase().ends_with(&suffix.to_ascii_lowercase()) {
+            name.truncate(name.len() - suffix.len());
+        }
+    }
+    if name.eq_ignore_ascii_case("bin") || name.eq_ignore_ascii_case("x64") || name.is_empty() {
+        return String::new();
+    }
+    name
 }
 
 /// Desktop/chat/browser apps that are never games, even if they're in the
@@ -443,6 +637,9 @@ pub fn installed_game(exe: &Path) -> Option<String> {
     if let Some(i) = after("XboxGames", None) {
         return folder(i);
     }
+    if let Some(i) = after("itch", Some("apps")).or_else(|| after("Games", None)) {
+        return folder(i);
+    }
     None
 }
 
@@ -506,4 +703,58 @@ mod tests {
         assert_eq!(longest([(g("CS"), 30), (None, 30)].into_iter()), g("CS"));
         assert_eq!(longest(std::iter::empty()), None);
     }
+
+    #[test]
+    fn emulators_use_the_window_title_for_the_game() {
+        assert_eq!(super::emulator_label("dolphin.exe"), Some("Dolphin"));
+        assert_eq!(super::emulator_label("DolphinQt"), Some("Dolphin"));
+        assert_eq!(super::emulator_label("/usr/bin/retroarch"), Some("RetroArch"));
+        assert_eq!(super::emulator_label("pcsx2-qt.exe"), Some("PCSX2"));
+        assert_eq!(super::emulator_label("cs2.exe"), None);
+        assert_eq!(super::emulator_title("Super Mario Galaxy - Dolphin", "Dolphin").as_deref(), Some("Super Mario Galaxy"));
+        assert_eq!(super::emulator_title("Dolphin - Super Mario Galaxy", "Dolphin").as_deref(), Some("Super Mario Galaxy"));
+        assert_eq!(super::emulator_title("Metroid Dread [Ryujinx]", "Ryujinx").as_deref(), Some("Metroid Dread"));
+        assert_eq!(super::emulator_title("RetroArch 1.17.0", "RetroArch"), None);
+        assert_eq!(super::emulator_title("Dolphin", "Dolphin"), None);
+        assert_eq!(super::emulator_title("", "Dolphin"), None);
+    }
+
+    #[test]
+    fn indie_engine_folders_are_detected_without_stores() {
+        let root = std::env::temp_dir().join(format!("nitroclip-games-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        // Unity game in a folder whose exe is two levels down.
+        let unity = root.join("My Indie Game");
+        std::fs::create_dir_all(unity.join("Binaries/Win64")).unwrap();
+        std::fs::write(unity.join("UnityPlayer.dll"), b"x").unwrap();
+        std::fs::write(unity.join("Binaries/Win64/MyGame.exe"), b"x").unwrap();
+        assert_eq!(super::indie_engine_name("MyGame.exe", &unity.join("Binaries/Win64/MyGame.exe")).as_deref(), Some("My Indie Game"));
+        // Godot game with a .pck beside its executable.
+        let godot = root.join("Godot Adventure (64-bit)");
+        std::fs::create_dir_all(&godot).unwrap();
+        std::fs::write(godot.join("game.pck"), b"x").unwrap();
+        std::fs::write(godot.join("game.x86_64"), b"x").unwrap();
+        assert_eq!(super::indie_engine_name("game.x86_64", &godot.join("game.x86_64")).as_deref(), Some("Godot Adventure"));
+        // GameMaker game with data.win.
+        let gm = root.join("Tiny Quest");
+        std::fs::create_dir_all(&gm).unwrap();
+        std::fs::write(gm.join("data.win"), b"x").unwrap();
+        assert_eq!(super::indie_engine_name("TinyQuest.exe", &gm.join("TinyQuest.exe")).as_deref(), Some("Tiny Quest"));
+        // An ordinary folder without engine markers isn't a game.
+        let plain = root.join("Not a game");
+        std::fs::create_dir_all(&plain).unwrap();
+        assert_eq!(super::indie_engine_name("tool.exe", &plain.join("tool.exe")), None);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn itch_games_folder_names_a_game() {
+        let p = Path::new("/home/player/.local/share/itch/apps/Celeste/Celeste.x86_64");
+        // Linux path parsing still finds the itch apps folder on every OS.
+        let mut parts: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().into_owned()).collect();
+        let i = parts.iter().position(|x| x.eq_ignore_ascii_case("itch")).unwrap();
+        assert_eq!(parts.get(i + 2).map(String::as_str), Some("Celeste"));
+        parts.clear();
+    }
+
 }

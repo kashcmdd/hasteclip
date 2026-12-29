@@ -136,6 +136,9 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - App/crate/binary renamed to `nitroclip` (`nitroclip.exe`); startup entries and Velopack shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default (`upstream-cloud`), shrinking the default build.
 - License gate: only terminal server refusals (invalid/revoked/expired key, device limit/mismatch, blacklist) lock; rate limits, gateway/5xx and malformed replies retry; server-signed 7-day offline lease (Ed25519 pinned host key, bound to key hash/device/license expiry, with a persisted seen_at high-water mark against clock rollback) after a successful check; invalid lease data is logged and ignored without blocking online sign-in; heartbeat failures auto-renew the saved key; capture/buffer is kept when the gate rechecks; key stored in Windows Credential Manager / OS keychain where available; deviceId sent as a salted hash. Settings → About shows License status (expires, last verified, offline grace) with Retry now.
 - Smart clip pipeline: `scripts/smart_clip/smart_clip.py` runs a local faster-whisper transcript, auto title, WebVTT/SRT captions, titled 1280x720 thumbnail, Clips upload (clip, thumbnail, captions and transcript) and Discord report embed; the Clips service stores/serves captions and shows a caption track plus transcript on the share page.
+- Per-game recording profiles: Settings → Video → Profiles sets a game's own FPS, resolution, bitrate and microphone/desktop audio mix; overrides start with the game (a replay-buffer-only capture restarts with the new profile when the game changes). Game detection now recognises emulators (Dolphin, RetroArch, PCSX2, RPCS3, DuckStation, PPSSPP, Cemu, Ryujinx, yuzu, Citra/Lime3DS, mGBA, melonDS and others, taking the game from the window title when present), indie engine folders (Unity/Godot/GameMaker/RPG Maker/Love2D), itch.io apps and `Games` folders.
+- Rich Discord embeds from the app: set a Discord webhook in Settings → App (stored as a secret, never logged) to post title, preview picture, game, length and share link from Share to Nitro, optionally automatically after an upload. Uses Discord's channel webhook API with mentions disabled.
+- Update reliability: release manifests carry signed asset sizes and signed release notes; the update prompt shows What's new and offers Skip this version (with Offer again in Settings). Downloads resume via HTTP Range and verify the signed size and SHA-256. Signed channel pointers support rollout percentages (`channel-pointer.sh --rollout N`), expiry refresh, revocation and rollback. A version that crashes during its first-launch health window is marked bad and the app offers the previous signed release to restore. Release keys have a custody/rotation guide (`docs/release-keys.md`) and offline rehearsal script (`scripts/rehearse-key-rotation.sh`); Windows Authenticode signing is verified when `VPK_SIGN_PARAMS` is set, and the release workflow builds Linux and macOS artifacts alongside Windows through the same signed-manifest verification and channel pointer publication.
 - Signed update channel pointers: `nitrocmd.app/updates` serves signed `stable`/`beta` pointers (with `-linux`/`-macos` platform variants and `.sig`) from the repo's `updates` branch via a nitrocmd Pages Function. Pointers carry a monotonic `seq`, required `expires_at`, `revoked` versions, platform-aware assets and hashes; updaters verify signature/channel/expiry/seq/asset hashes, keep the highest seq seen, cache ETag/304 responses, support rollback for revoked installs, ignore releases without their platform asset, and fall back to the signed GitHub release list when a pointer is unreachable. `scripts/channel-pointer.sh <stable|beta> <version> [--revoke V]` (and `refresh`) publishes them, `scripts/verify-release.sh` verifies local/remote releases and live pointers, and the release workflow now verifies and publishes pointers in the protected release environment.
 - Recovery and library banners: fixed the banner row stretching to the full window height (which hid the library and left its buttons floating mid-window); the actions now stay beside the notice, or under it in a narrow window, and the banner stays compact.
 - Upgrade migration: copies only settings (with paths rewritten), background, sounds/links/voice samples in the background, and removes the old plaintext `hasteclip/license.json`; caches, thumbnails, proxies, updates and old account/share token files are skipped.
@@ -165,11 +168,17 @@ from pathlib import Path
 out, version, channel = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
 skip = {"NitroClip-release.json", "NitroClip-release.json.sig"}
 assets = {}
+sizes = {}
 for p in sorted(out.iterdir()):
     if p.is_file() and p.name not in skip:
-        assets[p.name] = hashlib.sha256(p.read_bytes()).hexdigest()
+        data = p.read_bytes()
+        assets[p.name] = hashlib.sha256(data).hexdigest()
+        sizes[p.name] = len(data)
 created_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-(out / "NitroClip-release.json").write_text(json.dumps({"version": version, "created_at": created_at, "channel": channel, "assets": assets}, sort_keys=True, separators=(",", ":")))
+notes_path = out / "NITRO_RELEASE_NOTES.txt"
+notes = notes_path.read_text(encoding="utf-8", errors="replace")[:16000] if notes_path.is_file() else ""
+manifest = {"version": version, "created_at": created_at, "channel": channel, "assets": assets, "sizes": sizes, "notes": notes}
+(out / "NitroClip-release.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
 PYSIGN
 SIGN_KEY="${NITRO_SIGNING_KEY:-$HOME/.config/nitroclip/release-signing.pem}"
 if [ ! -f "$SIGN_KEY" ]; then echo "Missing release signing key: $SIGN_KEY" >&2; exit 1; fi

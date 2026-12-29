@@ -3,7 +3,7 @@
 # with the same trusted Ed25519 keys built into the app.
 #
 # Usage:
-#   scripts/verify-release.sh <version> [--channel stable|beta] --local-dir DIR
+#   scripts/verify-release.sh <version> [--channel stable|beta] --local-dir DIR [--require-platforms windows,linux,macos]
 #   scripts/verify-release.sh <version> [--channel stable|beta] --remote [--latest]
 #   scripts/verify-release.sh --pointer stable|beta [--platform windows|linux|macos] [--version VERSION]
 set -euo pipefail
@@ -21,6 +21,7 @@ platform="windows"
 version=""
 channel=""
 local_dir=""
+require_platforms="windows"
 remote=0
 latest=0
 while [ $# -gt 0 ]; do
@@ -30,6 +31,7 @@ while [ $# -gt 0 ]; do
     --version) version="${2:?--version needs a version}"; shift 2 ;;
     --channel) channel="${2:?--channel needs stable or beta}"; shift 2 ;;
     --local-dir) local_dir="${2:?--local-dir needs a directory}"; shift 2 ;;
+    --require-platforms) require_platforms="${2:?--require-platforms needs windows,linux,macos}"; shift 2 ;;
     --remote) remote=1; shift ;;
     --latest) latest=1; shift ;;
     -h|--help) sed -n '2,10p' "$0"; exit 0 ;;
@@ -87,7 +89,7 @@ TAG="v$version"
 
 if [ -n "$local_dir" ]; then
   [ "$remote" -eq 0 ] || { echo "verify-release: choose --local-dir or --remote" >&2; exit 2; }
-  args=(--manifest "$local_dir/NitroClip-release.json" --signature "$local_dir/NitroClip-release.json.sig" --expect-version "$version" --assets-dir "$local_dir")
+  args=(--manifest "$local_dir/NitroClip-release.json" --signature "$local_dir/NitroClip-release.json.sig" --expect-version "$version" --assets-dir "$local_dir" --require-platforms "$require_platforms")
   [ -n "$channel" ] && args+=(--expect-channel "$channel")
   python3 "$PY" "${args[@]}"
   exit 0

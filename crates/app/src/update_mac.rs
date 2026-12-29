@@ -25,14 +25,12 @@
 //! straight from the disk image.
 
 use std::ffi::CString;
-use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
 
 const ZIP: &str = "NitroClip-mac-arm64.zip";
 /// What the new app's signature must say: our identifier, our certificate
@@ -94,35 +92,60 @@ fn signed_by_us(app: &Path) -> bool {
 /// A release with a macOS app.
 pub struct Release {
     pub version: String,
+    pub notes: String,
     zip: String,
     sha256: String,
+    size: Option<u64>,
 }
 
 /// The newest release for `channel` that has a macOS app, if an update is due.
 /// The signed platform pointer names the release and its asset hashes; the zip
 /// comes from that release on GitHub and must also pass the code-signature
 /// check in [`download`]. A missing zip for this platform is "nothing for us".
+/// When the last update crashed on launch, the signed previous release is
+/// offered as a rollback.
 pub fn check(current: &str, channel: crate::settings::UpdateChannel) -> Result<Option<Release>> {
+    if let Some(manifest) = crate::update_sign::recovery_manifest(current).map_err(|e| anyhow::anyhow!(e))?
+        && manifest.version != current
+    {
+        log::info!("update: recovering from a bad update by restoring {}", manifest.version);
+        return make_release(&manifest, current);
+    }
     let platform = crate::update_sign::current_platform();
     let manifest = match crate::update_sign::channel_manifest_opt(channel, platform, ZIP).map_err(|e| anyhow::anyhow!(e))? {
         Some(manifest) => manifest,
         None => return Ok(None),
     };
-    release_from(&manifest, current)
-}
-
-/// Decide from a verified manifest whether this macOS build should install
-/// something. A manifest with no macOS zip is simply not for macOS.
-fn release_from(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
-    if crate::update_sign::update_due(manifest, current).map_err(|e| anyhow::anyhow!(e))?.is_none() {
+    let pointer = crate::update_sign::pointer_name(channel, platform);
+    if crate::update_sign::update_due_state(&manifest, current, &pointer).map_err(|e| anyhow::anyhow!(e))?.is_none() {
         return Ok(None);
     }
+    make_release(&manifest, current)
+}
+
+fn make_release(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
     let Some(sha256) = manifest.assets.get(ZIP).cloned() else {
         log::debug!("update: release {} has no macOS app; staying on {}", manifest.version, current);
         return Ok(None);
     };
     let zip = crate::update_sign::release_asset_url(&manifest.version, ZIP);
-    Ok(Some(Release { version: manifest.version.clone(), zip, sha256 }))
+    Ok(Some(Release {
+        version: manifest.version.clone(),
+        notes: manifest.notes.clone(),
+        zip,
+        sha256,
+        size: crate::update_sign::expected_size(manifest, ZIP),
+    }))
+}
+
+/// Decide from a verified manifest whether this macOS build should install
+/// something. A manifest with no macOS zip is simply not for macOS.
+#[cfg(test)]
+fn release_from(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
+    if crate::update_sign::update_due(manifest, current).map_err(|e| anyhow::anyhow!(e))?.is_none() {
+        return Ok(None);
+    }
+    make_release(manifest, current)
 }
 /// Where a downloaded update waits: in HasteClip's cache folder when that's
 /// on the app's disk, as the update is moved into place and a move can't
@@ -138,43 +161,27 @@ fn staging(app: &Path) -> Option<PathBuf> {
 }
 
 /// Download `release` for `app`, check it, unzip it and check its
-/// signature. `progress` gets 0–100. Returns the new app.
+/// signature. An interrupted download leaves a `.part` file and resumes from
+/// it next time. `progress` gets 0–100. Returns the new app.
 pub fn download(release: &Release, app: &Path, mut progress: impl FnMut(u8)) -> Result<PathBuf> {
     let staging = staging(app).context("the app has no folder")?;
-    let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).with_context(|| format!("can't write to {}", staging.display()))?;
-
-    let expected = release.sha256.to_ascii_lowercase();
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("the signed release manifest's checksum is malformed");
-    }
-
-    let mut response = ureq::get(&release.zip).header("User-Agent", "NitroClip-updater").call()?;
-    let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    let mut body = response.body_mut().with_config().limit(1 << 30).reader();
     let zip = staging.join(ZIP);
-    let mut file = std::fs::File::create(&zip)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    let mut got = 0u64;
-    loop {
-        let n = body.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        std::io::Write::write_all(&mut file, &buf[..n])?;
-        hasher.update(&buf[..n]);
-        got += n as u64;
-        if let Some(total) = total.filter(|t| *t > 0) {
-            progress((got * 100 / total).min(100) as u8);
+    let keep = crate::update_fetch::partial_path(&zip);
+    if let Ok(entries) = std::fs::read_dir(&staging) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path != keep {
+                let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            }
         }
     }
-    drop(file);
-    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if actual != expected {
-        let _ = std::fs::remove_dir_all(&staging);
-        bail!("the download was damaged (its checksum doesn't match)");
-    }
+    crate::update_fetch::download(&release.zip, &zip, &release.sha256, release.size, |got, total| {
+        if let Some(pct) = (total > 0).then(|| (got * 100 / total).min(100) as u8) {
+            progress(pct);
+        }
+    })
+    .map_err(|e| anyhow::anyhow!(e))?;
 
     // `ditto` keeps the app's signature and permissions as it unzips (a
     // plain unzip can lose them). Unzipped aside, then renamed: an update
@@ -217,6 +224,13 @@ fn bundle_version(app: &Path) -> Option<String> {
     out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_owned()).filter(|v| !v.is_empty())
 }
 
+/// Throw away a downloaded update the user chose to skip.
+pub fn discard_pending(app: &Path) {
+    if let Some(staging) = staging(app) {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+}
+
 /// At launch, before anything else: an update downloaded last time but
 /// never put in place goes in now, and the new version starts in our place.
 /// Returns true when it did (the caller exits).
@@ -224,6 +238,7 @@ pub fn apply_pending_at_launch() -> bool {
     let Some(app) = install_dir() else { return false };
     let Some((ready, version)) = pending(&app) else { return false };
     log::info!("installing version {version}, downloaded last time");
+    crate::update_sign::pending_update(&version, env!("CARGO_PKG_VERSION"));
     match apply(&ready, &app, true) {
         Ok(()) => true,
         Err(e) => {

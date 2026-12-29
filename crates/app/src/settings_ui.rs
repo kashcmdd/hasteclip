@@ -87,7 +87,7 @@ impl Pane {
     fn groups(self) -> &'static [&'static str] {
         match self {
             Pane::Clipping => &["Clipping", "Saved sound", "Voice"],
-            Pane::Video => &["Video", "Motion", "File", "Capture"],
+            Pane::Video => &["Video", "Motion", "File", "Capture", "Profiles"],
             Pane::Streaming => &["Streaming"],
             Pane::Clips => &["Clips", "Screenshots"],
             Pane::Shortcuts => &["Shortcuts"],
@@ -96,6 +96,13 @@ impl Pane {
             Pane::App => &["App", "About"],
         }
     }
+}
+
+/// A game profile open in the edit dialog.
+pub(crate) struct ProfileEdit {
+    pub game: String,
+    pub draft: settings::GameProfile,
+    pub is_new: bool,
 }
 
 /// A group's rows, filtered by the search: each row says its words, and the
@@ -119,6 +126,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Motion" => f.shows(FPS_WORDS) || capture::frame_blending() && f.shows(BLEND_WORDS),
         "File" => f.shows(CODEC_WORDS) || f.shows(QUALITY_WORDS) || f.shows(ENCODER_WORDS) || f.shows(FORMAT_WORDS),
         "Capture" => SCREEN_CAPTURE && f.shows(SCREEN_CAPTURE_WORDS),
+        "Profiles" => f.shows(&["profiles", "profile", "per-game", "per game", "game settings", "game recording", "overrides", "audio mix"]),
         "Streaming" => capture::STREAMING && f.shows(STREAM_WORDS),
         "Clips" => f.shows(&["clips folder", "location", "directory", "folder per game", "delete", "trash", "permanently", "output", "recycle", "bin"]),
         "Screenshots" => capture::SCREENSHOTS && f.shows(&["screenshots", "take a screenshot", "shortcut", "hotkey", "format", "png", "jpg", "jpeg", "copy", "clipboard", "paste", "keyboard"]),
@@ -289,6 +297,7 @@ impl App {
             "Motion" => self.motion_group(ui, f),
             "File" => self.file_group(ui, f),
             "Capture" => self.capture_group(ui, f),
+            "Profiles" => self.profiles_group(ui, f),
             "Streaming" => self.streaming_group(ui, f),
             "Clips" => self.clips_group(ui, f),
             "Screenshots" => self.screenshots_group(ui, f),
@@ -606,6 +615,236 @@ impl App {
     /// unless shown), on or off, and what it's sent (its own size, frame
     /// rate and bitrate: Twitch takes less than YouTube), then adding one.
     /// Locked while live: what the stream was started with stays.
+    /// Per-game recording profiles: overrides for resolution, frame rate,
+    /// bitrate and the audio mix, applied when capture starts with that game
+    /// detected.
+    fn profiles_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
+        if !f.shows(&["profiles", "profile", "per-game", "per game", "game settings", "game recording", "overrides", "audio mix", "fps", "bitrate", "resolution", "mic", "desktop"]) {
+            return;
+        }
+        let mut profiles: Vec<(String, settings::GameProfile)> = self.settings.game_profiles.iter().map(|(k, p)| (k.clone(), p.clone())).collect();
+        profiles.sort_by_key(|(k, _)| k.to_lowercase());
+        let mut games = self.profile_games();
+        games.sort_by_key(|g| g.to_lowercase());
+        games.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+        if self.profile_add_game.is_empty() || !games.iter().any(|g| g.eq_ignore_ascii_case(&self.profile_add_game)) {
+            self.profile_add_game = games.first().cloned().unwrap_or_default();
+        }
+        let mut chosen_game = self.profile_add_game.clone();
+        let mut open: Option<(String, settings::GameProfile, bool)> = None;
+        let mut remove: Option<String> = None;
+        ui_kit::list(ui, "game_profiles", |l| {
+            if profiles.is_empty() {
+                l.row(
+                    Row::new("Per-game profiles")
+                        .tip("Per-game profiles", "Give a game its own resolution, frame rate, bitrate and audio mix. The profile applies the next time clipping or recording starts while that game is detected; the master clip stays untouched.")
+                        .note("No game profiles yet. Add one to use its own video or audio settings for that game."),
+                    |_| {},
+                );
+            }
+            for (name, profile) in &profiles {
+                l.row(Row::new(name).note(profile.summary()), |ui| {
+                    if Btn::ghost("Edit").small().show(ui).clicked() {
+                        open = Some((name.clone(), profile.clone(), false));
+                    }
+                    if Btn::new(Kind::DangerText, "Remove").small().tip("Remove this game's profile").show(ui).clicked() {
+                        remove = Some(name.clone());
+                    }
+                });
+            }
+            if !games.is_empty() {
+                let current_has = self.settings.game_profile(&chosen_game).is_some();
+                let note = format!("Overrides apply when clipping or recording starts with {} detected", chosen_game);
+                l.row(Row::new("Add a game profile").tip("Add a game profile", "Choose a game from your library or the game detected now, then set the resolution, frame rate, bitrate and/or audio mix for it.").note(note), |ui| {
+                    let choices = games.iter().map(|g| Choice::new(g.clone())).collect();
+                    let field = ChoiceField { id: "game_profile_pick", choices, custom: None, width: 180.0 };
+                    let now = games.iter().position(|g| g.eq_ignore_ascii_case(&chosen_game)).or(Some(0));
+                    if let Some(Chosen::Choice(i)) = field.show(ui, now, 0)
+                        && let Some(game) = games.get(i)
+                    {
+                        chosen_game = game.clone();
+                    }
+                    let label = if current_has { "Edit profile" } else { "Add profile" };
+                    if Btn::normal(label).small().show(ui).clicked() {
+                        let existing = self.settings.game_profile(&chosen_game).cloned();
+                        let is_new = existing.is_none();
+                        open = Some((chosen_game.clone(), existing.unwrap_or_default(), is_new));
+                    }
+                });
+            } else {
+                l.row(Row::new("Add a game profile").note("Save a clip or start a game, then come back here to choose it."), |_| {});
+            }
+        });
+        self.profile_add_game = chosen_game;
+        if let Some((game, draft, is_new)) = open {
+            self.profile_edit = Some(ProfileEdit { game, draft, is_new });
+        }
+        if let Some(name) = remove {
+            self.settings.remove_game_profile(&name);
+        }
+    }
+
+    /// Games offered for a profile: library folders, detected game, and any
+    /// existing profile keys.
+    fn profile_games(&self) -> Vec<String> {
+        let mut games: Vec<String> = Vec::new();
+        for clip in &self.clips {
+            if let Some(folder) = clip.folder.as_deref().filter(|f| *f != crate::clips::DESKTOP)
+                && !games.iter().any(|g| g.eq_ignore_ascii_case(folder))
+            {
+                games.push(folder.to_owned());
+            }
+        }
+        if let Some((_, game)) = self.games.focused()
+            && !games.iter().any(|g| g.eq_ignore_ascii_case(&game.name))
+        {
+            games.push(game.name);
+        }
+        for key in self.settings.game_profiles.keys() {
+            if !games.iter().any(|g| g.eq_ignore_ascii_case(key)) {
+                games.push(key.clone());
+            }
+        }
+        games
+    }
+
+    /// The game-profile edit dialog, opened from Settings → Video → Profiles.
+    pub(crate) fn profile_dialog(&mut self, ctx: &egui::Context) {
+        let Some(mut edit) = self.profile_edit.take() else { return };
+        // Starting audio values come from the current sources so turning an
+        // override on doesn't unexpectedly jump a mixed level.
+        let (mic_db, desktop_db, mic_muted, desktop_muted) = self.default_audio_mix();
+        let mut save = false;
+        let mut cancel = false;
+        let modal = ui_kit::dialog(ctx, "game_profile_edit", 500.0, |ui| {
+            let p = theme::pal(ui);
+            ui_kit::dialog_title(ui, &format!("{} profile", edit.game));
+            ui_kit::dialog_text(ui, "Overrides apply the next time clipping or recording starts while this game is detected. Leave a setting on Default to keep the global value.");
+            ui.add_space(8.0);
+            let row = |label: &str, ui: &mut egui::Ui, f: &mut dyn FnMut(&mut egui::Ui)| {
+                ui.horizontal(|ui| {
+                    ui.add_sized([150.0, 24.0], egui::Label::new(theme::text(label, 13.5, W::Medium).color(p.text)));
+                    f(ui);
+                });
+                ui.add_space(4.0);
+            };
+            row("Frame rate", ui, &mut |ui| {
+                option_number_choice(ui, "profile_fps", &mut edit.draft.fps, &[30, 60, 90, 120, 144, 165, 240], "fps", 10..=480, "Any frame rate from 10 to 480");
+            });
+            row("Resolution", ui, &mut |ui| {
+                let mut current = edit.draft.resolution;
+                let choices: Vec<Choice> = std::iter::once(Choice::new("Default"))
+                    .chain(OutputResolution::PRESETS.iter().map(|r| Choice::new(r.label()).note(r.note())))
+                    .collect();
+                let now = match current {
+                    None => Some(0),
+                    Some(r) if r.exact().is_none() && OutputResolution::PRESETS.iter().any(|p| p.short_side() == r.short_side()) => {
+                        OutputResolution::PRESETS.iter().position(|p| p.short_side() == r.short_side()).map(|i| i + 1)
+                    }
+                    Some(_) => None,
+                };
+                let number = current.map_or(1080, |r| r.short_side().unwrap_or(1080));
+                let field = ChoiceField {
+                    id: "profile_resolution",
+                    choices,
+                    custom: Some(ui_kit::Custom { unit: "p", range: 144..=4320, note: "any short side" }),
+                    width: 150.0,
+                };
+                if let Some(chosen) = field.show(ui, now, number) {
+                    current = match chosen {
+                        Chosen::Choice(0) => None,
+                        Chosen::Choice(i) => OutputResolution::PRESETS.get(i - 1).copied(),
+                        Chosen::Number(h) => Some(OutputResolution::Custom(h)),
+                    };
+                    edit.draft.resolution = current;
+                }
+            });
+            row("Bitrate", ui, &mut |ui| {
+                option_number_choice(ui, "profile_bitrate", &mut edit.draft.bitrate_mbps, &[4, 8, 12, 20, 30, 40, 60, 80, 100], "Mbps", 1..=300, "Any bitrate from 1 to 300 Mbps");
+            });
+            row("Override audio mix", ui, &mut |ui| {
+                let mut on = edit.draft.audio.is_some();
+                if ui_kit::switch(ui, &mut on).changed() {
+                    edit.draft.audio = on.then_some(settings::GameAudioMix { mic_db, desktop_db, mic_muted, desktop_muted });
+                }
+            });
+            if let Some(audio) = edit.draft.audio.as_mut() {
+                row("Microphone", ui, &mut |ui| {
+                    let field = ValueField {
+                        id: egui::Id::new("profile_mic_db"),
+                        value: f64::from(audio.mic_db),
+                        decimals: 1,
+                        range: -30.0..=30.0,
+                        unit: "dB",
+                        width: 82.0,
+                        hint: "Microphone volume for this game, in dB",
+                        presets: [(-12.0, "Quieter"), (-6.0, "Soft"), (0.0, "Unchanged"), (6.0, "Loud")].iter().map(|(v, n)| Preset::new(*n, *v)).collect(),
+                    };
+                    if let Some(v) = field.show(ui) {
+                        audio.mic_db = v as f32;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(theme::text("Mute", 12.5, W::Regular).color(p.text3));
+                    ui_kit::switch(ui, &mut audio.mic_muted);
+                });
+                row("Desktop and other audio", ui, &mut |ui| {
+                    let field = ValueField {
+                        id: egui::Id::new("profile_desktop_db"),
+                        value: f64::from(audio.desktop_db),
+                        decimals: 1,
+                        range: -30.0..=30.0,
+                        unit: "dB",
+                        width: 82.0,
+                        hint: "Desktop and other audio volume for this game, in dB",
+                        presets: [(-12.0, "Quieter"), (-6.0, "Soft"), (0.0, "Unchanged"), (6.0, "Loud")].iter().map(|(v, n)| Preset::new(*n, *v)).collect(),
+                    };
+                    if let Some(v) = field.show(ui) {
+                        audio.desktop_db = v as f32;
+                    }
+                    ui.add_space(8.0);
+                    ui.label(theme::text("Mute", 12.5, W::Regular).color(p.text3));
+                    ui_kit::switch(ui, &mut audio.desktop_muted);
+                });
+            }
+            ui.add_space(6.0);
+            ui_kit::dialog_buttons(ui, |ui| {
+                if Btn::primary("Save").show(ui).clicked() {
+                    save = true;
+                }
+                if ui.add(ui_kit::button("Cancel", false)).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if modal.dismissed() {
+            cancel = true;
+        }
+        if save {
+            if !edit.is_new && edit.draft.is_empty() {
+                self.settings.remove_game_profile(&edit.game);
+            } else {
+                self.settings.set_game_profile(&edit.game, edit.draft.clone());
+            }
+        } else if !cancel {
+            self.profile_edit = Some(edit);
+        }
+    }
+
+    fn default_audio_mix(&self) -> (f32, f32, bool, bool) {
+        let mut mic = (0.0f32, false);
+        let mut other = (0.0f32, false);
+        for s in &self.settings.audio_sources {
+            if matches!(s.kind, settings::SourceKind::Microphone { .. }) {
+                mic = (s.volume_db, s.muted);
+                break;
+            }
+        }
+        if let Some(s) = self.settings.audio_sources.iter().find(|s| !matches!(s.kind, settings::SourceKind::Microphone { .. })) {
+            other = (s.volume_db, s.muted);
+        }
+        (mic.0, other.0, mic.1, other.1)
+    }
+
     fn streaming_group(&mut self, ui: &mut egui::Ui, f: &Filter) {
         let live = self.rec_state.streaming;
         let lock = live.then(|| "End the stream to change this".to_owned());
@@ -1393,6 +1632,26 @@ impl App {
                 });
                 l.row(Row::new("Vertical 9:16 share copy").tip("Vertical 9:16 share copy", "Centre-crop the browser share copy to vertical 9:16 for TikTok/Shorts. The master clip stays untouched; your Discord/cloud links keep their normal shape."), |ui| ui_kit::switch(ui, &mut self.settings.nitro_share_vertical));
             }
+            if f.shows(&["discord webhook", "webhook", "discord embed", "post to discord", "sharing"]) {
+                let mut draft = self.webhook_draft.clone().unwrap_or_else(|| crate::discord_webhook::url(&self.settings));
+                let note = self.webhook_status.clone().unwrap_or_else(|| {
+                    "Rich clip embeds from the Share dialog; the webhook URL is a secret kept in the OS credential store".to_owned()
+                });
+                l.row(Row::new("Discord webhook").tip("Discord webhook", "Paste a Discord channel webhook URL to post rich clip embeds (title, preview picture, game, length and share link) from the Share dialog. Stored as a secret and never logged.").note(note), |ui| {
+                    let out = ui_kit::text_field(ui, &mut draft, "https://discord.com/api/webhooks/…");
+                    if Btn::normal("Save").small().show(ui).clicked() || (out.response.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+                        match crate::discord_webhook::set_url(&mut self.settings, &draft) {
+                            Ok(()) => {
+                                self.webhook_draft = Some(draft.trim().to_owned());
+                                self.webhook_status = Some(if draft.trim().is_empty() { "Webhook cleared".to_owned() } else { "Webhook saved".to_owned() });
+                            }
+                            Err(e) => self.webhook_status = Some(e),
+                        }
+                    }
+                });
+                self.webhook_draft = Some(draft);
+                l.row(Row::new("Post to Discord on share").tip("Post to Discord on share", "Automatically post a rich embed after a clip is uploaded with Share to Nitro. The Share dialog also has a Post to Discord button for existing links."), |ui| ui_kit::switch(ui, &mut self.settings.discord_webhook_auto));
+            }
         });
         if ui_kit::take_row_go(ui.ctx(), "Background contrast")
             && let Some(s) = crate::background::suggested_dim(ui.ctx(), &self.settings.background_image)
@@ -1436,6 +1695,9 @@ impl App {
                             if Btn::normal("Restart now").small().tip("Restart into the new version").locked(busy).show(ui).clicked() && self.updater.install_on_exit(true) {
                                 self.quit(ui.ctx());
                             }
+                            if Btn::ghost("Skip this version").small().tip("Don't offer this version again; the downloaded update is discarded").show(ui).clicked() {
+                                self.updater.skip_ready();
+                            }
                         }
                         Status::Unavailable => {}
                         _ => {
@@ -1446,6 +1708,20 @@ impl App {
                         }
                     }
                 });
+                if let Some(notes) = self.updater.notes() {
+                    let notes = notes.trim();
+                    if !notes.is_empty() {
+                        let shown: String = notes.chars().take(1400).collect();
+                        l.row(Row::new("What's new").note(shown), |_| {});
+                    }
+                }
+                if let Some(version) = self.updater.skipped_version() {
+                    l.row(Row::new("Skipped update").note(format!("Version {version} won't be offered again.")), |ui| {
+                        if Btn::normal("Offer again").small().tip("Forget the skipped version and check for updates now").show(ui).clicked() {
+                            self.updater.unskip();
+                        }
+                    });
+                }
                 l.row(Row::new("Update automatically"), |ui| ui_kit::switch(ui, &mut self.settings.auto_update));
                 let channel = self.settings.update_channel;
                 l.row(
@@ -1910,6 +2186,41 @@ impl App {
 }
 
 const CONFIRM_DELETE_PERMANENT: &str = "settings_confirm_delete_permanently";
+
+/// An optional number as a menu choice: Default, common presets, or a typed
+/// number of your own (the app's Inputs guide).
+fn option_number_choice(
+    ui: &mut egui::Ui,
+    id: &str,
+    value: &mut Option<u32>,
+    presets: &[u32],
+    unit: &str,
+    range: std::ops::RangeInclusive<u32>,
+    hint: &str,
+) {
+    let choices: Vec<Choice> = std::iter::once(Choice::new("Default"))
+        .chain(presets.iter().map(|v| Choice::new(format!("{v} {unit}"))))
+        .chain(std::iter::once(Choice::new("Custom…").note(hint)))
+        .collect();
+    let now = match *value {
+        None => Some(0),
+        Some(v) => presets.iter().position(|p| *p == v).map(|i| i + 1),
+    };
+    let number = value.unwrap_or_else(|| presets.first().copied().unwrap_or(*range.start()));
+    let field = ChoiceField {
+        id,
+        choices,
+        custom: Some(ui_kit::Custom { unit, range, note: hint }),
+        width: 140.0,
+    };
+    if let Some(chosen) = field.show(ui, now, number) {
+        *value = match chosen {
+            Chosen::Choice(0) => None,
+            Chosen::Choice(i) => presets.get(i - 1).copied(),
+            Chosen::Number(n) => Some(n),
+        };
+    }
+}
 
 fn sample_words(n: usize) -> String {
     if n == 1 { "1 sample".to_owned() } else { format!("{n} samples") }

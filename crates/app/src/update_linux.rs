@@ -12,12 +12,10 @@
 //!
 //! A development build (run from `target/`) has nothing to update.
 
-use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use anyhow::{Context, Result, bail};
-use sha2::{Digest, Sha256};
 
 const TARBALL: &str = "NitroClip-linux-x64.tar.gz";
 
@@ -52,75 +50,89 @@ pub fn writable(dir: &Path) -> bool {
 /// A release with a Linux tarball.
 pub struct Release {
     pub version: String,
+    pub notes: String,
     tarball: String,
     sha256: String,
+    size: Option<u64>,
 }
 
 /// The newest release for `channel` that has a Linux tarball, if an update is
 /// due. The signed platform pointer names the release and its asset hashes;
 /// the tarball comes from that release on GitHub. A missing tarball for this
-/// platform is "nothing for us", not an error.
+/// platform is "nothing for us", not an error. When the last update crashed
+/// on launch, the signed previous release is offered as a rollback.
 pub fn check(current: &str, channel: crate::settings::UpdateChannel) -> Result<Option<Release>> {
+    if let Some(manifest) = crate::update_sign::recovery_manifest(current).map_err(|e| anyhow::anyhow!(e))?
+        && manifest.version != current
+    {
+        log::info!("update: recovering from a bad update by restoring {}", manifest.version);
+        return release_from_forced(&manifest, current);
+    }
     let platform = crate::update_sign::current_platform();
     let manifest = match crate::update_sign::channel_manifest_opt(channel, platform, TARBALL).map_err(|e| anyhow::anyhow!(e))? {
         Some(manifest) => manifest,
         None => return Ok(None),
     };
-    release_from(&manifest, current)
-}
-
-/// Decide from a verified manifest whether this Linux build should install
-/// something. A manifest with no tarball is simply not for Linux.
-fn release_from(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
-    if crate::update_sign::update_due(manifest, current).map_err(|e| anyhow::anyhow!(e))?.is_none() {
+    let pointer = crate::update_sign::pointer_name(channel, platform);
+    if crate::update_sign::update_due_state(&manifest, current, &pointer).map_err(|e| anyhow::anyhow!(e))?.is_none() {
         return Ok(None);
     }
+    make_release(&manifest, current)
+}
+
+fn release_from_forced(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
+    make_release(manifest, current)
+}
+
+fn make_release(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
     let Some(sha256) = manifest.assets.get(TARBALL).cloned() else {
         log::debug!("update: release {} has no Linux tarball; staying on {}", manifest.version, current);
         return Ok(None);
     };
     let tarball = crate::update_sign::release_asset_url(&manifest.version, TARBALL);
-    Ok(Some(Release { version: manifest.version.clone(), tarball, sha256 }))
+    Ok(Some(Release {
+        version: manifest.version.clone(),
+        notes: manifest.notes.clone(),
+        tarball,
+        sha256,
+        size: crate::update_sign::expected_size(manifest, TARBALL),
+    }))
+}
+
+/// Decide from a verified manifest whether this Linux build should install
+/// something. A manifest with no tarball is simply not for Linux.
+#[cfg(test)]
+fn release_from(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
+    if crate::update_sign::update_due(manifest, current).map_err(|e| anyhow::anyhow!(e))?.is_none() {
+        return Ok(None);
+    }
+    make_release(manifest, current)
 }
 /// Download `release` beside the install folder and unpack it there, checked
-/// against its checksum. `progress` gets 0–100. Returns the unpacked folder.
+/// against its checksum. An interrupted download leaves a `.part` file and
+/// resumes from it next time. `progress` gets 0–100. Returns the unpacked
+/// folder.
 pub fn download(release: &Release, dir: &Path, mut progress: impl FnMut(u8)) -> Result<PathBuf> {
     let parent = dir.parent().context("the app's folder has no parent")?;
     let staging = parent.join(".nitroclip-update");
-    let _ = std::fs::remove_dir_all(&staging);
     std::fs::create_dir_all(&staging).context("can't write next to the app's folder")?;
-
-    let expected = release.sha256.to_ascii_lowercase();
-    if expected.len() != 64 || !expected.bytes().all(|b| b.is_ascii_hexdigit()) {
-        bail!("the signed release manifest's checksum is malformed");
-    }
-
-    let mut response = ureq::get(&release.tarball).header("User-Agent", "NitroClip-updater").call()?;
-    let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-    let mut body = response.body_mut().with_config().limit(1 << 30).reader();
     let file_path = staging.join(TARBALL);
-    let mut file = std::fs::File::create(&file_path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = vec![0u8; 1 << 16];
-    let mut got = 0u64;
-    loop {
-        let n = body.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        std::io::Write::write_all(&mut file, &buf[..n])?;
-        hasher.update(&buf[..n]);
-        got += n as u64;
-        if let Some(total) = total.filter(|t| *t > 0) {
-            progress((got * 100 / total).min(100) as u8);
+    let keep = crate::update_fetch::partial_path(&file_path);
+    // Keep the partial download for resuming; remove stale unpacked folders.
+    if let Ok(entries) = std::fs::read_dir(&staging) {
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path != keep {
+                let _ = if path.is_dir() { std::fs::remove_dir_all(&path) } else { std::fs::remove_file(&path) };
+            }
         }
     }
-    drop(file);
-    let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-    if actual != expected {
-        let _ = std::fs::remove_dir_all(&staging);
-        bail!("the download was damaged (its checksum doesn't match)");
-    }
+    crate::update_fetch::download(&release.tarball, &file_path, &release.sha256, release.size, |got, total| {
+        if let Some(pct) = (total > 0).then(|| (got * 100 / total).min(100) as u8) {
+            progress(pct);
+        }
+    })
+    .map_err(|e| anyhow::anyhow!(e))?;
 
     // `tar` is part of every Linux system, like `ls`. Unpacked aside, then
     // renamed into place: an update half unpacked (the app quit meanwhile) is
@@ -155,6 +167,13 @@ pub fn pending(dir: &Path) -> Option<(PathBuf, String)> {
     (version != env!("CARGO_PKG_VERSION")).then_some((unpacked, version))
 }
 
+/// Throw away a downloaded update the user chose to skip.
+pub fn discard_pending(dir: &Path) {
+    if let Some(parent) = dir.parent() {
+        let _ = std::fs::remove_dir_all(parent.join(".nitroclip-update"));
+    }
+}
+
 /// At launch, before anything else: an update downloaded last time but never
 /// put in place (the app was killed, or the computer shut down) goes in now,
 /// and the new version starts in our place — so a launch is never one
@@ -163,6 +182,7 @@ pub fn apply_pending_at_launch() -> bool {
     let Some(dir) = install_dir() else { return false };
     let Some((unpacked, version)) = pending(&dir) else { return false };
     log::info!("installing version {version}, downloaded last time");
+    crate::update_sign::pending_update(&version, env!("CARGO_PKG_VERSION"));
     match apply(&unpacked, &dir, true) {
         Ok(()) => true,
         Err(e) => {

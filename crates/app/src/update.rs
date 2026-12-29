@@ -32,8 +32,6 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 #[cfg(windows)]
-use std::io::Read;
-#[cfg(windows)]
 use std::path::Path;
 
 /// Where releases are published.
@@ -48,6 +46,10 @@ const CHECK_EVERY: Duration = Duration::from_secs(30 * 60);
 /// After a failed check (offline, GitHub busy): try again soon rather than
 /// at the next regular check.
 const RETRY_AFTER: Duration = Duration::from_secs(2 * 60);
+/// How long a newly installed version must run before it is called healthy.
+/// Quitting or crashing before it leaves the update marked bad for the next
+/// launch.
+const HEALTH_AFTER: Duration = Duration::from_secs(20);
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Status {
@@ -70,20 +72,48 @@ pub struct Updater {
     shared: Arc<Mutex<Shared>>,
     /// Asks the background thread to check now.
     check_now: Option<mpsc::Sender<()>>,
+    ctx: egui::Context,
 }
 
 struct Shared {
     status: Status,
     /// Check and download on our own (the setting).
     auto: bool,
+    /// Signed release notes for the downloaded update, when it has them.
+    notes: Option<String>,
     /// The downloaded update.
     #[cfg(windows)]
     ready: Option<velopack::VelopackAsset>,
     /// The downloaded update, unpacked (Linux), or the new app (macOS).
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     ready: Option<std::path::PathBuf>,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    ready_version: Option<String>,
 }
 
+/// Record startup health once per process for an installed copy.
+fn begin_health(current: &str) {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    let current = current.to_owned();
+    ONCE.call_once(move || {
+        if let Some(previous) = crate::update_sign::startup_health(&current) {
+            log::warn!("update: version {current} crashed on its first launch; next update will restore {previous}");
+        }
+        let _ = std::thread::Builder::new().name("update-health".into()).spawn(move || {
+            std::thread::sleep(HEALTH_AFTER);
+            crate::update_sign::mark_healthy(&current);
+        });
+    });
+}
+
+/// Whether the user skipped `version`.
+fn skipped(version: &str) -> bool {
+    crate::update_sign::skipped_version().as_deref() == Some(version)
+}
+
+/// Signed release notes from the last verified Windows feed, for the prompt.
+#[cfg(windows)]
+static LAST_NOTES: Mutex<Option<String>> = Mutex::new(None);
 /// The update to install once the app has shut down, and whether to start
 /// the new version after.
 #[cfg(windows)]
@@ -91,15 +121,18 @@ static QUEUED: Mutex<Option<(velopack::UpdateManager, velopack::VelopackAsset, b
 /// On Linux: the unpacked update, the folder it replaces, and whether to
 /// restart. On macOS: the new app, the one it replaces, and the same.
 #[cfg(any(target_os = "linux", target_os = "macos"))]
-static QUEUED: Mutex<Option<(std::path::PathBuf, std::path::PathBuf, bool)>> = Mutex::new(None);
+static QUEUED: Mutex<Option<(std::path::PathBuf, std::path::PathBuf, String, bool)>> = Mutex::new(None);
 
 impl Updater {
     pub fn new(ctx: egui::Context, auto: bool, channel: crate::settings::UpdateChannel) -> Self {
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Unavailable,
             auto,
+            notes: None,
             #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
             ready: None,
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            ready_version: None,
         }));
         #[cfg(windows)]
         {
@@ -109,29 +142,38 @@ impl Updater {
             let source = ChannelSource::new(channel);
             let options = velopack::UpdateOptions { AllowVersionDowngrade: true, ..Default::default() };
             let manager = velopack::UpdateManager::new(source, Some(options), None).ok();
+            if let Some(m) = &manager {
+                begin_health(&m.get_current_version_as_string());
+            }
             let check_now = manager.as_ref().map(|m| {
                 {
                     let mut s = shared.lock().unwrap();
                     s.status = Status::Idle;
                     // Downloaded last time, but the app didn't quit normally.
                     if let Some(asset) = m.get_update_pending_restart() {
-                        s.status = Status::Ready(asset.Version.clone());
-                        s.ready = Some(asset);
+                        if skipped(&asset.Version) {
+                            log::info!("update: ignoring skipped version {}", asset.Version);
+                        } else {
+                            s.status = Status::Ready(asset.Version.clone());
+                            LAST_NOTES.lock().unwrap().clone_into(&mut s.notes);
+                            s.ready = Some(asset);
+                        }
                     }
                 }
                 let (tx, rx) = mpsc::channel();
-                let (m, shared) = (m.clone(), shared.clone());
+                let (m, shared, thread_ctx) = (m.clone(), shared.clone(), ctx.clone());
                 std::thread::Builder::new()
                     .name("updates".into())
-                    .spawn(move || run(m, shared, rx, ctx))
+                    .spawn(move || run(m, shared, rx, thread_ctx))
                     .expect("spawn update thread");
                 tx
             });
-            Self { manager, shared, check_now }
+            Self { manager, shared, check_now, ctx }
         }
         #[cfg(target_os = "linux")]
         {
             let check_now = crate::update_linux::install_dir().map(|dir| {
+                begin_health(env!("CARGO_PKG_VERSION"));
                 {
                     let mut s = shared.lock().unwrap();
                     s.status = Status::Idle;
@@ -139,23 +181,29 @@ impl Updater {
                         s.status = Status::Failed(format!("Can't update here: {} isn't yours to write to", dir.display()));
                     } else if let Some((unpacked, version)) = crate::update_linux::pending(&dir) {
                         // Downloaded last time, but the app didn't quit normally.
-                        s.status = Status::Ready(version);
-                        s.ready = Some(unpacked);
+                        if skipped(&version) {
+                            crate::update_linux::discard_pending(&dir);
+                        } else {
+                            s.status = Status::Ready(version.clone());
+                            s.ready = Some(unpacked);
+                            s.ready_version = Some(version);
+                        }
                     }
                 }
                 let (tx, rx) = mpsc::channel();
-                let shared = shared.clone();
+                let (shared, thread_ctx) = (shared.clone(), ctx.clone());
                 std::thread::Builder::new()
                     .name("updates".into())
-                    .spawn(move || run_linux(dir, shared, rx, ctx, channel))
+                    .spawn(move || run_linux(dir, shared, rx, thread_ctx, channel))
                     .expect("spawn update thread");
                 tx
             });
-            Self { shared, check_now }
+            Self { shared, check_now, ctx }
         }
         #[cfg(target_os = "macos")]
         {
             let check_now = crate::update_mac::install_dir().map(|app| {
+                begin_health(env!("CARGO_PKG_VERSION"));
                 {
                     let mut s = shared.lock().unwrap();
                     s.status = Status::Idle;
@@ -163,24 +211,29 @@ impl Updater {
                         s.status = Status::Failed(format!("Can't update here: {} isn't yours to write to", path.display()));
                     } else if let Some((ready, version)) = crate::update_mac::pending(&app) {
                         // Downloaded last time, but the app didn't quit normally.
-                        s.status = Status::Ready(version);
-                        s.ready = Some(ready);
+                        if skipped(&version) {
+                            crate::update_mac::discard_pending(&app);
+                        } else {
+                            s.status = Status::Ready(version.clone());
+                            s.ready = Some(ready);
+                            s.ready_version = Some(version);
+                        }
                     }
                 }
                 let (tx, rx) = mpsc::channel();
-                let shared = shared.clone();
+                let (shared, thread_ctx) = (shared.clone(), ctx.clone());
                 std::thread::Builder::new()
                     .name("updates".into())
-                    .spawn(move || run_mac(app, shared, rx, ctx, channel))
+                    .spawn(move || run_mac(app, shared, rx, thread_ctx, channel))
                     .expect("spawn update thread");
                 tx
             });
-            Self { shared, check_now }
+            Self { shared, check_now, ctx }
         }
         #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
         {
-            let _ = ctx;
-            Self { shared, check_now: None }
+            let _ = &ctx;
+            Self { shared, check_now: None, ctx }
         }
     }
 
@@ -208,6 +261,49 @@ impl Updater {
         }
     }
 
+    /// Signed release notes of the downloaded update, if it carried any.
+    pub fn notes(&self) -> Option<String> {
+        self.shared.lock().unwrap().notes.clone()
+    }
+
+    /// The version the user skipped, if any.
+    pub fn skipped_version(&self) -> Option<String> {
+        crate::update_sign::skipped_version()
+    }
+
+    /// Stop offering the downloaded update and discard it.
+    pub fn skip_ready(&self) -> bool {
+        let Status::Ready(version) = self.status() else { return false };
+        crate::update_sign::skip_version(&version);
+        log::info!("update: skipping version {version}");
+        {
+            let mut s = self.shared.lock().unwrap();
+            s.ready = None;
+            s.notes = None;
+            s.status = Status::Idle;
+            #[cfg(any(target_os = "linux", target_os = "macos"))]
+            {
+                s.ready_version = None;
+            }
+        }
+        #[cfg(target_os = "linux")]
+        if let Some(dir) = crate::update_linux::install_dir() {
+            crate::update_linux::discard_pending(&dir);
+        }
+        #[cfg(target_os = "macos")]
+        if let Some(app) = crate::update_mac::install_dir() {
+            crate::update_mac::discard_pending(&app);
+        }
+        self.ctx.request_repaint();
+        true
+    }
+
+    /// Forget a skipped version and check again.
+    pub fn unskip(&self) {
+        crate::update_sign::unskip_version();
+        self.check();
+    }
+
     /// Install the downloaded update once the app has shut down ([`apply_queued`])
     /// — and start the new version after, if `restart`. The caller closes the
     /// app. Returns false when there's nothing to install.
@@ -226,20 +322,20 @@ impl Updater {
         #[cfg(target_os = "linux")]
         {
             let s = self.shared.lock().unwrap();
-            if let (Some(unpacked), Some(dir)) = (&s.ready, crate::update_linux::install_dir()) {
+            if let (Some(unpacked), Some(dir), Some(version)) = (&s.ready, crate::update_linux::install_dir(), &s.ready_version) {
                 let mut queued = QUEUED.lock().unwrap();
-                let restart = restart || queued.as_ref().is_some_and(|(_, _, r)| *r);
-                *queued = Some((unpacked.clone(), dir, restart));
+                let restart = restart || queued.as_ref().is_some_and(|(_, _, _, r)| *r);
+                *queued = Some((unpacked.clone(), dir, version.clone(), restart));
                 return true;
             }
         }
         #[cfg(target_os = "macos")]
         {
             let s = self.shared.lock().unwrap();
-            if let (Some(ready), Some(app)) = (&s.ready, crate::update_mac::install_dir()) {
+            if let (Some(ready), Some(app), Some(version)) = (&s.ready, crate::update_mac::install_dir(), &s.ready_version) {
                 let mut queued = QUEUED.lock().unwrap();
-                let restart = restart || queued.as_ref().is_some_and(|(_, _, r)| *r);
-                *queued = Some((ready.clone(), app, restart));
+                let restart = restart || queued.as_ref().is_some_and(|(_, _, _, r)| *r);
+                *queued = Some((ready.clone(), app, version.clone(), restart));
                 return true;
             }
         }
@@ -254,22 +350,25 @@ impl Updater {
 pub fn apply_queued() {
     #[cfg(windows)]
     if let Some((m, asset, restart)) = QUEUED.lock().ok().and_then(|mut q| q.take()) {
+        crate::update_sign::pending_update(&asset.Version, &m.get_current_version_as_string());
         // Silent when quitting: no window should pop up after the app is gone.
         if let Err(e) = m.wait_exit_then_apply_updates(&asset, !restart, restart, Vec::<String>::new()) {
             log::error!("couldn't install the update: {e}");
         }
     }
     #[cfg(target_os = "linux")]
-    if let Some((unpacked, dir, restart)) = QUEUED.lock().ok().and_then(|mut q| q.take())
-        && let Err(e) = crate::update_linux::apply(&unpacked, &dir, restart)
-    {
-        log::error!("couldn't install the update: {e:#}");
+    if let Some((unpacked, dir, version, restart)) = QUEUED.lock().ok().and_then(|mut q| q.take()) {
+        crate::update_sign::pending_update(&version, env!("CARGO_PKG_VERSION"));
+        if let Err(e) = crate::update_linux::apply(&unpacked, &dir, restart) {
+            log::error!("couldn't install the update: {e:#}");
+        }
     }
     #[cfg(target_os = "macos")]
-    if let Some((ready, app, restart)) = QUEUED.lock().ok().and_then(|mut q| q.take())
-        && let Err(e) = crate::update_mac::apply(&ready, &app, restart)
-    {
-        log::error!("couldn't install the update: {e:#}");
+    if let Some((ready, app, version, restart)) = QUEUED.lock().ok().and_then(|mut q| q.take()) {
+        crate::update_sign::pending_update(&version, env!("CARGO_PKG_VERSION"));
+        if let Err(e) = crate::update_mac::apply(&ready, &app, restart) {
+            log::error!("couldn't install the update: {e:#}");
+        }
     }
 }
 
@@ -302,19 +401,29 @@ impl velopack::sources::UpdateSource for ChannelSource {
         app: &velopack::bundle::Manifest,
         _staged_user_id: &str,
     ) -> Result<velopack::VelopackAssetFeed, velopack::Error> {
-        let manifest = match crate::update_sign::channel_manifest_opt(self.channel, "windows", "releases.win.json")
-            .map_err(|e| velopack::Error::Other(format!("couldn't verify the signed update pointer: {e}")))?
-        {
-            Some(manifest) => manifest,
-            None => return Ok(velopack::VelopackAssetFeed { Assets: Vec::new() }),
-        };
         let current = app.version.to_string();
-        if crate::update_sign::update_due(&manifest, &current)
-            .map_err(|e| velopack::Error::Other(e.to_string()))?
-            .is_none()
-        {
-            return Ok(velopack::VelopackAssetFeed { Assets: Vec::new() });
-        }
+        let recovery = crate::update_sign::recovery_manifest(&current)
+            .map_err(|e| velopack::Error::Other(format!("couldn't verify the rollback release: {e}")))?
+            .filter(|manifest| manifest.version != current);
+        let manifest = if let Some(manifest) = recovery {
+            log::info!("update: recovering from a bad update by restoring {}", manifest.version);
+            manifest
+        } else {
+            let manifest = match crate::update_sign::channel_manifest_opt(self.channel, "windows", "releases.win.json")
+                .map_err(|e| velopack::Error::Other(format!("couldn't verify the signed update pointer: {e}")))?
+            {
+                Some(manifest) => manifest,
+                None => return Ok(velopack::VelopackAssetFeed { Assets: Vec::new() }),
+            };
+            let pointer = crate::update_sign::pointer_name(self.channel, "windows");
+            if crate::update_sign::update_due_state(&manifest, &current, &pointer)
+                .map_err(|e| velopack::Error::Other(e.to_string()))?
+                .is_none()
+            {
+                return Ok(velopack::VelopackAssetFeed { Assets: Vec::new() });
+            }
+            manifest
+        };
         let feed_name = "releases.win.json";
         let expected_feed = crate::update_sign::expected_sha(&manifest, feed_name).map_err(velopack::Error::Other)?.to_owned();
         let feed_url = crate::update_sign::release_asset_url(&manifest.version, feed_name);
@@ -342,6 +451,7 @@ impl velopack::sources::UpdateSource for ChannelSource {
         if !has_full {
             return Err(velopack::Error::Other("the update feed has no full package for this release".into()));
         }
+        *LAST_NOTES.lock().unwrap() = Some(manifest.notes.clone());
         *self.verified.lock().unwrap() = Some(manifest);
         Ok(feed)
     }
@@ -362,41 +472,15 @@ impl velopack::sources::UpdateSource for ChannelSource {
             return Err(velopack::Error::Other("the update package is for a different release than the signed pointer".into()));
         }
         let expected = crate::update_sign::expected_sha(&manifest, &asset.FileName).map_err(velopack::Error::Other)?.to_owned();
+        let size = crate::update_sign::expected_size(&manifest, &asset.FileName);
         let url = crate::update_sign::release_asset_url(&manifest.version, &asset.FileName);
-        let result = (|| -> Result<(), velopack::Error> {
-            let mut response = ureq::get(&url).header("User-Agent", "NitroClip-updater").call()?;
-            let total = response.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse::<u64>().ok());
-            let mut body = response.body_mut().with_config().limit(1 << 30).reader();
-            let mut file = std::fs::File::create(local_file)?;
-            use sha2::{Digest as _, Sha256};
-            let mut hasher = Sha256::new();
-            let mut buf = vec![0u8; 1 << 16];
-            let mut got = 0u64;
-            loop {
-                let n = body.read(&mut buf).map_err(velopack::Error::Io)?;
-                if n == 0 {
-                    break;
-                }
-                std::io::Write::write_all(&mut file, &buf[..n])?;
-                hasher.update(&buf[..n]);
-                got += n as u64;
-                if let Some(total) = total.filter(|t| *t > 0)
-                    && let Some(tx) = &progress_sender
-                {
-                    let _ = tx.send((got * 100 / total).min(100) as i16);
-                }
+        crate::update_fetch::download(&url, local_file, &expected, size, |got, total| {
+            if let Some(tx) = &progress_sender {
+                let pct = if total > 0 { got * 100 / total } else { 0 }.min(100) as i16;
+                let _ = tx.send(pct);
             }
-            drop(file);
-            let actual: String = hasher.finalize().iter().map(|b| format!("{b:02x}")).collect();
-            if !actual.eq_ignore_ascii_case(&expected) {
-                return Err(velopack::Error::Other("the downloaded update doesn't match the signed release".into()));
-            }
-            Ok(())
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(local_file);
-        }
-        result
+        })
+        .map_err(velopack::Error::Other)
     }
 }
 
@@ -425,6 +509,7 @@ fn run(m: velopack::UpdateManager, shared: Arc<Mutex<Shared>>, check_now: mpsc::
             }
         }
         set(Status::Checking);
+        shared.lock().unwrap().notes = None;
         // ChannelSource verifies the signed channel pointer, the release
         // feed's signed hash and each feed asset before Velopack sees it.
         let update = match m.check_for_updates() {
@@ -462,6 +547,7 @@ fn run(m: velopack::UpdateManager, shared: Arc<Mutex<Shared>>, check_now: mpsc::
                 let asset = update.TargetFullRelease;
                 let mut s = shared.lock().unwrap();
                 s.status = Status::Ready(asset.Version.clone());
+                s.notes = LAST_NOTES.lock().unwrap().take();
                 s.ready = Some(asset);
                 ctx.request_repaint();
             }
@@ -501,6 +587,7 @@ fn run_linux(dir: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mps
             continue;
         }
         set(Status::Checking);
+        shared.lock().unwrap().notes = None;
         let current = env!("CARGO_PKG_VERSION");
         let release = match crate::update_linux::check(current, channel) {
             Ok(Some(r)) => {
@@ -525,7 +612,9 @@ fn run_linux(dir: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mps
             Ok(unpacked) => {
                 let mut s = shared.lock().unwrap();
                 s.status = Status::Ready(release.version.clone());
+                s.notes = (!release.notes.is_empty()).then(|| release.notes.clone());
                 s.ready = Some(unpacked);
+                s.ready_version = Some(release.version.clone());
                 ctx.request_repaint();
             }
             Err(e) => {
@@ -564,6 +653,7 @@ fn run_mac(app: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc:
             continue;
         }
         set(Status::Checking);
+        shared.lock().unwrap().notes = None;
         let current = env!("CARGO_PKG_VERSION");
         let release = match crate::update_mac::check(current, channel) {
             Ok(Some(r)) => {
@@ -587,7 +677,9 @@ fn run_mac(app: std::path::PathBuf, shared: Arc<Mutex<Shared>>, check_now: mpsc:
             Ok(ready) => {
                 let mut s = shared.lock().unwrap();
                 s.status = Status::Ready(release.version.clone());
+                s.notes = (!release.notes.is_empty()).then(|| release.notes.clone());
                 s.ready = Some(ready);
+                s.ready_version = Some(release.version.clone());
                 ctx.request_repaint();
             }
             Err(e) => {
