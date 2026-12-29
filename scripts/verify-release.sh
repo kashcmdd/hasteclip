@@ -55,7 +55,9 @@ if [ -n "$pointer" ]; then
   sig_url="$(deploy_url "$base_file.json.sig")"
   ok=0
   last_error=""
-  for try in 1 2 3 4 5 6 7 8; do
+  # Channel pointer updates can take a little while to appear through
+  # GitHub's raw branch cache; poll for up to a minute.
+  for try in $(seq 1 30); do
     stamp="$(date +%s%N)"
     if curl -fsS -m 20 "${json_url}?v=${stamp}" -o "$TMP/pointer.json" \
       && curl -fsS -m 20 "${sig_url}?v=${stamp}" -o "$TMP/pointer.json.sig"; then
