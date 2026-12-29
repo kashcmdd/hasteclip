@@ -211,6 +211,14 @@ PYSIGN
           openssl pkeyutl -sign -inkey "$RUNNER_TEMP/nitro-signing.pem" -rawin -in Releases/NitroClip-release.json -out Releases/NitroClip-release.json.sig
           rm -f "$RUNNER_TEMP/nitro-signing.pem"
 
+      - name: Verify local release
+        env:
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          scripts/verify-release.sh "$VERSION" --channel "$CHANNEL" --local-dir Releases
+
       - name: Publish GitHub release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -234,3 +242,32 @@ PYSIGN
             gh release create "$tag" Releases/* --title "NitroClip ${VERSION}" --notes-file Releases/NITRO_RELEASE_NOTES.txt --latest
           fi
           gh release view "$tag" --json url,tagName,assets --jq '{url:.url,tag:.tagName,assets:[.assets[].name]}'
+
+      - name: Verify published release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          args=("$VERSION" --remote --channel "$CHANNEL")
+          if [ "$CHANNEL" = "stable" ]; then args+=(--latest); fi
+          scripts/verify-release.sh "${args[@]}"
+
+      - name: Publish signed channel pointer
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          NITRO_SIGNING_KEY: ${{ secrets.NITRO_SIGNING_KEY }}
+          VERSION: ${{ inputs.version }}
+          CHANNEL: ${{ inputs.channel }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NITRO_SIGNING_KEY" ]; then
+            echo "Environment 'release' secret NITRO_SIGNING_KEY is required" >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/nitro-pointer-signing.pem"
+          umask 077
+          printf '%s' "$NITRO_SIGNING_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          NITRO_SIGNING_KEY="$key" scripts/channel-pointer.sh "$CHANNEL" "$VERSION" --deploy

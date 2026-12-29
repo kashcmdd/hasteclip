@@ -14,7 +14,7 @@ import re
 import subprocess
 import sys
 import tempfile
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -83,9 +83,21 @@ def load_manifest(path: Path, signature_path: Path) -> dict:
         die(f"manifest has an unknown channel: {channel!r}")
     created = manifest.get("created_at")
     try:
-        datetime.fromisoformat(str(created).replace("Z", "+00:00"))
+        created_dt = datetime.fromisoformat(str(created).replace("Z", "+00:00"))
     except ValueError:
         die(f"manifest has an invalid created_at: {created!r}")
+    if "expires_at" in manifest and manifest["expires_at"] is not None:
+        try:
+            expires_dt = datetime.fromisoformat(str(manifest["expires_at"]).replace("Z", "+00:00"))
+        except ValueError:
+            die(f"manifest has an invalid expires_at: {manifest['expires_at']!r}")
+        if expires_dt <= created_dt:
+            die("manifest expires_at isn't after created_at")
+    if "seq" in manifest and (not isinstance(manifest["seq"], int) or isinstance(manifest["seq"], bool) or manifest["seq"] < 0):
+        die(f"manifest has an invalid seq: {manifest['seq']!r}")
+    if "revoked" in manifest:
+        if not isinstance(manifest["revoked"], list) or any(not isinstance(v, str) or not VERSION_RE.fullmatch(v) for v in manifest["revoked"]):
+            die("manifest has an invalid revoked list")
     assets = manifest.get("assets")
     if not isinstance(assets, dict) or not assets:
         die("manifest has no assets")
@@ -176,6 +188,22 @@ def main() -> int:
         die(f"manifest version is {manifest['version']}, expected {args.expect_version}")
     if args.expect_channel and manifest["channel"] != args.expect_channel:
         die(f"manifest channel is {manifest['channel']}, expected {args.expect_channel}")
+    if args.pointer_channel:
+        seq = manifest.get("seq")
+        if not isinstance(seq, int) or isinstance(seq, bool) or seq < 1:
+            die(f"pointer has no sequence number (seq={seq!r})")
+        expires_at = manifest.get("expires_at")
+        if not isinstance(expires_at, str):
+            die("pointer has no expires_at")
+        try:
+            expires_dt = datetime.fromisoformat(expires_at.replace("Z", "+00:00"))
+        except ValueError:
+            die(f"pointer has an invalid expires_at: {expires_at!r}")
+        now = datetime.now(timezone.utc)
+        if expires_dt <= now:
+            die(f"pointer expired at {expires_at}")
+        if "revoked" not in manifest or not isinstance(manifest["revoked"], list):
+            die("pointer has no revoked list")
     if args.pointer_channel == "stable" and manifest["channel"] != "stable":
         die(f"stable pointer points at a {manifest['channel']} manifest")
     if args.pointer_channel == "beta" and manifest["channel"] not in ("stable", "beta"):
@@ -187,7 +215,7 @@ def main() -> int:
     elif args.feed:
         check_feed(args.feed, manifest)
     if args.pointer_channel:
-        print(f"verified {args.pointer_channel} pointer -> v{manifest['version']} ({manifest['channel']})")
+        print(f"verified {args.pointer_channel} pointer -> v{manifest['version']} ({manifest['channel']}, seq {manifest['seq']}, expires {manifest['expires_at']})")
     elif not args.assets_dir:
         print(f"verified manifest signature: v{manifest['version']} ({manifest['channel']})")
     return 0

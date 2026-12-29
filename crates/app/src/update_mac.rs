@@ -98,25 +98,32 @@ pub struct Release {
     sha256: String,
 }
 
-/// The newest release for `channel` that has a macOS app, if it's newer than
-/// `current`. The signed channel pointer names the release and its asset
-/// hashes; the zip itself comes from that release on GitHub and must also pass
-/// the code-signature check in [`download`].
+/// The newest release for `channel` that has a macOS app, if an update is due.
+/// The signed platform pointer names the release and its asset hashes; the zip
+/// comes from that release on GitHub and must also pass the code-signature
+/// check in [`download`]. A missing zip for this platform is "nothing for us".
 pub fn check(current: &str, channel: crate::settings::UpdateChannel) -> Result<Option<Release>> {
-    let manifest = crate::update_sign::pointer_for(channel).map_err(|e| anyhow::anyhow!(e))?;
-    if !newer(&manifest.version, current) {
-        return Ok(None);
-    }
-    let sha256 = crate::update_sign::expected_sha(&manifest, ZIP).map_err(|e| anyhow::anyhow!(e))?.to_owned();
-    let zip = crate::update_sign::release_asset_url(&manifest.version, ZIP);
-    Ok(Some(Release { version: manifest.version, zip, sha256 }))
-}
-/// Whether version `a` is newer than `b` ("1.10.0" > "1.9.2").
-fn newer(a: &str, b: &str) -> bool {
-    let parts = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    parts(a) > parts(b)
+    let platform = crate::update_sign::current_platform();
+    let manifest = match crate::update_sign::channel_manifest_opt(channel, platform, ZIP).map_err(|e| anyhow::anyhow!(e))? {
+        Some(manifest) => manifest,
+        None => return Ok(None),
+    };
+    release_from(&manifest, current)
 }
 
+/// Decide from a verified manifest whether this macOS build should install
+/// something. A manifest with no macOS zip is simply not for macOS.
+fn release_from(manifest: &crate::update_sign::Manifest, current: &str) -> Result<Option<Release>> {
+    if crate::update_sign::update_due(manifest, current).map_err(|e| anyhow::anyhow!(e))?.is_none() {
+        return Ok(None);
+    }
+    let Some(sha256) = manifest.assets.get(ZIP).cloned() else {
+        log::debug!("update: release {} has no macOS app; staying on {}", manifest.version, current);
+        return Ok(None);
+    };
+    let zip = crate::update_sign::release_asset_url(&manifest.version, ZIP);
+    Ok(Some(Release { version: manifest.version.clone(), zip, sha256 }))
+}
 /// Where a downloaded update waits: in HasteClip's cache folder when that's
 /// on the app's disk, as the update is moved into place and a move can't
 /// cross disks. Otherwise beside the app, hidden.
@@ -200,7 +207,8 @@ pub fn pending(app: &Path) -> Option<(PathBuf, String)> {
 fn waiting_in(staging: &Path) -> Option<(PathBuf, String)> {
     let ready = staging.join("NitroClip.app");
     let version = bundle_version(&ready)?;
-    (newer(&version, env!("CARGO_PKG_VERSION")) && signed_by_us(&ready)).then_some((ready, version))
+    // A pending rollback to an older version (revoked release) is applied too.
+    (version != env!("CARGO_PKG_VERSION") && signed_by_us(&ready)).then_some((ready, version))
 }
 
 /// The app's version, from its Info.plist.
@@ -297,9 +305,9 @@ mod tests {
 
     #[test]
     fn versions_compare_by_number() {
-        assert!(newer("1.10.0", "1.9.2"));
-        assert!(!newer("1.7.0", "1.7.0"));
-        assert!(newer("1.7.1", "1.7.0-local"));
+        assert!(crate::update_sign::is_newer("1.10.0", "1.9.2"));
+        assert!(!crate::update_sign::is_newer("1.7.0", "1.7.0"));
+        assert!(crate::update_sign::is_newer("1.7.1", "1.7.0-local"));
     }
 
     /// An app that isn't signed with our certificate is never taken: not
@@ -377,4 +385,28 @@ mod tests {
         set_mode(&apps, 0o755);
         let _ = std::fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn a_release_without_a_mac_zip_is_not_an_error_and_revoked_versions_roll_back() {
+        let manifest = |version: &str, revoked: &[&str], zip: bool| -> crate::update_sign::Manifest {
+            let mut assets = serde_json::Map::new();
+            assets.insert("releases.win.json".into(), serde_json::json!("00"));
+            if zip {
+                assets.insert("NitroClip-mac-arm64.zip".into(), serde_json::json!("00"));
+            }
+            serde_json::from_value(serde_json::json!({
+                "version": version,
+                "created_at": "2026-12-29T00:00:00Z",
+                "channel": "stable",
+                "assets": assets,
+                "revoked": revoked,
+            }))
+            .unwrap()
+        };
+        assert!(release_from(&manifest("0.11.0-nitro.73", &[], false), "0.11.0-nitro.72").unwrap().is_none());
+        assert!(release_from(&manifest("0.11.0-nitro.73", &[], true), "0.11.0-nitro.72").unwrap().is_some());
+        let older = release_from(&manifest("0.11.0-nitro.71", &["0.11.0-nitro.72"], true), "0.11.0-nitro.72").unwrap().unwrap();
+        assert_eq!(older.version, "0.11.0-nitro.71");
+    }
+
 }

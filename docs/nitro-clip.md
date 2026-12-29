@@ -165,19 +165,23 @@ used as this fork's branding.
   signed `created_at` UTC timestamp, its original `channel` (`stable`/`beta`)
   and asset hashes, verified with the built-in current and next Ed25519 public
   keys (allowing key rotation). Installed updaters follow signed channel
-  pointers on `nitrocmd.app` (`/updates/stable.json`, `/updates/beta.json` and
-  matching `.sig` files) in the same manifest format; they verify the pointer
-  signature, allowed channel, version, every asset hash and the Velopack feed
-  hash/entries before downloading, without using GitHub's unauthenticated
-  release-list API. Settings selects Stable (stable pointers) or Beta (beta or
-  stable pointers). `scripts/channel-pointer.sh <stable|beta> <version>` signs
-  a pointer to promote a tested beta or roll a channel back without modifying
+  pointers on `nitrocmd.app/updates` (`stable`/`beta` and `-linux`/`-macos`
+  variants plus `.sig`), served from the `updates` branch of this repo by a
+  nitrocmd Pages Function with ETag/304 and `no-cache`. Pointers add a signed
+  monotonic `seq`, required `expires_at`, `revoked` versions and platform
+  assets; clients verify signature/channel/expiry/seq/asset hashes, keep the
+  highest seq seen to reject replays, allow revoked installs to apply an older
+  signed version as rollback, treat a missing platform asset as no update,
+  fall back to the signed GitHub release list when the pointer is
+  unavailable, and report “can't confirm updates are current” on expired
+  pointers. `scripts/channel-pointer.sh <stable|beta> <version> [--revoke V]`
+  publishes platform pointers (and `refresh` renews expiry) without modifying
   existing releases; `scripts/verify-release.sh` checks assets/feed/signature
-  locally and remotely, and `--pointer` checks the live pointers. Windows
-  Authenticode signing remains optional via `VPK_SIGN_PARAMS`; CI warns loudly
-  when it's empty, and published releases are never overwritten. The CI
-  signing key lives in the protected GitHub `release` environment (required
-  reviewer), not a repository-wide secret. Local signing supports
+  locally and remotely, and `--pointer` checks live pointers per platform.
+  Windows Authenticode signing remains optional via `VPK_SIGN_PARAMS`; CI
+  warns loudly when it's empty, and published releases are never overwritten.
+  The CI signing key lives in the protected GitHub `release` environment
+  (required reviewer), not a repository-wide secret. Local signing supports
   `NITRO_SIGNING_KEY_PASSPHRASE` for an encrypted PEM.
 - **Release and updates.** Fork Windows releases are built by the manual
   **NitroClip Release** workflow or locally with

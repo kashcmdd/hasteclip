@@ -45,7 +45,7 @@ it on `PATH`.
 ## Usage
 
 ```bash
-# Clips token: --clips-token, CLIPS_TOKEN, or read from the local Clips .env
+# Clips upload: mints/reuses an anonymous uploader token automatically
 ~/ai/venv/bin/python scripts/smart_clip/smart_clip.py \
   "/path/to/Game - 3 kills on Mirage - 1m 30s · 16.12.05.mp4" \
   --output-dir /tmp/smart-clip
@@ -60,6 +60,9 @@ Useful options:
 - `--json` for the complete result JSON; `--output-dir` keeps sidecars
   (`*.title.txt`, `*.transcript.txt`, `*.vtt`, `*.srt`, `*.thumbnail.jpg`, `*.smart.json`)
 - `--clips-url http://127.0.0.1:8102` for a local server test
+- `--clips-token` / `CLIPS_UPLOADER_TOKEN` / `--token-file` for an uploader
+  token (the default mints one via `POST /api/v1/uploaders` and caches it in
+  the user's app-data folder; it never uses the owner `CLIPS_TOKEN`)
 
 Webhook resolution order: `--webhook-url`, `SMART_CLIP_WEBHOOK_URL`, the
 matching `DISCORD_WEBHOOK_*` env variable, then the env file at

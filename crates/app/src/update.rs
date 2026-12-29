@@ -107,7 +107,8 @@ impl Updater {
             // follows the signed channel pointer rather than GitHub's
             // prerelease flags, so promotions/rollbacks are signed pointers.
             let source = ChannelSource::new(channel);
-            let manager = velopack::UpdateManager::new(source, None, None).ok();
+            let options = velopack::UpdateOptions { AllowVersionDowngrade: true, ..Default::default() };
+            let manager = velopack::UpdateManager::new(source, Some(options), None).ok();
             let check_now = manager.as_ref().map(|m| {
                 {
                     let mut s = shared.lock().unwrap();
@@ -298,11 +299,22 @@ impl velopack::sources::UpdateSource for ChannelSource {
     fn get_release_feed(
         &self,
         _channel: &str,
-        _app: &velopack::bundle::Manifest,
+        app: &velopack::bundle::Manifest,
         _staged_user_id: &str,
     ) -> Result<velopack::VelopackAssetFeed, velopack::Error> {
-        let manifest = crate::update_sign::pointer_for(self.channel)
-            .map_err(|e| velopack::Error::Other(format!("couldn't verify the signed update pointer: {e}")))?;
+        let manifest = match crate::update_sign::channel_manifest_opt(self.channel, "windows", "releases.win.json")
+            .map_err(|e| velopack::Error::Other(format!("couldn't verify the signed update pointer: {e}")))?
+        {
+            Some(manifest) => manifest,
+            None => return Ok(velopack::VelopackAssetFeed { Assets: Vec::new() }),
+        };
+        let current = app.version.to_string();
+        if crate::update_sign::update_due(&manifest, &current)
+            .map_err(|e| velopack::Error::Other(e.to_string()))?
+            .is_none()
+        {
+            return Ok(velopack::VelopackAssetFeed { Assets: Vec::new() });
+        }
         let feed_name = "releases.win.json";
         let expected_feed = crate::update_sign::expected_sha(&manifest, feed_name).map_err(velopack::Error::Other)?.to_owned();
         let feed_url = crate::update_sign::release_asset_url(&manifest.version, feed_name);

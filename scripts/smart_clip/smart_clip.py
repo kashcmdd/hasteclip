@@ -44,7 +44,6 @@ DEFAULT_MODEL = os.environ.get("SMART_CLIP_MODEL", "small.en")
 DEFAULT_THREADS = int(os.environ.get("SMART_CLIP_THREADS", str(min(8, os.cpu_count() or 4))))
 DEFAULT_MAX_UPLOAD_MB = int(os.environ.get("SMART_CLIP_MAX_UPLOAD_MB", "95"))
 DEFAULT_WEBHOOK_CHANNEL = os.environ.get("SMART_CLIP_WEBHOOK_CHANNEL", "reports")
-CLIPS_ENV_DEFAULT = Path(os.environ.get("SMART_CLIP_CLIPS_ENV", "/home/riley/opencode-work/homelab/stacks/clips/.env"))
 DISCORD_ENV_DEFAULT = Path(os.environ.get("HOMELAB_DISCORD_ENV", "/etc/homelab-discord.env"))
 MAX_THUMB_BYTES = 5 << 20
 UPLOAD_CHUNK = 8 << 20
@@ -685,15 +684,51 @@ def read_env_value(path: Path, key: str) -> str | None:
     return None
 
 
-def resolve_clips_token(explicit: str | None, env_file: Path) -> str:
-    token = (explicit or os.environ.get("CLIPS_TOKEN") or read_env_value(env_file, "CLIPS_TOKEN") or "").strip()
-    if not token:
-        raise PipelineError(
-            "no Clips upload token: pass --clips-token, set CLIPS_TOKEN, or make "
-            f"{env_file} readable"
-        )
+def default_token_file() -> Path:
+    """Where this user's minted anonymous Clips uploader token is cached."""
+    override = os.environ.get("SMART_CLIP_TOKEN_FILE")
+    if override:
+        return Path(override).expanduser()
+    if os.name == "nt":
+        base = os.environ.get("LOCALAPPDATA") or str(Path.home() / "AppData" / "Local")
+        return Path(base) / "nitroclip" / "smart-uploader-token"
+    if sys.platform == "darwin":
+        return Path.home() / "Library" / "Application Support" / "nitroclip" / "smart-uploader-token"
+    base = os.environ.get("XDG_STATE_HOME") or str(Path.home() / ".local" / "state")
+    return Path(base) / "nitroclip" / "smart-uploader-token"
+
+
+def read_uploader_token(path: Path) -> str:
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def save_uploader_token(path: Path, token: str) -> None:
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(token.strip() + "\n", encoding="utf-8")
+        if os.name != "nt":
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def resolve_uploader_token(explicit: str | None, token_file: Path) -> str:
+    """An uploader token from --clips-token, the environment, or the cache.
+
+    The pipeline never needs the admin/owner CLIPS_TOKEN: it registers or
+    reuses an anonymous uploader token (POST /api/v1/uploaders).
+    """
+    token = (
+        explicit
+        or os.environ.get("CLIPS_UPLOADER_TOKEN")
+        or read_uploader_token(token_file)
+        or ""
+    ).strip()
     if any(ch.isspace() for ch in token):
-        raise PipelineError("the Clips upload token contains spaces or line breaks")
+        raise PipelineError("the Clips uploader token contains spaces or line breaks")
     return token
 
 
@@ -758,7 +793,9 @@ class ClipsClient:
             kwargs["context"] = ssl.create_default_context()
         conn = conn_cls(parsed.hostname, port, **kwargs)
         req_path = parsed.path.rstrip("/") + path
-        hdrs = {"Authorization": f"Bearer {self.token}", "User-Agent": "NitroClip-smart-pipeline/1.0"}
+        hdrs = {"User-Agent": "NitroClip-smart-pipeline/1.0"}
+        if self.token:
+            hdrs["Authorization"] = f"Bearer {self.token}"
         hdrs.update(headers or {})
         if body is not None and not any(k.lower() == "content-length" for k in hdrs):
             hdrs["Content-Length"] = str(len(body))
@@ -797,6 +834,26 @@ class ClipsClient:
             return json.loads(data.decode("utf-8")) if data else {}
         except (ValueError, UnicodeDecodeError) as exc:
             raise PipelineError(f"the Clips server sent an unexpected answer: {exc}") from exc
+
+    def register_uploader(self) -> str:
+        """Mint a fresh anonymous uploader token for this client."""
+        body = json.dumps({"client": "NitroClip smart pipeline"}, separators=(",", ":")).encode("utf-8")
+        _, _, data = self._request(
+            "POST",
+            "/api/v1/uploaders",
+            body=body,
+            headers={"Content-Type": "application/json"},
+            expect=(200, 201),
+            timeout=30,
+        )
+        try:
+            token = str(json.loads(data.decode("utf-8")).get("token") or "").strip()
+        except (ValueError, UnicodeDecodeError) as exc:
+            raise PipelineError(f"the Clips server sent an unexpected uploader answer: {exc}") from exc
+        if not token or any(ch.isspace() for ch in token):
+            raise PipelineError("the Clips server didn't return an uploader token")
+        self.token = token
+        return token
 
     def _upload_single(self, clip: Path, title: str, game: str | None, duration_ms: int, expiry_hours: int) -> dict:
         parsed = urllib.parse.urlsplit(self.base)
@@ -1138,8 +1195,12 @@ def run_pipeline(args: argparse.Namespace) -> dict:
             sidecars = {"thumbnail_path": str(thumb_path)}
 
         if not args.no_upload:
-            token = resolve_clips_token(args.clips_token, Path(args.clips_env))
+            token_file = Path(args.token_file).expanduser()
+            token = resolve_uploader_token(args.clips_token, token_file)
             client = ClipsClient(args.clips_url, token)
+            if not token:
+                token = client.register_uploader()
+                save_uploader_token(token_file, token)
             max_bytes = int(args.max_upload_mb) << 20
             upload_clip = prepare_web_clip(clip, work_dir, max_bytes, info.duration, args.ffmpeg)
             if upload_clip != clip and not (info.duration > 0):
@@ -1148,22 +1209,38 @@ def run_pipeline(args: argparse.Namespace) -> dict:
                     info.duration = info2.duration
             duration_ms = int(round(max(0.0, info.duration) * 1000))
             print(f"uploading to {args.clips_url}…", file=sys.stderr)
-            upload = client.upload_video(
-                upload_clip,
-                title,
-                game,
-                duration_ms,
-                expiry_hours=args.expiry_hours,
-                progress=not args.quiet,
-            )
-            client.upload_thumb(upload.id, thumb_path)
-            if upload.page_url and not upload.thumb_url:
-                parsed = urllib.parse.urlsplit(upload.page_url)
-                upload.thumb_url = f"{parsed.scheme}://{parsed.netloc}/t/{upload.id}"
-            if vtt or transcript:
-                captions_uploaded = client.upload_captions(upload.id, transcript, vtt)
-                upload.has_captions = captions_uploaded and bool(vtt)
-                upload.has_transcript = captions_uploaded and bool(transcript)
+
+            def upload_once():
+                result = client.upload_video(
+                    upload_clip,
+                    title,
+                    game,
+                    duration_ms,
+                    expiry_hours=args.expiry_hours,
+                    progress=not args.quiet,
+                )
+                client.upload_thumb(result.id, thumb_path)
+                if result.page_url and not result.thumb_url:
+                    parsed = urllib.parse.urlsplit(result.page_url)
+                    result.thumb_url = f"{parsed.scheme}://{parsed.netloc}/t/{result.id}"
+                captioned = False
+                if vtt or transcript:
+                    captioned = client.upload_captions(result.id, transcript, vtt)
+                    result.has_captions = captioned and bool(vtt)
+                    result.has_transcript = captioned and bool(transcript)
+                return result, captioned
+
+            try:
+                upload, captions_uploaded = upload_once()
+            except ClipsError as exc:
+                # A cached uploader token can be revoked/expired or unknown to
+                # a server that lost its registry: mint a fresh one once.
+                if exc.status in (401, 403) and not args.clips_token:
+                    token = client.register_uploader()
+                    save_uploader_token(token_file, token)
+                    upload, captions_uploaded = upload_once()
+                else:
+                    raise
             if not captions_uploaded and (vtt or transcript):
                 print("warning: this Clips server has no captions endpoint; captions stayed local", file=sys.stderr)
 
@@ -1225,8 +1302,8 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--threads", type=int, default=DEFAULT_THREADS, help=f"CPU threads (default: {DEFAULT_THREADS})")
     parser.add_argument("--compute-type", default="int8", help="ctranslate2 compute type (default: int8)")
     parser.add_argument("--clips-url", default=DEFAULT_CLIPS_URL, help=f"Clips service URL (default: {DEFAULT_CLIPS_URL})")
-    parser.add_argument("--clips-token", help="Clips bearer token (default: CLIPS_TOKEN or the local Clips .env)")
-    parser.add_argument("--clips-env", default=str(CLIPS_ENV_DEFAULT), help="file holding CLIPS_TOKEN")
+    parser.add_argument("--clips-token", help="Clips uploader token (default: mint/reuse an anonymous uploader token)")
+    parser.add_argument("--token-file", default=str(default_token_file()), help="cache file for the minted uploader token")
     parser.add_argument("--expiry-hours", type=int, default=720, help="link expiry in hours, 0 = never with admin token (default: 720)")
     parser.add_argument("--max-upload-mb", type=int, default=DEFAULT_MAX_UPLOAD_MB, help=f"maximum upload size (default: {DEFAULT_MAX_UPLOAD_MB})")
     parser.add_argument("--ffmpeg", help="ffmpeg binary for making a browser-playable clip when needed")

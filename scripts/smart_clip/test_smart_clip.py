@@ -146,7 +146,9 @@ class MockClipsHandler(BaseHTTPRequestHandler):
         length = int(self.headers.get("Content-Length", "0"))
         body = self.rfile.read(length) if length else b""
         self.server.seen.append((self.command, self.path, dict(self.headers), body))
-        if self.path == "/api/v1/uploads":
+        if self.path == "/api/v1/uploaders":
+            self._send(201, {"token": "u1.mock.uploader"})
+        elif self.path == "/api/v1/uploads":
             data = json.loads(body)
             self.server.upload_meta = data
             self._send(201, {"ok": True, "id": "upload1234567890", "offset": 0, "size": data["size"]})
@@ -232,6 +234,27 @@ class ClipsClientTest(unittest.TestCase):
             # A normal path returns 404 for /single/api/v1/uploads -> fallback.
             result = client.upload_video(clip, "Fallback", None, 100, 720)
             self.assertEqual(result.id, "single")
+
+    def test_registers_anonymous_uploader_token(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            token_file = Path(tmp) / "state" / "token"
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": tmp, "HOME": tmp}, clear=False):
+                os.environ.pop("CLIPS_UPLOADER_TOKEN", None)
+                os.environ.pop("SMART_CLIP_TOKEN_FILE", None)
+                self.assertEqual(sc.resolve_uploader_token(None, token_file), "")
+                # The token cache lives under the user's own state dir.
+                self.assertTrue(str(sc.default_token_file()).startswith(tmp))
+                client = sc.ClipsClient(self.base, "")
+                token = client.register_uploader()
+                self.assertEqual(token, "u1.mock.uploader")
+                self.assertEqual(client.token, token)
+                sc.save_uploader_token(token_file, token)
+                self.assertEqual(sc.resolve_uploader_token(None, token_file), token)
+                self.assertEqual(sc.resolve_uploader_token("explicit", token_file), "explicit")
+                with self.assertRaises(sc.PipelineError):
+                    sc.resolve_uploader_token("bad token", token_file)
+                os.environ["CLIPS_UPLOADER_TOKEN"] = "env-token"
+                self.assertEqual(sc.resolve_uploader_token(None, token_file), "env-token")
 
     def test_captions_404_is_old_server_not_fatal(self):
         client = sc.ClipsClient(self.base + "/old", "tok")

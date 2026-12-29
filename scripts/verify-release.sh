@@ -5,7 +5,7 @@
 # Usage:
 #   scripts/verify-release.sh <version> [--channel stable|beta] --local-dir DIR
 #   scripts/verify-release.sh <version> [--channel stable|beta] --remote [--latest]
-#   scripts/verify-release.sh --pointer stable|beta [--version VERSION]
+#   scripts/verify-release.sh --pointer stable|beta [--platform windows|linux|macos] [--version VERSION]
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -17,6 +17,7 @@ deploy_url() {
 }
 
 pointer=""
+platform="windows"
 version=""
 channel=""
 local_dir=""
@@ -25,6 +26,7 @@ latest=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --pointer) pointer="${2:?--pointer needs stable or beta}"; shift 2 ;;
+    --platform) platform="${2:?--platform needs windows, linux or macos}"; shift 2 ;;
     --version) version="${2:?--version needs a version}"; shift 2 ;;
     --channel) channel="${2:?--channel needs stable or beta}"; shift 2 ;;
     --local-dir) local_dir="${2:?--local-dir needs a directory}"; shift 2 ;;
@@ -37,14 +39,18 @@ while [ $# -gt 0 ]; do
 done
 case "$channel" in ""|stable|beta) ;; *) echo "verify-release: unknown channel $channel" >&2; exit 2 ;; esac
 case "$pointer" in ""|stable|beta) ;; *) echo "verify-release: unknown pointer channel $pointer" >&2; exit 2 ;; esac
+case "$platform" in windows|linux|macos) ;; *) echo "verify-release: unknown platform $platform" >&2; exit 2 ;; esac
 
 TMP="$(mktemp -d "${TMPDIR:-/tmp}/nitroclip-verify.XXXXXX")"
 trap 'rm -rf "$TMP"' EXIT
 
 if [ -n "$pointer" ]; then
   [ -z "$local_dir" ] && [ "$remote" -eq 0 ] || { echo "verify-release: --pointer is its own mode" >&2; exit 2; }
-  json_url="$(deploy_url "$pointer.json")"
-  sig_url="$(deploy_url "$pointer.json.sig")"
+  base_file="$pointer"
+  if [ "$platform" = "linux" ]; then base_file="$pointer-linux"; fi
+  if [ "$platform" = "macos" ]; then base_file="$pointer-macos"; fi
+  json_url="$(deploy_url "$base_file.json")"
+  sig_url="$(deploy_url "$base_file.json.sig")"
   ok=0
   last_error=""
   for try in 1 2 3 4 5 6 7 8; do
