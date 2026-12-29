@@ -503,7 +503,11 @@ impl App {
                 self.sources_warm = Some(Instant::now());
             }
             let chosen = on == page;
+            resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, label));
             rail_cell(ui, r, resp.id, glyph, label, resp.hovered(), chosen);
+            if resp.has_focus() {
+                ui_kit::focus_ring(ui, r.shrink(1.0), ui_kit::RADIUS, true);
+            }
             let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
             let resp = match tip {
                 Some(t) => resp.on_hover_text(t),

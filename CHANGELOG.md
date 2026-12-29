@@ -5,6 +5,38 @@ One section per released version, newest first. Sections use **Added**,
 version's section for the signed release manifest and release notes, and the
 app embeds this file for the post-update What's new window.
 
+## 0.11.0-nitro.77 — 2026-12-29
+
+### Added
+- First-run guided setup wizard (clips folder, start clipping on open,
+  microphone and desktop audio sources, Save clip shortcut, update channel
+  and opt-in update health). It appears once on fresh installs; settings saved
+  before it existed skip it, and every step remains editable in Settings.
+- User-initiated **Export diagnostics** from Settings → About and the
+  Feedback menu: saves a zip of recent logs, version/system info and settings
+  with tokens, stream keys and webhook URLs redacted. Nothing is uploaded.
+- **Shortcuts & desktop actions**: `nitroclip --action save-clip` /
+  `mark-moment` on all platforms; macOS `nitroclip://save-clip` and
+  `nitroclip://mark-moment` URL scheme (CFBundleURLTypes + kAEGetURL) for the
+  Shortcuts app's Open URLs action; Linux `.desktop` actions
+  (`SaveClip`/`MarkMoment`) and `x-scheme-handler/nitroclip`; Windows URL
+  protocol under HKCU and copyable URLs/commands in Settings → Shortcuts.
+- Golden/UI screenshot tests with checked-in baselines for the onboarding
+  wizard and ui_kit controls, running headlessly on Linux, macOS and Windows;
+  CI runs them separately and uploads `visual-diffs-<os>` artifacts on failure.
+- Language setting (System / English / Español) with OS-locale detection and
+  a translation catalog for the new setup, diagnostics and automation text;
+  English remains the complete interface and Spanish is filled in per surface.
+
+### Improved
+- Accessibility: custom-painted controls now expose AccessKit button,
+  checkbox, radio/combo roles and labels, and keyboard Tab/Enter/Space focus
+  is visible with a focus ring on buttons, switches, segmented options,
+  keycaps, menus, dialogs, rail items and Settings panes.
+- Diagnostics and automation tests cover redaction, archive contents, URL/CLI
+  parsing, desktop entry/plist declarations and wizard state; a keyboard test
+  drives custom controls with Tab and Enter.
+
 ## 0.11.0-nitro.76 — 2026-12-29
 
 ### Added

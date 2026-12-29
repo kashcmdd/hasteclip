@@ -38,7 +38,7 @@ pub fn dir() -> Option<PathBuf> {
 }
 
 /// The file of the session `back` sessions ago (0: this one).
-fn file_name(back: usize) -> String {
+pub(crate) fn file_name(back: usize) -> String {
     match back {
         0 => "nitroclip.log".into(),
         1 => "nitroclip.previous.log".into(),

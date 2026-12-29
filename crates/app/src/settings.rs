@@ -1821,6 +1821,15 @@ pub struct RecordSettings {
     /// ([`crate::setup::SETUP_ROUND`]): it's shown again, once, when a
     /// release needs everyone to allow them again.
     pub setup_shown: u32,
+    /// The first-run setup wizard was completed or skipped. Defaults to true
+    /// for settings saved before it existed, so only fresh installs see it;
+    /// a fresh `RecordSettings::default()` starts false.
+    #[serde(default = "yes")]
+    pub onboarding_done: bool,
+    /// Interface language (setup, diagnostics and new surfaces; English is
+    /// the fallback for strings not translated yet).
+    #[serde(default)]
+    pub language: crate::i18n::Language,
     /// Deleting a clip removes it for good instead of moving it to the
     /// Recycle Bin / Trash (then it asks first).
     pub delete_permanently: bool,
@@ -1983,6 +1992,8 @@ impl Default for RecordSettings {
             start_in_tray: true,
             close_asked: false,
             setup_shown: 0,
+            onboarding_done: false,
+            language: crate::i18n::Language::System,
             audio_sources: default_sources(),
             limiter: true,
             game_capture: None,
@@ -2393,7 +2404,7 @@ impl RecordSettings {
     }
 
     /// Settings from a saved file (defaults without one), brought up to date.
-    fn from_saved(bytes: Option<&[u8]>) -> Self {
+    pub(crate) fn from_saved(bytes: Option<&[u8]>) -> Self {
         let mut s: Self = bytes.and_then(Self::from_json).unwrap_or_default();
         // Light and system themes are removed for now: everything is Nitro dark.
         if s.theme != Theme::Dark {

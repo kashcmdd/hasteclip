@@ -131,12 +131,12 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Clips" => f.shows(&["clips folder", "location", "directory", "folder per game", "delete", "trash", "permanently", "output", "recycle", "bin"]),
         "Screenshots" => capture::SCREENSHOTS && f.shows(&["screenshots", "take a screenshot", "shortcut", "hotkey", "format", "png", "jpg", "jpeg", "copy", "clipboard", "paste", "keyboard"]),
         "Saved sound" => f.shows(&["play a sound when a clip is saved", "sound", "volume", "record the sound", "in clip", "add your own"]),
-        "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings"]),
+        "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings", "shortcuts app", "desktop action", "desktop actions", "automation", "url", "command line"]),
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
-        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "dimming", "readability", "contrast", "scale", "text size", "font", "motion", "animation", "accessibility", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence", "notifications", "overlay", "on-screen", "indicator"]),
-        "About" => f.shows(&["update", "version", "what's new", "changelog", "release history", "show what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
+        "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "dimming", "readability", "contrast", "scale", "text size", "font", "motion", "animation", "accessibility", "language", "localization", "localisation", "spanish", "español", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence", "notifications", "overlay", "on-screen", "indicator"]),
+        "About" => f.shows(&["update", "version", "what's new", "changelog", "release history", "show what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults", "diagnostics", "diagnostic", "bundle", "logs", "log zip", "crash", "report", "export"]),
         _ => false,
     }
 }
@@ -1175,6 +1175,7 @@ impl App {
         // set from here): it may ask to confirm them, and has the last word.
         let desktop = self.hotkeys.as_ref().is_ok_and(|h| h.via_desktop() && !h.keys_set_here());
         let mut add = false;
+        let (mut copy_save, mut copy_mark, mut open_shortcuts) = (false, false, false);
         ui_kit::list(ui, "shortcuts", |l| {
             let actions: Vec<ShortcutAction> = self.settings.shortcuts.actions().into_iter().filter(|a| a.available()).collect();
             let clips = actions.iter().filter(|a| a.saves_clip()).count();
@@ -1218,7 +1219,38 @@ impl App {
                     h.configure_desktop();
                 }
             }
+            if f.shows(&["shortcuts app", "desktop action", "desktop actions", "automation", "url", "command line", "macos shortcuts"]) {
+                let note = if cfg!(target_os = "macos") {
+                    "In the Shortcuts app, add Open URLs and use nitroclip://save-clip or nitroclip://mark-moment while NitroClip runs."
+                } else if cfg!(target_os = "linux") {
+                    "Save clip and Mark moment are desktop actions of NitroClip's launcher entry; scripts can run nitroclip --action save-clip or open nitroclip://save-clip."
+                } else {
+                    "Use nitroclip://save-clip or nitroclip://mark-moment from shortcuts and other apps, or run nitroclip --action save-clip while NitroClip runs."
+                };
+                l.row(Row::new(crate::i18n::t("Shortcuts & desktop actions")).note(note), |ui| {
+                    if Btn::normal(crate::i18n::t("Copy save-clip URL")).small().show(ui).clicked() {
+                        copy_save = true;
+                    }
+                    if Btn::normal(crate::i18n::t("Copy mark-moment URL")).small().show(ui).clicked() {
+                        copy_mark = true;
+                    }
+                    if cfg!(target_os = "macos") && Btn::normal(crate::i18n::t("Open Shortcuts")).small().show(ui).clicked() {
+                        open_shortcuts = true;
+                    }
+                });
+            }
         });
+        if copy_save {
+            ui.ctx().copy_text(crate::automation::Action::SaveClip.url());
+            self.toast_icon(icon::COPY, crate::i18n::t("URL copied"));
+        }
+        if copy_mark {
+            ui.ctx().copy_text(crate::automation::Action::MarkMoment.url());
+            self.toast_icon(icon::COPY, crate::i18n::t("URL copied"));
+        }
+        if open_shortcuts {
+            open_with_system("shortcuts://");
+        }
         if add {
             // Its length: the first common one no other Save clip shortcut has.
             let s = &self.settings.shortcuts;
@@ -1549,6 +1581,30 @@ impl App {
                         apply_prefs(ui.ctx(), &self.settings);
                     }
                 });
+                let language = self.settings.language;
+                let choices: Vec<Choice> = crate::i18n::Language::ALL
+                    .into_iter()
+                    .map(|l| {
+                        let note = match l {
+                            crate::i18n::Language::System => crate::i18n::Language::System.resolved().label().to_owned(),
+                            other => other.label().to_owned(),
+                        };
+                        Choice::new(l.label()).note(note)
+                    })
+                    .collect();
+                let now = crate::i18n::Language::ALL.iter().position(|l| *l == language).unwrap_or(0);
+                l.row(
+                    Row::new(crate::i18n::t("Language"))
+                        .tip(crate::i18n::t("Interface language"), "Choose the language for setup, diagnostics and other translated parts of NitroClip. English is complete; Spanish is being added in pieces, starting with the new setup and diagnostic screens.")
+                        .note(crate::i18n::t("System follows your desktop")),
+                    |ui| {
+                        let field = ChoiceField { id: "language", choices, custom: None, width: 150.0 };
+                        if let Some(Chosen::Choice(i)) = field.show(ui, Some(now), 0) {
+                            self.settings.language = crate::i18n::Language::ALL[i];
+                            crate::i18n::set_language(self.settings.language);
+                        }
+                    },
+                );
             }
             if f.shows(&["open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised"]) {
                 let mut on = crate::autostart::is_on();
@@ -1679,6 +1735,7 @@ impl App {
         let about_ctx = ui.ctx().clone();
         let mut next_channel = None;
         let mut history_view: Option<String> = None;
+        let mut export_diag = false;
         ui_kit::list(ui, "about", |l| {
             if f.shows(&["update", "version", "what's new", "show what's new", "changelog", "release history"]) {
                 let title = format!("NitroClip {}", self.updater.version());
@@ -1847,6 +1904,22 @@ impl App {
                 l.row(Row::new("Last verified").note(verified), |_| {});
                 l.row(Row::new("Offline grace").note(grace), |_| {});
             }
+            // A user-initiated crash/log bundle: saved locally, never sent.
+            if f.shows(&["diagnostics", "diagnostic", "bundle", "logs", "log zip", "crash", "report", "export"]) {
+                l.row(
+                    Row::new(crate::i18n::t("Diagnostics bundle"))
+                        .tip(
+                            crate::i18n::t("Export diagnostics"),
+                            crate::i18n::t("Share logs and system info for a bug report. Secrets and tokens are removed."),
+                        )
+                        .note(crate::i18n::t("Logs, system info and redacted settings for a bug report")),
+                    |ui| {
+                        if Btn::normal(crate::i18n::t("Export…")).small().id("export_diagnostics").show(ui).clicked() {
+                            export_diag = true;
+                        }
+                    },
+                );
+            }
             // The copyright notice the GPL asks copies to keep showing.
             if f.shows(&["license", "licence", "about", "source code", "copyright", "open source"]) {
                 l.row(Row::new("License").note("© Kaillr. Free software under the GNU GPL, version 3 or later. NitroClip is an unofficial fork of HasteClip."), |ui| {
@@ -1864,6 +1937,9 @@ impl App {
                 });
             }
         });
+        if export_diag {
+            self.export_diagnostics();
+        }
         if let Some(version) = history_view {
             self.changelog_view = Some(version);
         }
@@ -2224,6 +2300,10 @@ impl App {
                     fresh.library_sort = self.settings.library_sort;
                     fresh.last_seen_version = self.settings.last_seen_version.clone();
                     fresh.show_whats_new = self.settings.show_whats_new;
+                    // Not a preference: setup doesn't run again after a reset,
+                    // and the chosen language stays.
+                    fresh.onboarding_done = true;
+                    fresh.language = self.settings.language;
                     fresh.stream.destinations = std::mem::take(&mut self.settings.stream.destinations);
                     // Not a setting: a star asked for and answered stays answered.
                     fresh.star = std::mem::take(&mut self.settings.star);
@@ -2295,6 +2375,7 @@ fn shorten_home(path: &str) -> String {
 }
 
 fn apply_prefs(ctx: &egui::Context, settings: &crate::settings::RecordSettings) {
+    crate::i18n::set_language(settings.language);
     ui_kit::apply_display_prefs(ctx, settings.ui_scale, settings.text_scale, settings.high_contrast, settings.reduce_motion);
 }
 
@@ -2356,6 +2437,10 @@ fn pane_row(ui: &mut egui::Ui, pane: Pane, chosen: bool, found: Option<bool>, lo
     ui.painter().text(lead, Align2::CENTER_CENTER, pane.icon(), FontId::new(17.0, theme::fill_family()), text);
     let w = if chosen { W::Medium } else { W::Regular };
     ui.painter().text(Pos2::new(lead.x + 22.0, rect.center().y), Align2::LEFT_CENTER, pane.label(), theme::font(13.5, w), text);
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, chosen, pane.label()));
+    if resp.has_focus() {
+        ui_kit::focus_ring(ui, rect, ui_kit::RADIUS, true);
+    }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     match locked {
         Some(why) => {

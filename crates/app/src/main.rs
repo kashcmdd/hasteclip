@@ -26,6 +26,7 @@ mod account_ui;
 mod app_icons;
 mod archive;
 mod autostart;
+mod automation;
 mod away;
 mod background;
 mod canvas_ui;
@@ -49,6 +50,7 @@ mod collections;
 mod control;
 mod crop_ui;
 mod demo;
+mod diagnostics;
 mod fonts;
 mod groups_ui;
 mod inspector_ui;
@@ -77,6 +79,7 @@ mod glass;
 mod go_live;
 mod handoff;
 mod hover_play;
+mod i18n;
 mod import_apps;
 mod import_ui;
 #[cfg(windows)]
@@ -96,6 +99,7 @@ mod overlay;
 mod nitro_links;
 mod nitro_share;
 mod nitrowake;
+mod onboarding;
 mod picture;
 mod placement_ui;
 mod player;
@@ -149,6 +153,9 @@ mod web_images;
 mod viewer;
 mod waveform;
 mod wheel;
+
+#[cfg(test)]
+mod visual_tests;
 
 use crate::ui_kit::Dismissed as _;
 use std::path::{Path, PathBuf};
@@ -390,6 +397,22 @@ fn main() -> eframe::Result<()> {
     // `capture::logging`): to the terminal, and once it's started, the log
     // file. `HASTECLIP_LOG` can ask for more.
     capture::logging::start(std::env::var("HASTECLIP_LOG").ok().as_deref());
+    // A shortcut/desktop action/URL launch (`nitroclip --action save-clip`,
+    // `nitroclip://mark-moment`): hand it to the running app over its local
+    // control port and exit, before single-instance or settings work.
+    if let Some(action) = automation::action_from_args(std::env::args().skip(1)) {
+        log::info!("automation: asking NitroClip to {}", action.slug());
+        let result = automation::run(action);
+        match &result {
+            Ok(()) => log::info!("automation: done"),
+            Err(e) => log::error!("automation failed: {e}"),
+        }
+        capture::logging::flush();
+        if result.is_err() {
+            std::process::exit(1);
+        }
+        return Ok(());
+    }
     // An installed app has no console: what it logs goes to its log file
     // (`HASTECLIP_LOG` does the same in a development build, or a test
     // instance, to check it). Not yet while another HasteClip runs: a log
@@ -470,7 +493,10 @@ fn main() -> eframe::Result<()> {
     if !test_instance {
         // Updates can rename/move the executable: keep Start with the computer current.
         autostart::refresh_path();
+        // Windows: keep the nitroclip:// URL protocol pointed at this copy.
+        automation::register_url_scheme();
     }
+    crate::i18n::set_language(settings.language);
     // While a license hasn't been accepted yet, the app opens its window so the
     // gate is visible instead of hiding in the tray. NitroWake starts only
     // after the gate unlocks (see App::logic).
@@ -1103,6 +1129,8 @@ struct App {
     close_dialog: bool,
     /// macOS: the permissions screen is up (once, at the first launch).
     setup_open: bool,
+    /// The first-run setup wizard's state, while it's open (see `onboarding`).
+    onboarding: Option<onboarding::State>,
     /// What was shown last frame (page, library filter, Settings' pane), to
     /// scroll a new view back to the top and bring its content in.
     last_view: Option<(Page, library::Filter, Option<settings_ui::Pane>)>,
@@ -1196,6 +1224,7 @@ impl App {
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
         let recovered_outside = capture::output::recovered_clips().len();
+        crate::i18n::set_language(settings.language);
         // Decide once, at startup, whether to show the post-update What's new
         // window. On a fresh install save the version and skip; existing users
         // upgrading see entries up to the running version (newest first).
@@ -1477,6 +1506,7 @@ impl App {
             close_dialog: false,
             wake_prompt,
             setup_open,
+            onboarding: None,
             edit_return: None,
             nav: nav::History::default(),
             web_images: Default::default(),
@@ -1628,7 +1658,7 @@ impl App {
             && !default_dir.exists();
         // Never miss a moment: arm the buffer when the license gate unlocks
         // (unless it can't work yet, or the permissions screen is up).
-        app.start_buffer_when_licensed = app.settings.auto_start_buffer && !open_sources && !open_review && !app.setup_open;
+        app.start_buffer_when_licensed = app.settings.auto_start_buffer && !open_sources && !open_review && !app.setup_open && app.settings.onboarding_done;
         app
     }
 
@@ -2163,6 +2193,7 @@ impl eframe::App for App {
             ctx.request_repaint_after(Duration::from_millis(120));
             return;
         }
+        self.maybe_open_onboarding(&ctx);
         let mut laps = Laps::start();
         // Debug log: playing a clip, a long wait between one UI update
         // starting and the next (the update itself is timed by `laps`; this
@@ -2322,6 +2353,7 @@ impl eframe::App for App {
             || self.close_dialog
             || self.wake_prompt
             || self.setup_open
+            || self.onboarding.is_some()
             || self.show_keys.is_some()
             || ctx.memory(|m| m.top_modal_layer().is_some())
             || ctx.any_popup_open();
@@ -2393,6 +2425,7 @@ impl eframe::App for App {
         self.projector_window(&ctx);
         #[cfg(target_os = "macos")]
         self.setup_dialog(&ctx);
+        self.onboarding_dialog(&ctx);
         ui_kit::pointer_cursor(&ctx);
         ui_kit::lenient_clicks(&ctx);
         laps.lap("dialogs");
@@ -2869,6 +2902,7 @@ impl App {
                 }
                 tray::Cmd::SaveClip => self.save_clip(),
                 tray::Cmd::ShareLastClip => self.share_last_clip(),
+                tray::Cmd::Action(action) => self.run_automation(ctx, action),
                 tray::Cmd::ToggleBuffer => self.toggle_buffer(),
                 tray::Cmd::ToggleMicMute => self.toggle_mic_mute(),
                 tray::Cmd::ToggleOverlay => {
@@ -4160,6 +4194,28 @@ impl App {
             if mute { egui_phosphor::regular::MICROPHONE_SLASH } else { egui_phosphor::regular::MICROPHONE },
             if mute { "Microphone muted" } else { "Microphone unmuted" },
         );
+    }
+
+    /// Do a macOS Shortcuts / native automation action that arrived without a
+    /// control connection.
+    fn run_automation(&mut self, ctx: &egui::Context, action: crate::automation::Action) {
+        match action {
+            crate::automation::Action::SaveClip => {
+                if self.rec_state.clipping {
+                    self.save_clip();
+                } else if self.rec_state.recording {
+                    let _ = self.quick_save.mark_moment();
+                } else {
+                    self.toast_error("Clipping isn't on");
+                }
+            }
+            crate::automation::Action::MarkMoment => {
+                if !self.quick_save.mark_moment() {
+                    self.toast_error("Not recording");
+                }
+            }
+        }
+        ctx.request_repaint();
     }
 
     /// Share the most recently saved clip to Nitro (tray menu).

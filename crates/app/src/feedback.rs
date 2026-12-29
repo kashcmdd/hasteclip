@@ -26,13 +26,18 @@ pub(crate) enum Choice {
     Idea,
     Ideas,
     Star,
+    Export,
 }
 
 /// The rail's feedback item in `r`, and its menu: what was chosen in it.
 pub(crate) fn item(ui: &mut egui::Ui, r: Rect) -> Option<Choice> {
     let resp = ui.interact(r, egui::Id::new(("rail", "Feedback")), Sense::click());
     let open = egui::Popup::is_id_open(ui.ctx(), resp.id.with("menu"));
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Button, true, open, "Feedback"));
     crate::shell::rail_cell(ui, r, resp.id, egui_phosphor::fill::CHAT_CIRCLE_DOTS, "Feedback", resp.hovered(), open);
+    if resp.has_focus() {
+        ui_kit::focus_ring(ui, r.shrink(1.0), ui_kit::RADIUS, true);
+    }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     let resp = if open { resp } else { resp.on_hover_text("Report a bug or suggest an idea") };
     ui_kit::menu_popup_beside(&resp, 240.0, |ui| {
@@ -44,6 +49,9 @@ pub(crate) fn item(ui: &mut egui::Ui, r: Rect) -> Option<Choice> {
         }
         if Item::new("Suggest an idea").icon(icon::LIGHTBULB).show(ui).clicked() {
             return Some(Choice::Idea);
+        }
+        if Item::new(crate::i18n::t("Export diagnostics…")).icon(icon::FILE_ZIP).tip(crate::i18n::t("Save a zip of logs, system info and redacted settings; nothing is sent anywhere")).show(ui).clicked() {
+            return Some(Choice::Export);
         }
         ui_kit::menu_sep(ui);
         if Item::new("Ideas others asked for").icon(icon::THUMBS_UP).tip("The most wanted first: give the ones you'd like a thumbs up").show(ui).clicked() {
@@ -60,7 +68,12 @@ pub(crate) fn item(ui: &mut egui::Ui, r: Rect) -> Option<Choice> {
 impl App {
     /// Do what the feedback menu was asked for.
     pub(crate) fn feedback(&mut self, ctx: &egui::Context, choice: Choice) {
+        if choice == Choice::Export {
+            self.export_diagnostics();
+            return;
+        }
         let url = match choice {
+            Choice::Export => return,
             Choice::Bug => {
                 // Shown first, so the browser opens in front of it.
                 if let Some(log) = crate::logfile::current()
@@ -79,6 +92,25 @@ impl App {
             }
         };
         ctx.open_url(egui::OpenUrl::new_tab(url));
+    }
+
+    /// Ask where to save a diagnostics zip, then write it. Nothing is sent:
+    /// the file stays wherever the person picks until they share it.
+    pub(crate) fn export_diagnostics(&mut self) {
+        let mut dialog = rfd::FileDialog::new()
+            .add_filter("Zip archive", &["zip"])
+            .set_file_name(crate::diagnostics::suggested_name());
+        if let Some(dir) = dirs::download_dir().or_else(dirs::home_dir) {
+            dialog = dialog.set_directory(dir);
+        }
+        let Some(path) = dialog.save_file() else { return };
+        match crate::diagnostics::export(&path, &self.settings) {
+            Ok(path) => {
+                let text = crate::i18n::format("Diagnostics bundle saved to {}", &[&path.display().to_string()]);
+                self.toast_icon(icon::FILE_ZIP, text);
+            }
+            Err(e) => self.toast_error(crate::i18n::format("Couldn't export diagnostics: {}", &[&e])),
+        }
     }
 
     /// How the picture is recorded, for a bug report (Windows: what most

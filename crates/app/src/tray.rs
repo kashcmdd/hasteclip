@@ -23,6 +23,11 @@ pub enum Cmd {
     ToggleBuffer,
     ToggleMicMute,
     ToggleOverlay,
+    /// Save clip / mark moment asked for by macOS Shortcuts or another
+    /// native automation entry point (the CLI and Linux desktop actions go
+    /// through the control protocol).
+    #[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+    Action(crate::automation::Action),
     Quit,
 }
 
@@ -356,10 +361,13 @@ mod mac {
 
     use super::Cmd;
 
-    /// `kCoreEventClass`, `kAEReopenApplication` (the Apple event's class and
-    /// id, four-character codes).
+    /// `kCoreEventClass`, `kAEReopenApplication` and `kAEGetURL` (the Apple
+    /// event's class and ids, four-character codes).
     const CORE_EVENT_CLASS: u32 = u32::from_be_bytes(*b"aevt");
     const REOPEN_APPLICATION: u32 = u32::from_be_bytes(*b"rapp");
+    const GET_URL: u32 = u32::from_be_bytes(*b"GURL");
+    /// `keyDirectObject` ('----').
+    const DIRECT_OBJECT: u32 = u32::from_be_bytes(*b"----");
 
     pub struct Ivars {
         tx: mpsc::Sender<Cmd>,
@@ -380,6 +388,24 @@ mod mac {
                 let _ = self.ivars().tx.send(Cmd::Open);
                 self.ivars().ctx.request_repaint();
             }
+
+            /// A Shortcut's *Open URLs* action (or `open nitroclip://…`)
+            /// opened one of our URLs: save a clip or mark the moment.
+            #[unsafe(method(handleGetUrl:withReplyEvent:))]
+            fn handle_get_url(&self, event: &AnyObject, _reply: &AnyObject) {
+                // SAFETY: the event is an Apple event with a direct-object
+                // descriptor; both selectors are AppKit/Foundation methods
+                // sent to live objects.
+                let desc: *mut AnyObject = unsafe { msg_send![event, paramDescriptorForKeyword: DIRECT_OBJECT] };
+                let Some(desc) = (unsafe { desc.as_ref() }) else { return };
+                let text: *mut objc2_foundation::NSString = unsafe { msg_send![desc, stringValue] };
+                let Some(text) = (unsafe { text.as_ref() }) else { return };
+                let url = text.to_string();
+                if let Some(action) = crate::automation::action_from_url(&url) {
+                    let _ = self.ivars().tx.send(Cmd::Action(action));
+                    self.ivars().ctx.request_repaint();
+                }
+            }
         }
     );
 
@@ -398,6 +424,7 @@ mod mac {
             // kept by the tray (`Inner`) and taken off again as it goes.
             unsafe {
                 let _: () = msg_send![&manager, setEventHandler: &*this, andSelector: sel!(handleReopen:withReplyEvent:), forEventClass: CORE_EVENT_CLASS, andEventID: REOPEN_APPLICATION];
+                let _: () = msg_send![&manager, setEventHandler: &*this, andSelector: sel!(handleGetUrl:withReplyEvent:), forEventClass: CORE_EVENT_CLASS, andEventID: GET_URL];
             }
             Some(this)
         }
@@ -410,6 +437,7 @@ mod mac {
             let manager: Retained<NSObject> = unsafe { msg_send![objc2::class!(NSAppleEventManager), sharedAppleEventManager] };
             unsafe {
                 let _: () = msg_send![&manager, removeEventHandlerForEventClass: CORE_EVENT_CLASS, andEventID: REOPEN_APPLICATION];
+                let _: () = msg_send![&manager, removeEventHandlerForEventClass: CORE_EVENT_CLASS, andEventID: GET_URL];
             }
         }
     }
@@ -424,6 +452,8 @@ mod mac {
         fn four_character_codes() {
             assert_eq!(CORE_EVENT_CLASS, 0x6165_7674);
             assert_eq!(REOPEN_APPLICATION, 0x7261_7070);
+            assert_eq!(GET_URL, 0x4755_524c);
+            assert_eq!(DIRECT_OBJECT, 0x2d2d_2d2d);
         }
     }
 }
@@ -478,6 +508,17 @@ mod linux {
                     }
                     Cmd::SaveClip => {
                         self.quick.save();
+                        return;
+                    }
+                    Cmd::Action(a) => {
+                        match a {
+                            crate::automation::Action::SaveClip => {
+                                self.quick.save();
+                            }
+                            crate::automation::Action::MarkMoment => {
+                                let _ = self.quick.mark_moment();
+                            }
+                        }
                         return;
                     }
                     Cmd::Quit => crate::quit_now(),
@@ -587,7 +628,7 @@ pub fn claim() -> Option<Option<std::net::TcpListener>> {
 
 /// Where the first one listens. Fixed, so a later one knows where to knock
 /// (nothing special).
-const PORT: u16 = 52132;
+pub(crate) const PORT: u16 = 52132;
 
 /// Another HasteClip runs (or something else has its port): asked before
 /// [`claim`], which may then show that one and exit.

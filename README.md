@@ -200,6 +200,21 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   pointers support rollout percentages, skip/expiry refresh, revocation and
   rollback, and an update that crashes during its first-launch health window is
   marked bad and restored to the previous signed release.
+- **Setup, diagnostics and automation.** Fresh installs get a three-step
+  guided setup (clips folder, sound sources and Save clip shortcut, updates);
+  Settings → About and the Feedback menu export a diagnostics zip of recent
+  logs, system info and settings with tokens, stream keys and webhook URLs
+  removed. Shortcuts and desktop tools have **Save clip** and **Mark moment**
+  actions: `nitroclip --action save-clip|mark-moment` everywhere, macOS
+  `nitroclip://save-clip` / `nitroclip://mark-moment` URLs for the Shortcuts
+  app, Linux `.desktop` actions (plus `x-scheme-handler/nitroclip`) and a
+  Windows URL protocol. See [`docs/automation.md`](docs/automation.md).
+  Accessibility adds AccessKit roles/labels and visible keyboard focus for
+  custom controls, and the Language setting (System / English / Español)
+  uses a translation catalog for the new setup, diagnostics and automation
+  surfaces; English remains the complete interface. Golden/UI screenshot
+  tests run headlessly on all three platforms with checked-in baselines
+  (`docs/visual-tests.md`).
 - **Build identity.** The app crate and executable are **`nitroclip`**
   (`nitroclip.exe` on Windows, `NitroClip.app` on macOS,
   `NitroClip-linux-x64.tar.gz` on Linux). Startup entries and shortcuts are

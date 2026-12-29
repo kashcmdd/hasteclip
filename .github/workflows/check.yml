@@ -58,7 +58,19 @@ jobs:
           echo "LD_LIBRARY_PATH=$RUNNER_TEMP/$ffmpeg_build/lib" >> "$GITHUB_ENV"
           "$RUNNER_TEMP/$ffmpeg_build/bin/ffmpeg" -hide_banner -version | sed -n 1p
 
+      # Golden/UI screenshot tests: software-rendered, no display server needed.
+      - name: UI snapshot tests
+        run: cargo test -p nitroclip visual_tests -- --nocapture
+
       - run: cargo test --workspace
+
+      - name: Upload UI snapshot diffs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: visual-diffs-linux
+          path: target/visual-diffs/
+          if-no-files-found: ignore
 
   mac:
     # Apple Silicon, built for the macOS the release supports.
@@ -91,7 +103,18 @@ jobs:
           echo "$RUNNER_TEMP/ffmpeg" >> "$GITHUB_PATH"
           "$RUNNER_TEMP/ffmpeg/ffmpeg" -hide_banner -version | sed -n 1p
 
+      - name: UI snapshot tests
+        run: cargo test -p nitroclip visual_tests -- --nocapture
+
       - run: cargo test --workspace
+
+      - name: Upload UI snapshot diffs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: visual-diffs-macos
+          path: target/visual-diffs/
+          if-no-files-found: ignore
 
   windows:
     runs-on: windows-latest
@@ -121,4 +144,15 @@ jobs:
           Add-Content $env:GITHUB_PATH $bin
           (& (Join-Path $bin 'ffmpeg.exe') -hide_banner -version)[0]
 
+      - name: UI snapshot tests
+        run: cargo test -p nitroclip visual_tests -- --nocapture
+
       - run: cargo test --workspace
+
+      - name: Upload UI snapshot diffs
+        if: failure()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: visual-diffs-windows
+          path: target/visual-diffs/
+          if-no-files-found: ignore

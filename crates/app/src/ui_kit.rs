@@ -507,6 +507,17 @@ pub enum Kind {
     On,
 }
 
+/// Draw a visible keyboard-focus ring inside `rect` for custom-painted
+/// controls. egui already moves focus with Tab and activates focused
+/// `Sense::click()` widgets with Space/Enter; this makes where focus is
+/// visible for keyboard and low-vision users.
+pub fn focus_ring(ui: &egui::Ui, rect: Rect, radius: u8, focused: bool) {
+    if focused {
+        let p = theme::pal(ui);
+        ui.painter().rect_stroke(rect.shrink(1.0), radius, Stroke::new(2.0, p.primary), StrokeKind::Inside);
+    }
+}
+
 /// A button: an optional icon, a label, an optional trailing icon or keycap.
 /// Its width follows its content smoothly when the words change.
 pub struct Btn<'a> {
@@ -765,7 +776,18 @@ impl<'a> Btn<'a> {
                 let bar = Rect::from_min_max(Pos2::new(rect.left(), rect.bottom() - 2.0), Pos2::new(rect.left() + rect.width() * f.clamp(0.0, 1.0), rect.bottom()));
                 painter.rect_filled(bar, 0, theme::fade(fg, 0.6));
             }
+            if usable && resp.has_focus() {
+                focus_ring(ui, rect, self.corners.nw, true);
+            }
         }
+        let accessible_label = if self.label.is_empty() {
+            self.tip.clone().or_else(|| self.trail.map(|_| "More".to_owned())).unwrap_or_default()
+        } else {
+            self.label.clone()
+        };
+        resp.widget_info(|| {
+            egui::WidgetInfo::labeled(egui::WidgetType::Button, usable, accessible_label.clone())
+        });
         crate::demo::mark(ui.ctx(), || format!("button:{}", if self.label.is_empty() { self.tip.as_deref().unwrap_or("") } else { &self.label }), resp.rect);
         if let Some(why) = &self.locked {
             // Its own click, apart from the button's: it says why, and the
@@ -921,6 +943,8 @@ pub fn keycaps(ui: &mut egui::Ui, keys: &[String], listening: bool) -> Response 
         painter.galley(cap.center() - g.size() / 2.0, g, if plain { p.text2 } else { p.text });
         x += cw + 4.0;
     }
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, caps.join("+")));
+    focus_ring(ui, rect, RADIUS, resp.has_focus());
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -965,6 +989,11 @@ pub fn switch(ui: &mut egui::Ui, on: &mut bool) -> Response {
     let c = Pos2::new(rect.left() + 10.0 + 14.0 * t, rect.center().y);
     ui.painter().circle_filled(c + vec2(0.0, 1.0), 8.0, Color32::from_black_alpha(50));
     ui.painter().circle_filled(c, 8.0, if enabled { knob } else { theme::fade(knob, 0.7) });
+    let on_value = *on;
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::Checkbox, enabled, on_value, ""));
+    if resp.has_focus() {
+        ui.painter().rect_stroke(rect.expand(2.0), 12, Stroke::new(1.5, p.primary), StrokeKind::Outside);
+    }
     resp.on_hover_cursor(egui::CursorIcon::PointingHand)
 }
 
@@ -1054,6 +1083,10 @@ fn segmented_opts_styled(ui: &mut egui::Ui, id: impl std::hash::Hash + std::fmt:
         crate::demo::mark(ui.ctx(), || format!("button:{}", if o.label.is_empty() { o.tip.unwrap_or("") } else { o.label }), r);
         let hv = theme::toggle(ui.ctx(), resp.id.with("hv"), resp.hovered() && enabled, theme::FAST);
         let on = i == chosen;
+        resp.widget_info(|| egui::WidgetInfo::selected(egui::WidgetType::RadioButton, enabled, on, o.label));
+        if enabled && resp.has_focus() {
+            focus_ring(ui, r, 4, true);
+        }
         if hv > 0.0 && !on {
             painter.rect_filled(r, 4, theme::fade(p.sel, hv * 0.75));
         }
@@ -1112,6 +1145,8 @@ pub fn select(ui: &mut egui::Ui, value: &str, min_w: f32) -> Response {
     let tc = if enabled { p.text } else { theme::fade(p.text, 0.55) };
     let elided = g.elided;
     painter.galley(Pos2::new(rect.left() + 11.0, rect.center().y - g.size().y / 2.0), g, tc);
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::ComboBox, enabled, value));
+    focus_ring(ui, rect, RADIUS, resp.has_focus());
     let resp = if elided { resp.on_hover_text(value) } else { resp };
     let rot = theme::toggle(ui.ctx(), resp.id.with("open"), open, theme::NORMAL);
     chevron(&painter, Pos2::new(rect.right() - 15.0, rect.center().y), 4.0, rot, p.text3);
@@ -1136,6 +1171,10 @@ pub fn info(ui: &mut egui::Ui, title: &str, body: &str) -> Response {
         ui.painter().circle_filled(rect.center(), 9.0, theme::fade(p.sel, hv * 1.4));
     }
     ui.painter().text(rect.center(), Align2::CENTER_CENTER, icon::INFO, FontId::proportional(14.0), theme::mix(p.text3, p.text, hv));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::WidgetType::Button, true, title));
+    if resp.has_focus() {
+        ui.painter().circle_stroke(rect.center(), 10.0, Stroke::new(1.5, p.primary));
+    }
     let resp = resp.on_hover_cursor(egui::CursorIcon::PointingHand);
     egui::Popup::from_toggle_button_response(&resp)
         .id(id)

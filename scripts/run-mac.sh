@@ -65,6 +65,14 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
     <key>NSHighResolutionCapable</key><true/>
     <key>NSMicrophoneUsageDescription</key><string>NitroClip records your microphone into your clips when you add it as a source.</string>
     <key>NSCameraUsageDescription</key><string>NitroClip puts your webcam into your clips when you turn it on.</string>
+    <key>CFBundleURLTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleURLName</key><string>io.github.nitroclip.NitroClip.dev</string>
+            <key>CFBundleURLSchemes</key>
+            <array><string>nitroclip</string></array>
+        </dict>
+    </array>
 </dict>
 </plist>
 PLIST
