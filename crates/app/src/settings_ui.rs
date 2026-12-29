@@ -136,7 +136,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
         "App" => f.shows(&["appearance", "theme", "dark", "light", "system", "background", "wallpaper", "image", "picture", "dim", "dimming", "readability", "contrast", "scale", "text size", "font", "motion", "animation", "accessibility", "open at login", "autostart", "startup", "start with", "start in the tray", "start in the menu bar", "start minimized", "start minimised", "closing the window", "tray", "menu bar", "quit", "discord", "activity", "rich presence", "notifications", "overlay", "on-screen", "indicator"]),
-        "About" => f.shows(&["update", "version", "what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
+        "About" => f.shows(&["update", "version", "what's new", "changelog", "release history", "show what's new", "license", "licence", "about", "source code", "copyright", "open source", "reset", "defaults"]),
         _ => false,
     }
 }
@@ -1678,12 +1678,18 @@ impl App {
         let idle = self.rec_state.idle();
         let about_ctx = ui.ctx().clone();
         let mut next_channel = None;
+        let mut history_view: Option<String> = None;
         ui_kit::list(ui, "about", |l| {
-            if f.shows(&["update", "version", "what's new"]) {
+            if f.shows(&["update", "version", "what's new", "show what's new", "changelog", "release history"]) {
                 let title = format!("NitroClip {}", self.updater.version());
                 l.row(Row::new(&title).note(line.clone()), |ui| {
-                    if Btn::ghost("What's new").small().show(ui).clicked() {
-                        ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/releases", crate::update::REPO)));
+                    if Btn::ghost("What's new").small().tip("Read the release notes for this version").show(ui).clicked() {
+                        let current = env!("CARGO_PKG_VERSION");
+                        if crate::changelog::entry_for(current).is_some() {
+                            history_view = Some(current.to_owned());
+                        } else {
+                            ui.ctx().open_url(egui::OpenUrl::new_tab(format!("{}/releases", crate::update::REPO)));
+                        }
                     }
                     match status {
                         Status::Ready(_) => {
@@ -1712,7 +1718,7 @@ impl App {
                     let notes = notes.trim();
                     if !notes.is_empty() {
                         let shown: String = notes.chars().take(1400).collect();
-                        l.row(Row::new("What's new").note(shown), |_| {});
+                        l.row(Row::new("Update notes").note(shown), |_| {});
                     }
                 }
                 if let Some(version) = self.updater.skipped_version() {
@@ -1722,7 +1728,25 @@ impl App {
                         }
                     });
                 }
+                for version in crate::update_sign::bad_versions_active() {
+                    l.row(
+                        Row::new("Blocked update")
+                            .tip("Blocked update", "This version crashed on first launch, so it is not offered again until its 7-day block expires or you try it again.")
+                            .note(format!("Version {version} crashed on first launch and won't be offered.")),
+                        |ui| {
+                            if Btn::normal("Try this version again").small().show(ui).clicked() {
+                                crate::update_sign::clear_bad_version(&version);
+                                self.updater.check();
+                            }
+                        },
+                    );
+                }
                 l.row(Row::new("Update automatically"), |ui| ui_kit::switch(ui, &mut self.settings.auto_update));
+                l.row(
+                    Row::new("Show what's new after updates")
+                        .tip("Show what's new after updates", "After an update, show a What's new window with the release notes for the new version and any versions you skipped. First installs skip it."),
+                    |ui| ui_kit::switch(ui, &mut self.settings.show_whats_new),
+                );
                 let report_note = if self.settings.update_health_reports {
                     "On — anonymous counts only (no identifiers, clips or account)"
                 } else {
@@ -1764,6 +1788,23 @@ impl App {
                         }
                     },
                 );
+            }
+            if f.shows(&["release history", "changelog", "what's new"]) {
+                let entries = crate::changelog::entries();
+                l.row(
+                    Row::new("Release history")
+                        .tip("Release history", "Release notes embedded in this build for recent NitroClip versions.")
+                        .note(format!("{} version{} in this build", entries.len(), if entries.len() == 1 { "" } else { "s" })),
+                    |_| {},
+                );
+                for entry in entries {
+                    let date = if entry.date.is_empty() { "Release notes".to_owned() } else { entry.date.clone() };
+                    l.row(Row::new(&entry.version).note(date), |ui| {
+                        if Btn::ghost("View").small().show(ui).clicked() {
+                            history_view = Some(entry.version.clone());
+                        }
+                    });
+                }
             }
             // The NitroClip license key's state and offline grace.
             if f.shows(&["license key", "license status", "offline grace", "grace", "last verified", "verified", "expires", "expiry", "retry", "license", "licence", "about"]) {
@@ -1823,6 +1864,9 @@ impl App {
                 });
             }
         });
+        if let Some(version) = history_view {
+            self.changelog_view = Some(version);
+        }
         if let Some(channel) = next_channel {
             self.settings.update_channel = channel;
             self.updater = crate::update::Updater::new(about_ctx, self.settings.auto_update, channel, self.settings.update_health_reports);
@@ -2178,6 +2222,8 @@ impl App {
                     fresh.camera_controls = std::mem::take(&mut self.settings.camera_controls);
                     fresh.save_sound.custom = std::mem::take(&mut self.settings.save_sound.custom);
                     fresh.library_sort = self.settings.library_sort;
+                    fresh.last_seen_version = self.settings.last_seen_version.clone();
+                    fresh.show_whats_new = self.settings.show_whats_new;
                     fresh.stream.destinations = std::mem::take(&mut self.settings.stream.destinations);
                     // Not a setting: a star asked for and answered stays answered.
                     fresh.star = std::mem::take(&mut self.settings.star);

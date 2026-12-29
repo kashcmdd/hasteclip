@@ -191,6 +191,7 @@ jobs:
           - Built-in clip names: clips are automatically named "Game - detail - length" or "Game - length" with no setting; older timestamp clips migrate once on launch and custom names stay untouched.
           - On-screen indicator sits top-left, shows "Clip saved" plus the clip name, and toggles from Settings → App or the tray menu (unavailable on Wayland).
           - App/binary renamed to nitroclip.exe; startup entries and shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default.
+          - Post-update What's new window from the embedded CHANGELOG.md (shows skipped versions, rollback notice, Settings toggle and About release history), with CHANGELOG section extraction failing the release when missing; update state atomic backup/seq floor/clean-exit health fixes, SemVer prerelease ordering, fallback revoked/seq/rollout policy, and hardened health reporting thresholds.
           - Updates & releases: opt-in anonymous update health reports (version/platform/channel/event only) feed a release dashboard and automatic rollout guard (halves rollout on high launch-failure rate, promotes after soak; `channel-pointer.sh guard`, `--rollout`, cautious rollout after `--revoke`); release dashboard at https://nitrocmd.app/releases/ shows signed pointers, health and history; weekly pointer-expiry reminder issue; offline backup drill script and key rotation docs.
           - Packaging & signing: Linux releases include tarball, AppImage and Flatpak bundle from the same verified workflow; Windows Authenticode signing uses WINDOWS_CERT_PFX_BASE64/WINDOWS_CERT_PASSWORD when supplied (otherwise unsigned) and verifies the installer/portable binaries; macOS supports Developer ID signing plus notarization/stapling (MAC_SIGNING_P12, MAC_SIGNING_IDENTITY, NITRO_APPLE_TEAM_ID, APPLE_ID/APPLE_TEAM_ID/APPLE_APP_SPECIFIC_PASSWORD) and verifies the signed app.
           '@ | Set-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
@@ -294,11 +295,20 @@ jobs:
           set -euo pipefail
           git archive --format=zip --prefix="nitroclip-${VERSION}/" HEAD -o "Releases/NitroClip-source-${VERSION}.zip"
 
+      - name: Extract changelog section
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          python3 scripts/changelog_section.py "$VERSION" > "$RUNNER_TEMP/changelog-section.md"
+          cat "$RUNNER_TEMP/changelog-section.md" Releases/NITRO_RELEASE_NOTES.txt > "$RUNNER_TEMP/release-body.md"
+
       - name: Sign release manifest
         env:
           NITRO_SIGNING_KEY: ${{ secrets.NITRO_SIGNING_KEY }}
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
+          CHANGELOG_SECTION: ${{ runner.temp }}/changelog-section.md
         run: |
           set -euo pipefail
           if [ -z "$NITRO_SIGNING_KEY" ]; then
@@ -319,8 +329,7 @@ jobs:
                   assets[p.name] = hashlib.sha256(data).hexdigest()
                   sizes[p.name] = len(data)
           created_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-          notes_path = out / "NITRO_RELEASE_NOTES.txt"
-          notes = notes_path.read_text(encoding="utf-8", errors="replace")[:16000] if notes_path.is_file() else ""
+          notes = Path(os.environ["CHANGELOG_SECTION"]).read_text(encoding="utf-8")[:30000]
           manifest = {"version": version, "created_at": created_at, "channel": channel, "assets": assets, "sizes": sizes, "notes": notes}
           (out / "NitroClip-release.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
           PYSIGN
@@ -355,9 +364,9 @@ jobs:
             exit 1
           fi
           if [ "$CHANNEL" = "beta" ]; then
-            gh release create "$tag" Releases/* --title "NitroClip ${VERSION}" --notes-file Releases/NITRO_RELEASE_NOTES.txt --prerelease
+            gh release create "$tag" Releases/* --title "NitroClip ${VERSION}" --notes-file "$RUNNER_TEMP/release-body.md" --prerelease
           else
-            gh release create "$tag" Releases/* --title "NitroClip ${VERSION}" --notes-file Releases/NITRO_RELEASE_NOTES.txt --latest
+            gh release create "$tag" Releases/* --title "NitroClip ${VERSION}" --notes-file "$RUNNER_TEMP/release-body.md" --latest
           fi
           gh release view "$tag" --json url,tagName,assets --jq '{url:.url,tag:.tagName,assets:[.assets[].name]}'
 

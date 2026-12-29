@@ -188,7 +188,15 @@ used as this fork's branding.
   the signed size/checksum. Pointers support signed `rollout` percentages,
   crash-window bad-version recovery to the previous signed release, and the
   release workflow builds Linux and macOS artifacts alongside Windows through
-  the same verification and pointer publication. See
+  the same verification and pointer publication. The embedded `CHANGELOG.md`
+  powers a post-update **What's new** window (first installs skip it, skipped
+  versions are collapsed, rollbacks show a small notice instead); Settings →
+  About adds the toggle, **What's new** button and release history. Update
+  state is written atomically under a process lock with a `.bak` and sequence
+  floor, clean exits count as healthy, blocked versions expire after 7 days
+  with **Try this version again**, SemVer orders prereleases, and GitHub
+  fallback inherits the cached pointer's revoked list, rollout, version floor
+  and sequence floor. See
   [`docs/release-keys.md`](release-keys.md) for offline key custody, rotation
   rehearsal and Windows Authenticode signing.
 - **Per-game profiles, game detection and Discord embeds.** Settings → Video →

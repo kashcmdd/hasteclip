@@ -39,6 +39,7 @@ serde_json = "1.0.151"
 # Signing in (account.rs): PKCE's SHA-256, everywhere; checking downloaded
 # updates on macOS and Linux too.
 sha2 = "0.11"
+semver = "1.0.28"
 trash = "5"
 # "HasteClip that" (voice.rs): runs its small ONNX models, pure Rust.
 tract-onnx = "0.23.8"

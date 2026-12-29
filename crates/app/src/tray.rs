@@ -17,6 +17,7 @@ pub use crate::tray_badge::Status;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Cmd {
     Open,
+    WhatsNew,
     SaveClip,
     ShareLastClip,
     ToggleBuffer,
@@ -52,6 +53,7 @@ pub struct Tray {
 #[cfg(any(windows, target_os = "macos"))]
 struct Inner {
     _icon: tray_icon::TrayIcon,
+    _whats_new: tray_icon::menu::MenuItem,
     save: tray_icon::menu::MenuItem,
     share: tray_icon::menu::MenuItem,
     buffer: tray_icon::menu::MenuItem,
@@ -119,6 +121,7 @@ impl Tray {
             use tray_icon::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 
             let open = MenuItem::new("Open NitroClip", true, None);
+            let whats_new = MenuItem::new("What's new", true, None);
             let save = MenuItem::new("Save clip", false, None);
             let share = MenuItem::new("Share last clip", false, None);
             let buffer = MenuItem::new("Start clipping", true, None);
@@ -128,6 +131,7 @@ impl Tray {
             let menu = Menu::new();
             menu.append_items(&[
                 &open,
+                &whats_new,
                 &PredefinedMenuItem::separator(),
                 &save,
                 &share,
@@ -157,6 +161,7 @@ impl Tray {
             };
             let ids = [
                 (open.id().clone(), Cmd::Open),
+                (whats_new.id().clone(), Cmd::WhatsNew),
                 (save.id().clone(), Cmd::SaveClip),
                 (share.id().clone(), Cmd::ShareLastClip),
                 (buffer.id().clone(), Cmd::ToggleBuffer),
@@ -184,6 +189,7 @@ impl Tray {
                 rx,
                 inner: Inner {
                     _icon: tray,
+                    _whats_new: whats_new,
                     save,
                     share,
                     buffer,
@@ -467,7 +473,7 @@ mod linux {
         fn send(&self, cmd: Cmd) {
             if crate::kwin_window::hidden() {
                 match cmd {
-                    Cmd::Open | Cmd::ToggleBuffer | Cmd::ShareLastClip | Cmd::ToggleMicMute | Cmd::ToggleOverlay => {
+                    Cmd::Open | Cmd::WhatsNew | Cmd::ToggleBuffer | Cmd::ShareLastClip | Cmd::ToggleMicMute | Cmd::ToggleOverlay => {
                         crate::kwin_window::bring_back();
                     }
                     Cmd::SaveClip => {
@@ -506,6 +512,7 @@ mod linux {
             };
             vec![
                 item("Open NitroClip", true, Cmd::Open),
+                item("What's new", true, Cmd::WhatsNew),
                 ksni::MenuItem::Separator,
                 item("Save clip", self.buffering, Cmd::SaveClip),
                 item("Share last clip", self.can_share, Cmd::ShareLastClip),

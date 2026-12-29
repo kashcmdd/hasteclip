@@ -140,6 +140,8 @@ NitroClip is an unofficial fork of HasteClip by Kaillr (GPL-3.0-or-later), brand
 - Rich Discord embeds from the app: set a Discord webhook in Settings → App (stored as a secret, never logged) to post title, preview picture, game, length and share link from Share to Nitro, optionally automatically after an upload. Uses Discord's channel webhook API with mentions disabled.
 - Update rollout & health: opt-in "Share update health" sends only version/platform/channel/launch-health counters (no identifiers, clips or account; IP not stored) to clips.nitrocmd.app. `scripts/channel-pointer.sh guard <channel>` uses aggregated health to halve rollout above a failure-rate threshold or promote rollout after a soak period; revoking without explicit rollout starts cautiously. Public release dashboard https://nitrocmd.app/releases/ shows live signed pointers (version, seq, expiry, rollout, revoked), opt-in health and pointer history. A weekly workflow opens/updates an issue when pointers approach their 21-day expiry.
 - Release packaging & signing: Linux artifacts include the tarball, AppImage and Flatpak bundle (`scripts/package-linux.sh`) through the same verified pipeline. Windows Authenticode signing supports `WINDOWS_CERT_PFX_BASE64`/`WINDOWS_CERT_PASSWORD` (or `VPK_SIGN_PARAMS`) with post-build verification; macOS supports Developer ID signing (`MAC_SIGNING_IDENTITY`) plus notarization/stapling (`APPLE_ID`/`APPLE_TEAM_ID`/`APPLE_APP_SPECIFIC_PASSWORD` or API key) and entitlements. Key docs add `scripts/offline-backup-drill.sh` and scheduled rollout/expiry workflows.
+- Post-update What's new window backed by `CHANGELOG.md` (embedded in the binary): shows the running version's notes plus skipped versions, skips first installs, shows a rolled-back notice instead of notes on rollback, and adds a Settings toggle plus About Release history. Release scripts extract the version's changelog section into the signed manifest notes and release body and fail if it is missing.
+- Update state hardening: process-wide lock with atomic unique temp files, `.bak` recovery, separate seq-floor file, clean exits count as healthy, blocked versions expire after 7 days with Try this version again, SemVer prerelease ordering, and cached pointer revoked/rollout/version/seq policy on GitHub fallback. Health reports are rate-limited/deduplicated per day and the rollout guard requires minimum sample and failure counts.
 - Update reliability: release manifests carry signed asset sizes and signed release notes; the update prompt shows What's new and offers Skip this version (with Offer again in Settings). Downloads resume via HTTP Range and verify the signed size and SHA-256. Signed channel pointers support rollout percentages (`channel-pointer.sh --rollout N`), expiry refresh, revocation and rollback. A version that crashes during its first-launch health window is marked bad and the app offers the previous signed release to restore. Release keys have a custody/rotation guide (`docs/release-keys.md`) and offline rehearsal script (`scripts/rehearse-key-rotation.sh`); Windows Authenticode signing is verified when `VPK_SIGN_PARAMS` is set, and the release workflow builds Linux and macOS artifacts alongside Windows through the same signed-manifest verification and channel pointer publication.
 - Signed update channel pointers: `nitrocmd.app/updates` serves signed `stable`/`beta` pointers (with `-linux`/`-macos` platform variants and `.sig`) from the repo's `updates` branch via a nitrocmd Pages Function. Pointers carry a monotonic `seq`, required `expires_at`, `revoked` versions, platform-aware assets and hashes; updaters verify signature/channel/expiry/seq/asset hashes, keep the highest seq seen, cache ETag/304 responses, support rollback for revoked installs, ignore releases without their platform asset, and fall back to the signed GitHub release list when a pointer is unreachable. `scripts/channel-pointer.sh <stable|beta> <version> [--revoke V]` (and `refresh`) publishes them, `scripts/verify-release.sh` verifies local/remote releases and live pointers, and the release workflow now verifies and publishes pointers in the protected release environment.
 - Recovery and library banners: fixed the banner row stretching to the full window height (which hid the library and left its buttons floating mid-window); the actions now stay beside the notice, or under it in a narrow window, and the banner stays compact.
@@ -163,11 +165,19 @@ NOTES
 printf -- '- Source code: [NitroClip-source-%s.zip](https://github.com/%s/releases/download/%s/NitroClip-source-%s.zip)\n' "$VERSION" "$REPO" "$TAG" "$VERSION" >> "$OUT/NITRO_RELEASE_NOTES.txt"
 git archive --format=zip --prefix="nitroclip-$VERSION/" HEAD -o "$OUT/NitroClip-source-$VERSION.zip"
 
+echo "== extract changelog section =="
+CHANGELOG_SECTION="$WORK/changelog-section.md"
+python3 "$ROOT/scripts/changelog_section.py" "$VERSION" > "$CHANGELOG_SECTION" || {
+  echo "Missing CHANGELOG.md section for $VERSION; refusing to release." >&2
+  exit 1
+}
+cat "$CHANGELOG_SECTION" "$OUT/NITRO_RELEASE_NOTES.txt" > "$WORK/release-body.md"
+
 echo "== sign release manifest =="
-python3 - "$OUT" "$VERSION" "$CHANNEL" <<'PYSIGN'
+python3 - "$OUT" "$VERSION" "$CHANNEL" "$CHANGELOG_SECTION" <<'PYSIGN'
 import datetime, hashlib, json, sys
 from pathlib import Path
-out, version, channel = Path(sys.argv[1]), sys.argv[2], sys.argv[3]
+out, version, channel, section = Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(sys.argv[4])
 skip = {"NitroClip-release.json", "NitroClip-release.json.sig"}
 assets = {}
 sizes = {}
@@ -177,8 +187,7 @@ for p in sorted(out.iterdir()):
         assets[p.name] = hashlib.sha256(data).hexdigest()
         sizes[p.name] = len(data)
 created_at = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-notes_path = out / "NITRO_RELEASE_NOTES.txt"
-notes = notes_path.read_text(encoding="utf-8", errors="replace")[:16000] if notes_path.is_file() else ""
+notes = section.read_text(encoding="utf-8")[:30000]
 manifest = {"version": version, "created_at": created_at, "channel": channel, "assets": assets, "sizes": sizes, "notes": notes}
 (out / "NitroClip-release.json").write_text(json.dumps(manifest, sort_keys=True, separators=(",", ":")))
 PYSIGN
@@ -199,9 +208,9 @@ if gh release view "$TAG" --repo "$REPO" >/dev/null 2>&1; then
   exit 1
 fi
 if [ "$CHANNEL" = "beta" ]; then
-  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" --prerelease "$OUT"/*
+  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$WORK/release-body.md" --prerelease "$OUT"/*
 else
-  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$OUT/NITRO_RELEASE_NOTES.txt" --latest "$OUT"/*
+  gh release create "$TAG" --repo "$REPO" --title "NitroClip $VERSION" --notes-file "$WORK/release-body.md" --latest "$OUT"/*
 fi
 gh release view "$TAG" --repo "$REPO" --json url,assets --jq '{url,assets:[.assets[].name]}'
 

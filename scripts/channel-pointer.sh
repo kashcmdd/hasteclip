@@ -8,7 +8,7 @@
 #   scripts/channel-pointer.sh guard <stable|beta> [--deploy] [--dry-run]
 #                              [--health-file FILE | --health-url URL]
 #                              [--max-failure-rate N] [--min-reports N]
-#                              [--soak-hours N] [--expires-days N]
+#                              [--min-failures N] [--soak-hours N] [--expires-days N]
 #
 # Pointers are signed manifests (Ed25519, same keys the app trusts) with a
 # monotonic `seq`, a required `expires_at`, an optional `revoked` list, an
@@ -42,6 +42,7 @@ HEALTH_FILE=""
 HEALTH_URL="${NITRO_HEALTH_URL:-https://clips.nitrocmd.app/api/v1/update-health/summary}"
 MAX_FAILURE_RATE=5
 MIN_REPORTS=10
+MIN_FAILURES=3
 SOAK_HOURS=24
 MODE=""
 CHANNEL=""
@@ -57,6 +58,7 @@ while [ $# -gt 0 ]; do
     --health-url) HEALTH_URL="${2:?--health-url needs a URL}"; shift 2 ;;
     --max-failure-rate) MAX_FAILURE_RATE="${2:?--max-failure-rate needs a percentage}"; shift 2 ;;
     --min-reports) MIN_REPORTS="${2:?--min-reports needs a number}"; shift 2 ;;
+    --min-failures) MIN_FAILURES="${2:?--min-failures needs a number}"; shift 2 ;;
     --soak-hours) SOAK_HOURS="${2:?--soak-hours needs a number}"; shift 2 ;;
     --dry-run) DRY_RUN=1; shift ;;
     refresh) REFRESH=1; shift ;;
@@ -69,6 +71,7 @@ done
 [ "$EXPIRES_DAYS" -ge 1 ] 2>/dev/null || { echo "channel-pointer: --expires-days must be a positive integer" >&2; exit 2; }
 [ "$REFRESH" -eq 0 ] || [ "$GUARD" -eq 0 ] || { echo "channel-pointer: choose refresh or guard, not both" >&2; exit 2; }
 [ "$MIN_REPORTS" -ge 1 ] 2>/dev/null || { echo "channel-pointer: --min-reports must be a positive integer" >&2; exit 2; }
+[ "$MIN_FAILURES" -ge 1 ] 2>/dev/null || { echo "channel-pointer: --min-failures must be a positive integer" >&2; exit 2; }
 python3 - "$MAX_FAILURE_RATE" "$SOAK_HOURS" <<'PY'
 import sys
 try:
@@ -158,7 +161,7 @@ if [ "$GUARD" -eq 1 ]; then
   python3 "$ROOT/scripts/rollout_guard.py" \
     --updates "$UPDATES" --channel "$CHANNEL" --health "$TMP/health.json" \
     --out "$TMP/guard_out" --max-failure-rate "$MAX_FAILURE_RATE" \
-    --min-reports "$MIN_REPORTS" --soak-hours "$SOAK_HOURS" \
+    --min-reports "$MIN_REPORTS" --min-failures "$MIN_FAILURES" --soak-hours "$SOAK_HOURS" \
     --expires-days "$EXPIRES_DAYS" > "$TMP/guard.tsv"
   if [ ! -s "$TMP/guard.tsv" ]; then
     echo "channel-pointer: guard left $CHANNEL pointers unchanged"

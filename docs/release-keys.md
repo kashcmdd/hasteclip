@@ -153,7 +153,8 @@ The guard reads the aggregated opt-in update health summary from
 `https://clips.nitrocmd.app/api/v1/update-health/summary` (override with
 `NITRO_HEALTH_URL` or `--health-url`):
 
-- If a version has at least `--min-reports` first launches and its
+- If a version has at least `--min-reports` (default 10) first launches, at
+  least `--min-failures` (default 3) failed launches, and its
   `launch_failed / launch_started` rate is above `--max-failure-rate` (default
   5%), its rollout is halved (minimum 1%) and a new signed pointer is pushed
   with `seq + 1`, resetting the soak clock. At 1% the guard warns that revoking
@@ -168,7 +169,10 @@ The guard reads the aggregated opt-in update health summary from
 The app's opt-in setting **Settings → About → Share update health** (off by
 default) sends only `event`, `version`, `channel` and `platform` — no install
 id, IP storage, account or clip data — when a new version first starts, passes
-its 20-second health window, or crashes on first launch. Aggregates are also
+its 20-second health window, or crashes on first launch. The endpoint rate
+limits per IP and counts at most one report per client bucket/version/event
+per UTC day in memory, so one reporter can't inflate the counts; the guard also
+requires the minimum report and failure thresholds before acting. Aggregates are also
 shown publicly on `https://nitrocmd.app/releases/`.
 
 ## Offline custody backup drill (quarterly)

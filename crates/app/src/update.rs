@@ -28,6 +28,7 @@
 // The installed app updates itself on all three.
 #![cfg_attr(not(any(windows, target_os = "linux", target_os = "macos")), allow(dead_code))]
 
+use std::sync::atomic::{AtomicU8, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -91,6 +92,30 @@ struct Shared {
     ready_version: Option<String>,
 }
 
+/// The channel last used by the updater, for clean-exit health reports.
+static ACTIVE_CHANNEL: AtomicU8 = AtomicU8::new(0);
+
+fn set_active_channel(channel: crate::settings::UpdateChannel) {
+    ACTIVE_CHANNEL.store(u8::from(channel == crate::settings::UpdateChannel::Beta), Ordering::Relaxed);
+}
+
+fn active_channel() -> crate::settings::UpdateChannel {
+    if ACTIVE_CHANNEL.load(Ordering::Relaxed) == 1 {
+        crate::settings::UpdateChannel::Beta
+    } else {
+        crate::settings::UpdateChannel::Stable
+    }
+}
+
+/// Call on a clean app exit: counts the running version healthy even if it
+/// quits inside the 20-second startup health window.
+pub fn clean_exit() {
+    let current = env!("CARGO_PKG_VERSION");
+    if crate::update_sign::note_clean_exit(current) {
+        crate::update_health::report("healthy", current, active_channel());
+    }
+}
+
 /// Record startup health once per process for an installed copy, and report
 /// the anonymous event when the user opted in.
 fn begin_health(current: &str, channel: crate::settings::UpdateChannel) {
@@ -134,6 +159,7 @@ static QUEUED: Mutex<Option<(std::path::PathBuf, std::path::PathBuf, String, boo
 impl Updater {
     pub fn new(ctx: egui::Context, auto: bool, channel: crate::settings::UpdateChannel, report_health: bool) -> Self {
         crate::update_health::set_enabled(report_health);
+        set_active_channel(channel);
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Unavailable,
             auto,

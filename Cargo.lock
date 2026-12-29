@@ -3320,7 +3320,7 @@ dependencies = [
 
 [[package]]
 name = "nitroclip"
-version = "0.1.0"
+version = "0.11.0-nitro.76"
 dependencies = [
  "ab_glyph",
  "aes-gcm",
@@ -3364,6 +3364,7 @@ dependencies = [
  "ring",
  "rustls",
  "security-framework",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

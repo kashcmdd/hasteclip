@@ -9,7 +9,9 @@
 //! a manifest is accepted if either the current or the next key signed it.
 
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
@@ -302,7 +304,8 @@ struct PointerCache {
 struct UpdateState {
     #[serde(default)]
     pointers: BTreeMap<String, PointerCache>,
-    /// Stable random id for rollout bucketing (never sent anywhere).
+    /// Stable random id for rollout bucketing (never sent anywhere). Created
+    /// once and persisted; never regenerated on every check.
     #[serde(default)]
     install_id: String,
     /// A version the user asked to skip.
@@ -314,13 +317,21 @@ struct UpdateState {
     /// A newly installed version waiting to prove it starts cleanly.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pending_health: Option<PendingHealth>,
-    /// Versions that crashed on first launch and must not be installed again.
+    /// Versions that crashed on first launch and shouldn't be offered again
+    /// until they expire or the user asks to try them again.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     bad_versions: Vec<String>,
+    /// Unix seconds after which each bad version is forgotten.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    bad_until: BTreeMap<String, i64>,
     /// Previous version to restore after a bad update.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     rollback_to: Option<String>,
 }
+
+/// How long a version that crashed on launch stays in `bad_versions` unless
+/// the user clears it with "Try this version again".
+const BAD_VERSION_DAYS: i64 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct PendingHealth {
@@ -330,6 +341,15 @@ struct PendingHealth {
     launched: bool,
 }
 
+fn now_unix() -> i64 {
+    chrono::Utc::now().timestamp()
+}
+
+fn state_lock() -> &'static Mutex<()> {
+    static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
+    LOCK.get_or_init(|| Mutex::new(()))
+}
+
 fn state_path() -> PathBuf {
     if let Some(path) = std::env::var_os("NITROCLIP_UPDATE_STATE") {
         return PathBuf::from(path);
@@ -337,20 +357,141 @@ fn state_path() -> PathBuf {
     dirs::config_dir().unwrap_or_else(|| PathBuf::from(".")).join("nitroclip").join("update-state.json")
 }
 
-fn load_state() -> UpdateState {
-    std::fs::read(state_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+fn state_backup_path() -> PathBuf {
+    let path = state_path();
+    path.with_file_name(format!("{}.bak", path.file_name().unwrap_or_default().to_string_lossy()))
 }
 
-fn save_state(state: &UpdateState) {
+/// A separate high-water sequence file, kept in the local data directory when
+/// the state itself is in the roaming config directory, so a lost or corrupt
+/// state file can't discard the anti-replay floor.
+fn seq_floor_path() -> PathBuf {
+    if let Some(path) = std::env::var_os("NITROCLIP_UPDATE_STATE") {
+        return PathBuf::from(path).with_extension("seq.json");
+    }
+    #[cfg(target_os = "macos")]
+    let base = dirs::data_local_dir().or_else(dirs::config_dir);
+    #[cfg(not(target_os = "macos"))]
+    let base = dirs::data_local_dir().or_else(dirs::config_dir);
+    base.unwrap_or_else(|| PathBuf::from(".")).join("nitroclip").join("update-seq.json")
+}
+
+fn write_atomic(path: &Path, bytes: &[u8]) {
+    use std::io::Write as _;
+    let Some(parent) = path.parent() else { return };
+    let _ = std::fs::create_dir_all(parent);
+    static NEXT: AtomicU64 = AtomicU64::new(0);
+    let name = path.file_name().unwrap_or_default().to_string_lossy();
+    let tmp = parent.join(format!(".{name}.{}.{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let ok = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&tmp)
+        .and_then(|mut f| {
+            f.write_all(bytes)?;
+            f.sync_all()
+        })
+        .is_ok();
+    if ok && std::fs::rename(&tmp, path).is_ok() {
+        return;
+    }
+    let _ = std::fs::remove_file(&tmp);
+}
+
+fn load_seq_floor() -> BTreeMap<String, u64> {
+    std::fs::read(seq_floor_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+fn save_seq_floor(state: &UpdateState) {
+    let mut floor = load_seq_floor();
+    let mut changed = false;
+    for (name, cache) in &state.pointers {
+        let entry = floor.entry(name.clone()).or_default();
+        if cache.seq > *entry {
+            *entry = cache.seq;
+            changed = true;
+        }
+    }
+    if changed
+        && let Ok(bytes) = serde_json::to_vec(&floor)
+    {
+        write_atomic(&seq_floor_path(), &bytes);
+    }
+}
+
+fn normalize_state(state: &mut UpdateState) {
+    let now = now_unix();
+    for version in &state.bad_versions {
+        state.bad_until.entry(version.clone()).or_insert(now + BAD_VERSION_DAYS * 86_400);
+    }
+}
+
+fn recover_state(primary: Option<&[u8]>, backup: Option<&[u8]>, floor: BTreeMap<String, u64>) -> UpdateState {
+    let mut state: Option<UpdateState> = primary.and_then(|b| match serde_json::from_slice(b) {
+        Ok(s) => Some(s),
+        Err(e) => {
+            log::warn!("update: update-state.json is unreadable ({e}); trying its backup");
+            None
+        }
+    });
+    if state.is_none() {
+        state = backup.and_then(|b| match serde_json::from_slice(b) {
+            Ok(s) => Some(s),
+            Err(e) => {
+                log::warn!("update: update-state backup is unreadable too ({e}); keeping the sequence floor");
+                None
+            }
+        });
+    }
+    let mut state = state.unwrap_or_default();
+    for (name, seq) in floor {
+        let cache = state.pointers.entry(name).or_default();
+        cache.seq = cache.seq.max(seq);
+    }
+    normalize_state(&mut state);
+    state
+}
+
+fn load_state_unlocked() -> UpdateState {
+    let primary = std::fs::read(state_path()).ok();
+    let backup = std::fs::read(state_backup_path()).ok();
+    let before = primary.as_deref().and_then(|b| serde_json::from_slice::<UpdateState>(b).ok()).map(|s| s.bad_until.len());
+    let state = recover_state(primary.as_deref(), backup.as_deref(), load_seq_floor());
+    // Persist the expiry assigned to old bad_versions entries once, so they
+    // don't restart a fresh 7-day window on every read.
+    if before.is_some_and(|n| n < state.bad_until.len()) {
+        save_state_unlocked(&state);
+    }
+    state
+}
+
+fn save_state_unlocked(state: &UpdateState) {
     let path = state_path();
     let Some(parent) = path.parent() else { return };
     let _ = std::fs::create_dir_all(parent);
-    let tmp = path.with_extension("json.tmp");
-    if let Ok(bytes) = serde_json::to_vec(state)
-        && std::fs::write(&tmp, bytes).is_ok()
+    // Keep the previous valid state as a backup before replacing it.
+    if let Ok(old) = std::fs::read(&path)
+        && serde_json::from_slice::<UpdateState>(&old).is_ok()
     {
-        let _ = std::fs::rename(&tmp, &path);
+        write_atomic(&state_backup_path(), &old);
     }
+    if let Ok(bytes) = serde_json::to_vec(state) {
+        write_atomic(&path, &bytes);
+        save_seq_floor(state);
+    }
+}
+
+fn read_state() -> UpdateState {
+    let _guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    load_state_unlocked()
+}
+
+fn with_state<R>(f: impl FnOnce(&mut UpdateState) -> R) -> R {
+    let _guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_state_unlocked();
+    let result = f(&mut state);
+    save_state_unlocked(&state);
+    result
 }
 
 fn hex_encode(bytes: &[u8]) -> String {
@@ -373,28 +514,22 @@ pub fn rollout_bucket(install_id: &str, pointer: &str) -> u8 {
 
 /// A version the user chose to skip, if any.
 pub fn skipped_version() -> Option<String> {
-    load_state().skipped_version
+    read_state().skipped_version
 }
 
 /// Skip `version` until the user clears it or another version is offered.
 pub fn skip_version(version: &str) {
-    let mut state = load_state();
-    state.skipped_version = Some(version.to_owned());
-    save_state(&state);
+    with_state(|state| state.skipped_version = Some(version.to_owned()));
 }
 
 pub fn unskip_version() {
-    let mut state = load_state();
-    state.skipped_version = None;
-    save_state(&state);
+    with_state(|state| state.skipped_version = None);
 }
 
 /// Record that `new_version` is about to replace `previous` at quit, so the
 /// next launch can prove it stays healthy.
 pub fn pending_update(new_version: &str, previous: &str) {
-    let mut state = load_state();
-    pending_update_in(&mut state, new_version, previous);
-    save_state(&state);
+    with_state(|state| pending_update_in(state, new_version, previous));
 }
 
 fn pending_update_in(state: &mut UpdateState, new_version: &str, previous: &str) {
@@ -405,16 +540,51 @@ fn pending_update_in(state: &mut UpdateState, new_version: &str, previous: &str)
     });
 }
 
+fn prune_bad_versions(state: &mut UpdateState, now: i64) {
+    let expired: Vec<String> = state
+        .bad_until
+        .iter()
+        .filter(|(_, until)| **until <= now)
+        .map(|(version, _)| version.clone())
+        .collect();
+    for version in &expired {
+        state.bad_until.remove(version);
+    }
+    state.bad_versions.retain(|v| !expired.iter().any(|e| e == v));
+}
+
+fn bad_version_active(state: &UpdateState, version: &str) -> bool {
+    if !state.bad_versions.iter().any(|v| v == version) {
+        return false;
+    }
+    match state.bad_until.get(version) {
+        Some(until) => *until > now_unix(),
+        // State from before expiries existed: still active, and normalized to
+        // an expiry on load.
+        None => true,
+    }
+}
+
+fn mark_bad_version(state: &mut UpdateState, version: &str) {
+    if !state.bad_versions.iter().any(|v| v == version) {
+        state.bad_versions.push(version.to_owned());
+    }
+    state.bad_until.insert(version.to_owned(), now_unix() + BAD_VERSION_DAYS * 86_400);
+}
+
 fn startup_health_event_in(state: &mut UpdateState, current: &str) -> (Option<String>, Option<&'static str>) {
+    prune_bad_versions(state, now_unix());
+    normalize_state(state);
     if let Some(pending) = state.pending_health.clone() {
         if pending.version == current {
             if pending.launched {
-                // It launched once and never became healthy: treat it as bad.
-                if !state.bad_versions.iter().any(|v| v == &pending.version) {
-                    state.bad_versions.push(pending.version.clone());
-                }
+                // It launched once and never exited cleanly (no clean-exit
+                // marker and no healthy mark): treat it as a real crash.
+                mark_bad_version(state, &pending.version);
                 state.pending_health = None;
-                let target = pending.previous.filter(|p| p != &pending.version && !state.bad_versions.contains(p));
+                let target = pending
+                    .previous
+                    .filter(|p| p != &pending.version && !bad_version_active(state, p));
                 state.rollback_to = target.clone();
                 return (target, Some("launch_failed"));
             }
@@ -426,8 +596,11 @@ fn startup_health_event_in(state: &mut UpdateState, current: &str) -> (Option<St
         // never applied, or another version took its place): drop the marker.
         state.pending_health = None;
     }
-    if state.last_healthy_version.as_deref() != Some(current) && !state.bad_versions.iter().any(|v| v == current) {
-        let previous = state.last_healthy_version.clone().filter(|v| v != current && !state.bad_versions.contains(v));
+    if state.last_healthy_version.as_deref() != Some(current) && !bad_version_active(state, current) {
+        let previous = state
+            .last_healthy_version
+            .clone()
+            .filter(|v| v != current && !bad_version_active(state, v));
         state.pending_health = Some(PendingHealth { version: current.to_owned(), previous, launched: true });
         return (None, Some("launch_started"));
     }
@@ -443,14 +616,12 @@ fn startup_health_in(state: &mut UpdateState, current: &str) -> Option<String> {
 /// back to when `current` crashed on its first launch, and the health event
 /// to report when the user opted in.
 pub fn startup_health_event(current: &str) -> (Option<String>, Option<&'static str>) {
-    let mut state = load_state();
-    let result = startup_health_event_in(&mut state, current);
-    save_state(&state);
-    result
+    with_state(|state| startup_health_event_in(state, current))
 }
 
 fn mark_healthy_in(state: &mut UpdateState, current: &str) -> bool {
-    if state.bad_versions.iter().any(|v| v == current) {
+    prune_bad_versions(state, now_unix());
+    if bad_version_active(state, current) {
         return false;
     }
     let matches_pending = state.pending_health.as_ref().is_some_and(|p| p.version == current);
@@ -466,15 +637,66 @@ fn mark_healthy_in(state: &mut UpdateState, current: &str) -> bool {
 /// Like [`mark_healthy`], returning whether this completed the health window
 /// (for an opt-in `healthy` report).
 pub fn mark_healthy_event(current: &str) -> bool {
-    let mut state = load_state();
-    let marked = mark_healthy_in(&mut state, current);
-    save_state(&state);
-    marked
+    with_state(|state| mark_healthy_in(state, current))
+}
+
+fn note_clean_exit_in(state: &mut UpdateState, current: &str) -> bool {
+    prune_bad_versions(state, now_unix());
+    if bad_version_active(state, current) {
+        return false;
+    }
+    let matches_pending = state.pending_health.as_ref().is_some_and(|p| p.version == current);
+    if matches_pending || state.last_healthy_version.as_deref() != Some(current) {
+        state.pending_health = None;
+        state.last_healthy_version = Some(current.to_owned());
+        state.rollback_to = None;
+        return true;
+    }
+    false
+}
+
+/// Called on every clean exit: a clean quit inside the health window counts as
+/// healthy, so only real crashes blacklist a version.
+pub fn note_clean_exit(current: &str) -> bool {
+    with_state(|state| note_clean_exit_in(state, current))
 }
 
 /// Previous version to restore after a bad update, if a rollback is pending.
 pub fn rollback_target() -> Option<String> {
-    load_state().rollback_to
+    read_state().rollback_to
+}
+
+/// Versions currently refused because they crashed on first launch.
+pub fn bad_versions_active() -> Vec<String> {
+    let state = read_state();
+    let mut versions: Vec<String> = state
+        .bad_versions
+        .iter()
+        .filter(|v| bad_version_active(&state, v))
+        .cloned()
+        .collect();
+    versions.sort();
+    versions.dedup();
+    versions
+}
+
+/// Let a blocked version be offered again ("Try this version again").
+pub fn clear_bad_version(version: &str) {
+    with_state(|state| {
+        state.bad_versions.retain(|v| v != version);
+        state.bad_until.remove(version);
+        if state.rollback_to.as_deref() == Some(version) {
+            state.rollback_to = None;
+        }
+    });
+}
+
+fn cached_pointer_locked(state: &UpdateState, name: &str) -> Option<(u64, Manifest)> {
+    let cache = state.pointers.get(name)?;
+    let manifest_bytes = cache.manifest.as_deref()?;
+    let signature = cache.signature.as_deref().and_then(hex_bytes)?;
+    let manifest = verify_with_keys(manifest_bytes.as_bytes(), &signature, &TRUSTED_KEYS).ok()?;
+    Some((cache.seq, manifest))
 }
 
 /// Fetch and verify the signed manifest attached to a GitHub release JSON object.
@@ -616,8 +838,13 @@ fn verify_pointer_with_keys(
 pub fn pointer_for_platform(channel: crate::settings::UpdateChannel, platform: &str) -> Result<Manifest, SignError> {
     let name = pointer_file(channel, platform);
     let base = pointers_base();
-    let mut state = load_state();
-    let cached = state.pointers.get(&name).cloned().unwrap_or_default();
+    // Only read the cache under the lock; the network call runs unlocked and
+    // the fresh state is reloaded before saving its result, so concurrent
+    // health/skip changes are never overwritten.
+    let cached = {
+        let _guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+        load_state_unlocked().pointers.get(&name).cloned().unwrap_or_default()
+    };
     let fetched = get_fetched(&format!("{base}/{name}.json"), cached.etag.as_deref())?;
     let (manifest_bytes, manifest_etag, signature) = match fetched {
         Fetched::NotModified { etag } => {
@@ -645,22 +872,27 @@ pub fn pointer_for_platform(channel: crate::settings::UpdateChannel, platform: &
         platform,
         chrono::Utc::now(),
     )?;
-    if manifest.seq < cached.seq {
+    let _guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_state_unlocked();
+    let latest = state.pointers.get(&name).cloned().unwrap_or_default();
+    let floor = latest.seq.max(cached.seq);
+    if manifest.seq < floor {
         return Err(SignError::Replayed(format!(
             "the update channel pointer went backwards (sequence {} after {})",
-            manifest.seq, cached.seq
+            manifest.seq, floor
         )));
     }
+    let etag = manifest_etag.or(latest.etag);
     state.pointers.insert(
         name,
         PointerCache {
-            seq: manifest.seq.max(cached.seq),
-            etag: manifest_etag,
+            seq: manifest.seq.max(floor),
+            etag,
             manifest: String::from_utf8(manifest_bytes).ok(),
             signature: Some(hex_encode(&signature)),
         },
     );
-    save_state(&state);
+    save_state_unlocked(&state);
     Ok(manifest)
 }
 
@@ -675,6 +907,55 @@ pub(crate) fn newest_first(releases: &mut [serde_json::Value]) {
     releases.sort_by_key(|r| std::cmp::Reverse(time(r)));
 }
 
+/// Constraints carried over from the last verified signed pointer when the
+/// pointer endpoint is unavailable and we fall back to GitHub's release list.
+#[derive(Debug, Clone, Default)]
+struct FallbackPolicy {
+    revoked: Vec<String>,
+    seq_floor: u64,
+    rollout: Option<u8>,
+    cached_version: Option<String>,
+}
+
+/// Apply the cached pointer's revoked list, rollout, version floor and signed
+/// sequence floor to a fallback release manifest. None means this release
+/// must not be offered (e.g. it is revoked or older than the cached pointer).
+fn apply_fallback_policy(mut manifest: Manifest, policy: &FallbackPolicy) -> Option<Manifest> {
+    let mut revoked = policy.revoked.clone();
+    revoked.extend(manifest.revoked.iter().cloned());
+    revoked.sort();
+    revoked.dedup();
+    if revoked.iter().any(|v| v == &manifest.version) {
+        return None;
+    }
+    if let Some(min) = policy.cached_version.as_deref()
+        && compare_versions(&manifest.version, min) == std::cmp::Ordering::Less
+    {
+        return None;
+    }
+    manifest.revoked = revoked;
+    manifest.seq = manifest.seq.max(policy.seq_floor);
+    if let Some(rollout) = policy.rollout {
+        manifest.rollout = manifest.rollout.min(rollout);
+    }
+    Some(manifest)
+}
+
+fn fallback_policy_for(name: &str) -> FallbackPolicy {
+    let _guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let state = load_state_unlocked();
+    let seq_floor = state.pointers.get(name).map(|c| c.seq).unwrap_or(0);
+    match cached_pointer_locked(&state, name) {
+        Some((_, manifest)) => FallbackPolicy {
+            revoked: manifest.revoked.clone(),
+            seq_floor: seq_floor.max(manifest.seq),
+            rollout: Some(manifest.rollout),
+            cached_version: Some(manifest.version),
+        },
+        None => FallbackPolicy { seq_floor, ..Default::default() },
+    }
+}
+
 /// Verify the newest release eligible for `channel` (and optionally carrying
 /// `required_asset`) from GitHub's release list. None when no eligible release
 /// exists.
@@ -682,6 +963,7 @@ fn latest_for_asset_inner(
     repo: &str,
     channel: crate::settings::UpdateChannel,
     required_asset: Option<&str>,
+    policy: Option<&FallbackPolicy>,
 ) -> Result<Option<Manifest>, SignError> {
     let url = format!("https://api.github.com/repos/{repo}/releases?per_page=30");
     let mut releases: Vec<serde_json::Value> = agent()
@@ -721,6 +1003,9 @@ fn latest_for_asset_inner(
             Err(e) => return Err(e),
         };
         if allowed_channel(&manifest, channel) {
+            let Some(manifest) = policy.map_or(Some(manifest.clone()), |policy| apply_fallback_policy(manifest, policy)) else {
+                continue;
+            };
             return Ok(Some(manifest));
         }
     }
@@ -732,7 +1017,7 @@ fn latest_for_asset_inner(
 /// signed release whether stable or beta.
 #[allow(dead_code)]
 pub fn latest_for(repo: &str, channel: crate::settings::UpdateChannel) -> Result<Manifest, SignError> {
-    latest_for_asset_inner(repo, channel, None)?.ok_or_else(|| invalid("No signed release was found for this update channel."))
+    latest_for_asset_inner(repo, channel, None, None)?.ok_or_else(|| invalid("No signed release was found for this update channel."))
 }
 
 /// The verified update manifest for `channel` on `platform`: the signed
@@ -748,16 +1033,29 @@ pub fn channel_manifest_opt(
         Ok(manifest) => Ok(Some(manifest)),
         Err(e) if e.is_fallback() => {
             log::debug!("nitro update: signed pointer unavailable ({e}); trying GitHub release list");
-            latest_for_asset_inner(REPO_SLUG, channel, Some(fallback_asset))
+            let name = pointer_file(channel, platform);
+            let policy = fallback_policy_for(&name);
+            latest_for_asset_inner(REPO_SLUG, channel, Some(fallback_asset), Some(&policy))
         }
         Err(e) => Err(e),
     }
 }
 
-/// Compare version strings like `0.11.0-nitro.72` (`a` newer => Greater).
+/// Compare version strings with SemVer precedence (`a` newer => Greater):
+/// `0.11.0-nitro.80` is a prerelease of `0.11.0`, `rc.1` is after `beta.2`,
+/// and numeric prerelease identifiers compare numerically (`nitro.80` after
+/// `nitro.9`). Unparseable versions fall back to a segment comparison.
 pub fn compare_versions(a: &str, b: &str) -> std::cmp::Ordering {
-    let parts = |v: &str| v.split(['.', '-']).map(|p| p.parse::<u64>().unwrap_or(0)).collect::<Vec<_>>();
-    parts(a).cmp(&parts(b))
+    if let (Ok(va), Ok(vb)) = (semver::Version::parse(a), semver::Version::parse(b)) {
+        return va.cmp(&vb);
+    }
+    fn token(value: &str) -> Vec<Result<u64, String>> {
+        value
+            .split(['.', '-', '+'])
+            .map(|part| part.parse::<u64>().map_err(|_| part.to_ascii_lowercase()))
+            .collect()
+    }
+    token(a).cmp(&token(b))
 }
 
 /// Whether `a` is newer than `b`.
@@ -799,9 +1097,13 @@ pub fn update_due_state<'a>(
     current: &str,
     pointer: &str,
 ) -> Result<Option<&'a str>, SignError> {
-    let mut state = load_state();
+    let _guard = state_lock().lock().unwrap_or_else(|e| e.into_inner());
+    let mut state = load_state_unlocked();
+    let needed_id = state.install_id.is_empty();
     let id = state_install_id(&mut state);
-    save_state(&state);
+    if needed_id {
+        save_state_unlocked(&state);
+    }
     update_due_state_in(&state, &id, manifest, current, pointer)
 }
 
@@ -812,7 +1114,7 @@ fn update_due_state_in<'a>(
     current: &str,
     pointer: &str,
 ) -> Result<Option<&'a str>, SignError> {
-    if state.bad_versions.iter().any(|v| v == &manifest.version) {
+    if bad_version_active(state, &manifest.version) {
         log::info!("update: refusing version {} because it crashed on first launch", manifest.version);
         return Ok(None);
     }
@@ -1286,5 +1588,94 @@ mod tests {
         assert_eq!(super::startup_health_in(&mut state, "v1"), None);
         assert_eq!(state.rollback_to, None);
     }
+
+    #[test]
+    fn semver_orders_prereleases_and_labels_correctly() {
+        use std::cmp::Ordering;
+        assert_eq!(super::compare_versions("0.11.0", "0.11.0-nitro.80"), Ordering::Greater);
+        assert_eq!(super::compare_versions("0.11.0-nitro.80", "0.11.0-nitro.9"), Ordering::Greater);
+        assert_eq!(super::compare_versions("0.11.0-beta.2", "0.11.0-beta.1"), Ordering::Greater);
+        assert_eq!(super::compare_versions("0.11.0-rc.1", "0.11.0-beta.2"), Ordering::Greater);
+        assert_eq!(super::compare_versions("0.11.0-nitro.76", "0.11.0-nitro.75"), Ordering::Greater);
+        assert_eq!(super::compare_versions("0.11.0-nitro.75", "0.11.0-nitro.75"), Ordering::Equal);
+    }
+
+    #[test]
+    fn fallback_applies_cached_revocation_rollout_and_floor() {
+        let candidate = |version: &str| -> super::Manifest {
+            serde_json::from_value(serde_json::json!({
+                "version": version,
+                "created_at": "2026-12-29T00:00:00Z",
+                "channel": "stable",
+                "assets": {"a": "00"},
+            }))
+            .unwrap()
+        };
+        let policy = super::FallbackPolicy {
+            revoked: vec!["0.11.0-nitro.75".into()],
+            seq_floor: 7,
+            rollout: Some(25),
+            cached_version: Some("0.11.0-nitro.74".into()),
+        };
+        // A fallback may never offer a version the last signed pointer revoked.
+        assert!(super::apply_fallback_policy(candidate("0.11.0-nitro.75"), &policy).is_none());
+        // Newer unrevoked release keeps the seq floor, rollout and revoked list.
+        let applied = super::apply_fallback_policy(candidate("0.11.0-nitro.76"), &policy).unwrap();
+        assert_eq!(applied.seq, 7);
+        assert_eq!(applied.rollout, 25);
+        assert_eq!(applied.revoked, vec!["0.11.0-nitro.75"]);
+        // Nothing older than the cached pointer is offered through fallback.
+        assert!(super::apply_fallback_policy(candidate("0.11.0-nitro.73"), &policy).is_none());
+    }
+
+    #[test]
+    fn clean_exit_counts_as_healthy_and_bad_versions_expire() {
+        let mut state = super::UpdateState::default();
+        super::pending_update_in(&mut state, "v2", "v1");
+        assert_eq!(super::startup_health_event_in(&mut state, "v2").1, Some("launch_started"));
+        // Quitting cleanly before the 20-second timer must not blacklist v2.
+        assert!(super::note_clean_exit_in(&mut state, "v2"));
+        assert!(state.pending_health.is_none());
+        assert!(state.bad_versions.is_empty());
+        assert_eq!(super::startup_health_in(&mut state, "v2"), None);
+        // A real crash marks bad with an expiry; after expiry it is no longer refused.
+        super::pending_update_in(&mut state, "v3", "v2");
+        super::startup_health_event_in(&mut state, "v3");
+        assert_eq!(super::startup_health_event_in(&mut state, "v3").0, Some("v2".into()));
+        assert!(state.bad_versions.contains(&"v3".into()));
+        let until = *state.bad_until.get("v3").unwrap();
+        assert!(until > super::now_unix());
+        state.bad_until.insert("v3".into(), 0);
+        super::prune_bad_versions(&mut state, super::now_unix());
+        assert!(!state.bad_versions.contains(&"v3".into()));
+        // Old state files without bad_until get an expiry on load.
+        let old = super::UpdateState { bad_versions: vec!["v9".into()], ..Default::default() };
+        let old_bytes = serde_json::to_vec(&old).unwrap();
+        let loaded = super::recover_state(Some(&old_bytes), None, Default::default());
+        assert!(loaded.bad_until.get("v9").is_some_and(|t| *t > super::now_unix()));
+    }
+
+    #[test]
+    fn state_recovers_from_backup_and_seq_floor_and_keeps_install_id() {
+        let mut saved = super::UpdateState {
+            install_id: "install-stable".into(),
+            skipped_version: Some("0.11.0-nitro.73".into()),
+            ..Default::default()
+        };
+        saved.pointers.insert("stable".into(), super::PointerCache { seq: 9, ..Default::default() });
+        let backup = serde_json::to_vec(&saved).unwrap();
+        let mut floor = std::collections::BTreeMap::new();
+        floor.insert("stable".to_string(), 12);
+        let recovered = super::recover_state(Some(b"{not json"), Some(&backup), floor);
+        assert_eq!(recovered.install_id, "install-stable");
+        assert_eq!(recovered.skipped_version.as_deref(), Some("0.11.0-nitro.73"));
+        // The separate floor outranks a state file that lost or rewound its seq.
+        assert_eq!(recovered.pointers.get("stable").unwrap().seq, 12);
+        let mut state = super::UpdateState::default();
+        let first = super::state_install_id(&mut state);
+        assert_eq!(first, super::state_install_id(&mut state));
+        assert!(!first.is_empty());
+    }
+
 }
 

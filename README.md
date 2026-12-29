@@ -192,7 +192,11 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   Share dialog, optionally automatically after Share to Nitro.
 - **Update safety and recovery.** Signed release manifests include asset sizes
   and release notes; downloads resume with HTTP Range and verify the signed
-  size and SHA-256; the prompt shows what's new and can skip a version. Signed
+  size and SHA-256; the prompt shows what's new and can skip a version. A
+  built-in changelog (`CHANGELOG.md`) powers a post-update **What's new**
+  window (with skipped-version entries, a rollback notice, a Settings toggle
+  and Release history in About), and the update state is written atomically
+  with backup and anti-replay floor files. Signed
   pointers support rollout percentages, skip/expiry refresh, revocation and
   rollback, and an update that crashes during its first-launch health window is
   marked bad and restored to the previous signed release.

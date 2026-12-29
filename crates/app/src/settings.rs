@@ -1744,6 +1744,12 @@ pub struct RecordSettings {
     /// launch health event) that let a bad rollout be paused automatically.
     #[serde(default)]
     pub update_health_reports: bool,
+    /// Last version whose What's new window the user dismissed (or skipped).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_seen_version: Option<String>,
+    /// Show the post-update What's new window (on by default).
+    #[serde(default = "yes")]
+    pub show_whats_new: bool,
     /// Show NitroClip (or what you're clipping) on your Discord profile
     /// (Rich Presence).
     pub discord_presence: bool,
@@ -1934,6 +1940,8 @@ impl Default for RecordSettings {
             auto_update: true,
             update_channel: UpdateChannel::Stable,
             update_health_reports: false,
+            last_seen_version: None,
+            show_whats_new: true,
             discord_presence: true,
             discord_presence_rev: 1,
             overlay_enabled: true,

@@ -73,6 +73,7 @@ def main() -> int:
     parser.add_argument("--out", required=True, type=Path)
     parser.add_argument("--max-failure-rate", type=float, default=5.0)
     parser.add_argument("--min-reports", type=int, default=10)
+    parser.add_argument("--min-failures", type=int, default=3)
     parser.add_argument("--soak-hours", type=float, default=24.0)
     parser.add_argument("--expires-days", type=int, default=21)
     parser.add_argument("--now", help="override current UTC time for tests (RFC 3339)")
@@ -81,6 +82,8 @@ def main() -> int:
         die("--max-failure-rate must be from 0 to 100")
     if args.min_reports < 1:
         die("--min-reports must be at least 1")
+    if args.min_failures < 1:
+        die("--min-failures must be at least 1")
     if args.soak_hours <= 0:
         die("--soak-hours must be positive")
     if args.expires_days < 1:
@@ -129,10 +132,15 @@ def main() -> int:
         verdict = None
         new_rollout = rollout
         reason = ""
-        if started >= args.min_reports and failure_rate > args.max_failure_rate:
+        if started >= args.min_reports and failure_rate > args.max_failure_rate and failed < args.min_failures:
+            print(
+                f"rollout-guard: warning: {name} v{version} has a {failure_rate}% failure rate but only {failed} failed launches (minimum {args.min_failures}); not acting yet",
+                file=sys.stderr,
+            )
+        elif started >= args.min_reports and failure_rate > args.max_failure_rate:
             if rollout > 1:
                 new_rollout = max(1, rollout // 2)
-                reason = f"failure rate {failure_rate}% above {args.max_failure_rate}% ({failed}/{started} launches)"
+                reason = f"failure rate {failure_rate}% above {args.max_failure_rate}% ({failed}/{started} launches, at least {args.min_failures} failures)"
             else:
                 print(
                     f"rollout-guard: warning: {name} v{version} is already at 1% rollout with a {failure_rate}% failure rate; consider revoking and rolling back",

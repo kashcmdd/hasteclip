@@ -29,6 +29,7 @@ mod autostart;
 mod away;
 mod background;
 mod canvas_ui;
+mod changelog;
 mod clipboard_ui;
 mod clips;
 #[cfg(feature = "upstream-cloud")]
@@ -577,6 +578,7 @@ fn main() -> eframe::Result<()> {
     // The app is gone by now (capture stopped, files finished): end what
     // capture keeps running in the background, then an update can go in.
     capture::shutdown();
+    update::clean_exit();
     update::apply_queued();
     if let Err(e) = &result {
         log::error!("the window ended with an error: {e}");
@@ -750,6 +752,7 @@ pub(crate) fn test_instance() -> bool {
 pub(crate) fn quit_now() {
     log::info!("quitting now (asked from outside the window: a signal, or the tray)");
     service::stop_all_and_wait(std::time::Duration::from_secs(10));
+    update::clean_exit();
     capture::logging::flush();
     // Without running the C library's exit handlers: they unload the
     // graphics driver while the UI thread may still be drawing with it,
@@ -993,6 +996,12 @@ struct App {
     /// credential store rather than settings.json where available).
     webhook_draft: Option<String>,
     webhook_status: Option<String>,
+    /// Pending post-update What's new / rollback notice, and whether its
+    /// modal is open. Last_seen_version is saved only when the user dismisses it.
+    whats_new: Option<changelog::WhatsNew>,
+    whats_new_open: bool,
+    /// A changelog version being viewed from Settings (doesn't change last seen).
+    changelog_view: Option<String>,
     /// Per-game recording profile being edited (game, draft, whether new).
     profile_edit: Option<settings_ui::ProfileEdit>,
     /// Choice in Settings' "Add a game profile" picker.
@@ -1171,7 +1180,7 @@ fn library_state(readable: bool, scanned_empty: bool, metadata_present: bool, sc
 impl App {
     /// `background`: started with the computer, for the tray. `settings`:
     /// as saved (`RecordSettings::load`).
-    fn new(ctx: egui::Context, instance: Option<std::net::TcpListener>, background: bool, settings: RecordSettings) -> Self {
+    fn new(ctx: egui::Context, instance: Option<std::net::TcpListener>, background: bool, mut settings: RecordSettings) -> Self {
         add_symbol_font(&ctx);
         let screen_placement = std::sync::Arc::new(std::sync::Mutex::new(settings.screen_placement()));
         // The chosen palette (Nitro dark, light, LE SSERAFIM, or System).
@@ -1187,7 +1196,47 @@ impl App {
         store::set_library(&settings.output_dir);
         let recovered = capture::output::recover_unfinished(&settings.output_dir);
         let recovered_outside = capture::output::recovered_clips().len();
+        // Decide once, at startup, whether to show the post-update What's new
+        // window. On a fresh install save the version and skip; existing users
+        // upgrading see entries up to the running version (newest first).
+        let current_version = env!("CARGO_PKG_VERSION");
+        let settings_before_decision = settings.to_json();
+        let first_run = settings.last_seen_version.is_none() && !settings::saved_before();
+        let decision = changelog::whats_new_to_show(
+            settings.last_seen_version.as_deref(),
+            current_version,
+            changelog::entries(),
+            first_run && !test_instance(),
+        );
+        let mut whats_new = None;
+        match decision {
+            changelog::WhatsNew::FirstInstall | changelog::WhatsNew::Nothing => {
+                if settings.last_seen_version.as_deref() != Some(current_version) {
+                    settings.last_seen_version = Some(current_version.to_owned());
+                }
+            }
+            changelog::WhatsNew::Updated { .. } => {
+                if settings.show_whats_new && !test_instance() && !demo::on() {
+                    whats_new = Some(decision);
+                } else if settings.last_seen_version.as_deref() != Some(current_version) {
+                    settings.last_seen_version = Some(current_version.to_owned());
+                }
+            }
+            // Rollback notices are always shown (unless this is a dev test instance).
+            changelog::WhatsNew::RolledBack { .. } => {
+                if !test_instance() && !demo::on() {
+                    whats_new = Some(decision);
+                } else if settings.last_seen_version.as_deref() != Some(current_version) {
+                    settings.last_seen_version = Some(current_version.to_owned());
+                }
+            }
+        }
         let saved_settings = settings.to_json();
+        // Persist first-install/suppressed last_seen_version at startup instead
+        // of relying on the later change detector (which sees saved_settings).
+        if saved_settings != settings_before_decision && !test_instance() {
+            RecordSettings::save_json(&saved_settings);
+        }
         // On a brand-new install make the default clips folder now (an
         // existing install whose folder is missing is shown as unavailable).
         if !settings::saved_before() && !settings.output_dir.exists() {
@@ -1360,6 +1409,9 @@ impl App {
             nitro: nitro_share::NitroShare::default(),
             webhook_draft: None,
             webhook_status: None,
+            whats_new,
+            whats_new_open: false,
+            changelog_view: None,
             profile_edit: None,
             profile_add_game: String::new(),
             capture_profile: None,
@@ -2328,6 +2380,7 @@ impl eframe::App for App {
         self.link_dialog(&ctx);
         self.nitro_dialog(&ctx);
         self.profile_dialog(&ctx);
+        self.whats_new_dialog(&ctx);
         self.nitro_links_dialog(&ctx);
         self.plans_dialog(&ctx);
         self.close_dialog(&ctx);
@@ -2808,6 +2861,12 @@ impl App {
         for cmd in tray.take() {
             match cmd {
                 tray::Cmd::Open => self.show_window(ctx),
+                tray::Cmd::WhatsNew => {
+                    self.show_window(ctx);
+                    if self.whats_new.is_none() {
+                        self.changelog_view = Some(env!("CARGO_PKG_VERSION").to_owned());
+                    }
+                }
                 tray::Cmd::SaveClip => self.save_clip(),
                 tray::Cmd::ShareLastClip => self.share_last_clip(),
                 tray::Cmd::ToggleBuffer => self.toggle_buffer(),
@@ -3311,6 +3370,78 @@ impl App {
             game,
             since,
         }));
+    }
+
+    /// The post-update What's new window (and rollback notice), or a changelog
+    /// entry opened from Settings → About → Release history.
+    fn whats_new_dialog(&mut self, ctx: &egui::Context) {
+        if self.whats_new.is_some() && !self.whats_new_open {
+            // Wait until the window is actually visible and focused, and don't
+            // cover a recording, stream or a game in the foreground.
+            let focused = ctx.input(|i| i.viewport().focused == Some(true) && i.viewport().minimized != Some(true));
+            let ready = focused
+                && !self.in_tray
+                && !self.rec_state.recording
+                && !self.rec_state.streaming
+                && self.games.foreground().is_none()
+                && self.license.active()
+                && ctx.memory(|m| m.top_modal_layer().is_none());
+            if !ready {
+                return;
+            }
+            self.whats_new_open = true;
+        }
+        let current = env!("CARGO_PKG_VERSION");
+        if let Some(decision) = self.whats_new.clone() {
+            let mut dismiss = false;
+            let mut open_notes: Option<String> = None;
+            let modal = ui_kit::dialog(ctx, "whats_new", 520.0, |ui| {
+                match &decision {
+                    changelog::WhatsNew::RolledBack { version } => {
+                        ui_kit::dialog_title(ui, &format!("Rolled back to NitroClip {version}"));
+                        ui_kit::dialog_text(ui, "NitroClip is running an older version after a rollback. Newer release notes are hidden until you update again.");
+                        ui_kit::dialog_buttons(ui, |ui| {
+                            if ui_kit::Btn::primary("Got it").show(ui).clicked() {
+                                dismiss = true;
+                            }
+                        });
+                    }
+                    changelog::WhatsNew::Updated { entries } => {
+                        changelog::render_dialog(ui, Some(current), entries, &mut dismiss, &mut open_notes, "whats_new_scroll");
+                    }
+                    changelog::WhatsNew::Nothing | changelog::WhatsNew::FirstInstall => {
+                        dismiss = true;
+                    }
+                }
+            });
+            if let Some(version) = open_notes {
+                ctx.open_url(egui::OpenUrl::new_tab(format!("{}/releases/tag/v{version}", crate::update::REPO)));
+            }
+            if dismiss || modal.dismissed() {
+                self.whats_new = None;
+                self.whats_new_open = false;
+                if self.settings.last_seen_version.as_deref() != Some(current) {
+                    self.settings.last_seen_version = Some(current.to_owned());
+                }
+            }
+        } else if let Some(version) = self.changelog_view.clone() {
+            let Some(entry) = changelog::entry_for(&version) else {
+                self.changelog_view = None;
+                return;
+            };
+            let entries = vec![entry.clone()];
+            let mut dismiss = false;
+            let mut open_notes: Option<String> = None;
+            let modal = ui_kit::dialog(ctx, "changelog_view", 520.0, |ui| {
+                changelog::render_dialog(ui, None, &entries, &mut dismiss, &mut open_notes, "changelog_view_scroll");
+            });
+            if let Some(version) = open_notes {
+                ctx.open_url(egui::OpenUrl::new_tab(format!("{}/releases/tag/v{version}", crate::update::REPO)));
+            }
+            if dismiss || modal.dismissed() {
+                self.changelog_view = None;
+            }
+        }
     }
 
     /// "Update ready", once a new version is downloaded: restarts into it. It
