@@ -137,6 +137,15 @@ pub fn parse(text: &str) -> Vec<ChangelogEntry> {
     if let Some(entry) = current.take() {
         entries.push(entry);
     }
+    // The window renders plain text: strip inline Markdown markers while
+    // keeping the changelog readable as Markdown on GitHub.
+    for entry in &mut entries {
+        for section in &mut entry.sections {
+            for item in &mut section.items {
+                *item = item.replace("**", "").replace('`', "");
+            }
+        }
+    }
     entries
 }
 
