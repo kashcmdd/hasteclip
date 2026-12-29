@@ -1723,6 +1723,23 @@ impl App {
                     });
                 }
                 l.row(Row::new("Update automatically"), |ui| ui_kit::switch(ui, &mut self.settings.auto_update));
+                let report_note = if self.settings.update_health_reports {
+                    "On — anonymous counts only (no identifiers, clips or account)"
+                } else {
+                    "Off — nothing is sent"
+                };
+                l.row(
+                    Row::new("Share update health")
+                        .tip("Share update health", "Off by default. When on, NitroClip sends tiny anonymous update health counts (version, platform, channel and whether a new version started or crashed on first launch) to clips.nitrocmd.app so a bad rollout can be paused automatically. No clip data, account, install id or IP is stored.")
+                        .note(report_note),
+                    |ui| {
+                        let mut on = self.settings.update_health_reports;
+                        if ui_kit::switch(ui, &mut on).changed() {
+                            self.settings.update_health_reports = on;
+                            self.updater.set_health_reports(on);
+                        }
+                    },
+                );
                 let channel = self.settings.update_channel;
                 l.row(
                     Row::new("Update channel")
@@ -1808,7 +1825,7 @@ impl App {
         });
         if let Some(channel) = next_channel {
             self.settings.update_channel = channel;
-            self.updater = crate::update::Updater::new(about_ctx, self.settings.auto_update, channel);
+            self.updater = crate::update::Updater::new(about_ctx, self.settings.auto_update, channel, self.settings.update_health_reports);
         }
     }
 

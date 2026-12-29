@@ -5,18 +5,26 @@
 #   scripts/channel-pointer.sh <stable|beta> <version> [--deploy] [--revoke V]...
 #                              [--expires-days N] [--rollout PERCENT]
 #   scripts/channel-pointer.sh refresh <stable|beta> [--deploy] [--expires-days N] [--rollout PERCENT]
+#   scripts/channel-pointer.sh guard <stable|beta> [--deploy] [--dry-run]
+#                              [--health-file FILE | --health-url URL]
+#                              [--max-failure-rate N] [--min-reports N]
+#                              [--soak-hours N] [--expires-days N]
 #
 # Pointers are signed manifests (Ed25519, same keys the app trusts) with a
-# monotonic `seq`, a required `expires_at`, an optional `revoked` list, and
-# every release asset's SHA-256. They live on the `updates` branch of this repo
-# and are served by nitrocmd.app/updates/*; no Cloudflare token is needed.
+# monotonic `seq`, a required `expires_at`, an optional `revoked` list, an
+# optional `rollout` percentage, and every release asset's SHA-256. They live
+# on the `updates` branch of this repo and are served by nitrocmd.app/updates/*;
+# no Cloudflare token is needed.
 #
 # Publishing a stable release updates stable pointers (and beta pointers when
 # not newer), for every platform asset the release contains. A Windows-only
 # release never overwrites the Linux/macOS pointers. Existing GitHub releases
 # are never modified: rolling back means signing a new pointer with a higher
 # seq (and --revoke for the bad version); `refresh` re-signs existing pointers
-# with a new expiry.
+# with a new expiry. Revoking without an explicit --rollout starts the
+# replacement at a cautious rollout (or halves an existing pointer's rollout).
+# `guard` reads opt-in update health counts and either halves rollout when the
+# failure rate is too high, or promotes rollout after a soak period.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -28,6 +36,13 @@ ROLLOUT=""
 DEPLOY=0
 REVOKES=()
 REFRESH=0
+GUARD=0
+DRY_RUN=0
+HEALTH_FILE=""
+HEALTH_URL="${NITRO_HEALTH_URL:-https://clips.nitrocmd.app/api/v1/update-health/summary}"
+MAX_FAILURE_RATE=5
+MIN_REPORTS=10
+SOAK_HOURS=24
 MODE=""
 CHANNEL=""
 VERSION=""
@@ -38,13 +53,31 @@ while [ $# -gt 0 ]; do
     --revoke) REVOKES+=("${2:?--revoke needs a version}"); shift 2 ;;
     --expires-days) EXPIRES_DAYS="${2:?--expires-days needs a number}"; shift 2 ;;
     --rollout) ROLLOUT="${2:?--rollout needs a percentage}"; shift 2 ;;
+    --health-file) HEALTH_FILE="${2:?--health-file needs a path}"; shift 2 ;;
+    --health-url) HEALTH_URL="${2:?--health-url needs a URL}"; shift 2 ;;
+    --max-failure-rate) MAX_FAILURE_RATE="${2:?--max-failure-rate needs a percentage}"; shift 2 ;;
+    --min-reports) MIN_REPORTS="${2:?--min-reports needs a number}"; shift 2 ;;
+    --soak-hours) SOAK_HOURS="${2:?--soak-hours needs a number}"; shift 2 ;;
+    --dry-run) DRY_RUN=1; shift ;;
     refresh) REFRESH=1; shift ;;
+    guard) GUARD=1; shift ;;
     -h|--help) sed -n '2,20p' "$0"; exit 0 ;;
     -*) echo "channel-pointer: unknown option $1" >&2; exit 2 ;;
     *) POSITIONAL+=("$1"); shift ;;
   esac
 done
 [ "$EXPIRES_DAYS" -ge 1 ] 2>/dev/null || { echo "channel-pointer: --expires-days must be a positive integer" >&2; exit 2; }
+[ "$REFRESH" -eq 0 ] || [ "$GUARD" -eq 0 ] || { echo "channel-pointer: choose refresh or guard, not both" >&2; exit 2; }
+[ "$MIN_REPORTS" -ge 1 ] 2>/dev/null || { echo "channel-pointer: --min-reports must be a positive integer" >&2; exit 2; }
+python3 - "$MAX_FAILURE_RATE" "$SOAK_HOURS" <<'PY'
+import sys
+try:
+    rate = float(sys.argv[1]); soak = float(sys.argv[2])
+except ValueError:
+    raise SystemExit("channel-pointer: --max-failure-rate and --soak-hours must be numbers")
+if not (0 <= rate <= 100) or soak <= 0:
+    raise SystemExit("channel-pointer: --max-failure-rate must be 0-100 and --soak-hours positive")
+PY
 if [ -n "$ROLLOUT" ]; then
   case "$ROLLOUT" in
     ''|*[!0-9]*) echo "channel-pointer: --rollout must be a percentage from 1 to 100" >&2; exit 2 ;;
@@ -58,21 +91,24 @@ case "${#POSITIONAL[@]}" in
     exit 2 ;;
   1)
     CHANNEL="${POSITIONAL[0]}"
-    [ "$REFRESH" -eq 1 ] || { echo "channel-pointer: missing version" >&2; exit 2; } ;;
+    [ "$REFRESH" -eq 1 ] || [ "$GUARD" -eq 1 ] || { echo "channel-pointer: missing version" >&2; exit 2; } ;;
   2)
-    [ "$REFRESH" -eq 0 ] || { echo "channel-pointer: refresh takes only a channel" >&2; exit 2; }
+    [ "$REFRESH" -eq 0 ] && [ "$GUARD" -eq 0 ] || { echo "channel-pointer: refresh/guard takes only a channel" >&2; exit 2; }
     CHANNEL="${POSITIONAL[0]}"
     VERSION="${POSITIONAL[1]}" ;;
   *) echo "channel-pointer: too many arguments" >&2; exit 2 ;;
 esac
 case "$CHANNEL" in stable|beta) ;; *) echo "channel-pointer: channel must be stable or beta" >&2; exit 2 ;; esac
-if [ "$REFRESH" -eq 0 ]; then
+if [ "$REFRESH" -eq 0 ] && [ "$GUARD" -eq 0 ]; then
   python3 - "$VERSION" <<'PY'
 import re, sys
 if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", sys.argv[1]):
     print(f"channel-pointer: unsafe version {sys.argv[1]!r}", file=sys.stderr)
     raise SystemExit(2)
 PY
+fi
+if [ "$GUARD" -eq 1 ] && [ -n "$ROLLOUT" ]; then
+  echo "channel-pointer: guard decides rollout itself; drop --rollout" >&2; exit 2
 fi
 for revoked in "${REVOKES[@]}"; do
   python3 - "$revoked" <<'PY'
@@ -83,7 +119,7 @@ if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,63}", sys.argv[1]):
 PY
 done
 [ -f "$SIGN_KEY" ] || { echo "channel-pointer: missing release signing key: $SIGN_KEY" >&2; exit 1; }
-if [ "$REFRESH" -eq 0 ]; then
+if [ "$REFRESH" -eq 0 ] && [ "$GUARD" -eq 0 ]; then
   command -v gh >/dev/null || { echo "channel-pointer: gh is required" >&2; exit 1; }
 fi
 
@@ -111,6 +147,62 @@ else
   git -C "$UPDATES" init --quiet
   git -C "$UPDATES" checkout --quiet --orphan "$POINTER_BRANCH"
   git -C "$UPDATES" remote add origin "$ORIGIN"
+fi
+
+if [ "$GUARD" -eq 1 ]; then
+  if [ -n "$HEALTH_FILE" ]; then
+    cp "$HEALTH_FILE" "$TMP/health.json"
+  else
+    curl -fsS -m 20 "$HEALTH_URL" -o "$TMP/health.json" || { echo "channel-pointer: couldn't fetch update health from $HEALTH_URL" >&2; exit 1; }
+  fi
+  python3 "$ROOT/scripts/rollout_guard.py" \
+    --updates "$UPDATES" --channel "$CHANNEL" --health "$TMP/health.json" \
+    --out "$TMP/guard_out" --max-failure-rate "$MAX_FAILURE_RATE" \
+    --min-reports "$MIN_REPORTS" --soak-hours "$SOAK_HOURS" \
+    --expires-days "$EXPIRES_DAYS" > "$TMP/guard.tsv"
+  if [ ! -s "$TMP/guard.tsv" ]; then
+    echo "channel-pointer: guard left $CHANNEL pointers unchanged"
+    exit 0
+  fi
+  WROTE=()
+  while IFS=$'\t' read -r file target platform version old_rollout new_rollout reason; do
+    [ -n "$file" ] || continue
+    echo "== guard: $file v$version rollout $old_rollout% -> $new_rollout% ($reason) =="
+    if [ "$DRY_RUN" -eq 1 ]; then
+      continue
+    fi
+    openssl_args=(-sign -inkey "$SIGN_KEY" -rawin -in "$TMP/guard_out/$file" -out "$TMP/guard_out/$file.sig")
+    if [ -n "${NITRO_SIGNING_KEY_PASSPHRASE:-}" ]; then
+      openssl_args+=(-passin env:NITRO_SIGNING_KEY_PASSPHRASE)
+    fi
+    openssl pkeyutl "${openssl_args[@]}"
+    python3 "$ROOT/scripts/verify_release.py" \
+      --manifest "$TMP/guard_out/$file" --signature "$TMP/guard_out/$file.sig" \
+      --pointer-channel "$target" --expect-channel "$target" --expect-version "$version"
+    install -m 644 "$TMP/guard_out/$file" "$UPDATES/$file"
+    install -m 644 "$TMP/guard_out/$file.sig" "$UPDATES/$file.sig"
+    WROTE+=("$target:$platform:${file%.json}:$version")
+  done < "$TMP/guard.tsv"
+  if [ "$DRY_RUN" -eq 1 ]; then
+    echo "channel-pointer: dry run; nothing signed or pushed"
+    exit 0
+  fi
+  git -C "$UPDATES" add -A
+  if git -C "$UPDATES" diff --cached --quiet; then
+    echo "channel-pointer: guard pointers unchanged"
+    exit 0
+  fi
+  git -C "$UPDATES" -c user.name="NitroClip release" -c user.email="release@nitrocmd.app" \
+    commit --quiet -m "updates: rollout guard $CHANNEL"
+  git -C "$UPDATES" push --quiet "$ORIGIN" "HEAD:$POINTER_BRANCH"
+  echo "== pushed pointer branch $POINTER_BRANCH =="
+  if [ "$DEPLOY" -eq 1 ]; then
+    for item in "${WROTE[@]}"; do
+      IFS=: read -r target platform _file ver <<< "$item"
+      "$ROOT/scripts/verify-release.sh" --pointer "$target" --platform "$platform" --version "$ver"
+    done
+  fi
+  exit 0
 fi
 
 if [ "$REFRESH" -eq 0 ]; then
@@ -223,6 +315,12 @@ seq = int(old.get("seq") or 0) + 1
 revoked = sorted(set(str(v) for v in (old.get("revoked") or []) if isinstance(v, str)) | set(revokes))
 if rollout_arg:
     rollout = int(rollout_arg)
+elif revokes:
+    # Revoking a version starts/halves the replacement's rollout cautiously.
+    if source_path == "-" and old.get("rollout") is not None:
+        rollout = max(1, int(old.get("rollout") or 100) // 2)
+    else:
+        rollout = 10
 elif source_path == "-" and old.get("rollout") is not None:
     # Refreshing keeps the pointer's existing rollout percentage.
     rollout = int(old.get("rollout") or 100)

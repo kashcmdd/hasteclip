@@ -41,7 +41,7 @@ jobs:
         run: |
           scripts/rehearse-key-rotation.sh
           bash -n scripts/*.sh
-          python3 -m py_compile scripts/verify_release.py
+          python3 -m py_compile scripts/verify_release.py scripts/rollout_guard.py scripts/check_pointer_expiry.py
 
       - run: cargo clippy --workspace --all-targets
 

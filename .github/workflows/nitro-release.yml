@@ -23,6 +23,10 @@ on:
         options:
           - stable
           - beta
+      rollout:
+        description: Initial rollout percentage (1-100; the rollout guard can step it up or down)
+        required: true
+        default: "100"
 
 permissions:
   contents: read
@@ -77,6 +81,8 @@ jobs:
     runs-on: windows-latest
     env:
       VPK_SIGN_PARAMS: ${{ secrets.VPK_SIGN_PARAMS }}
+      WINDOWS_CERT_PFX_BASE64: ${{ secrets.WINDOWS_CERT_PFX_BASE64 }}
+      WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
@@ -119,6 +125,20 @@ jobs:
       # Same version as the velopack crate in crates/app/Cargo.toml.
       - run: dotnet tool install -g vpk --version 1.2.161
 
+      - name: Prepare Windows code-signing certificate
+        if: env.WINDOWS_CERT_PFX_BASE64 != ''
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $pfx = Join-Path $env:RUNNER_TEMP 'nitroclip-codesign.pfx'
+          [IO.File]::WriteAllBytes($pfx, [Convert]::FromBase64String($env:WINDOWS_CERT_PFX_BASE64))
+          icacls $pfx /inheritance:r /grant:r "$($env:USERNAME):(R)" | Out-Null
+          if (-not $env:VPK_SIGN_PARAMS) {
+            $params = "signtool sign /fd SHA256 /tr http://timestamp.digicert.com /td SHA256 /f `"$pfx`""
+            if ($env:WINDOWS_CERT_PASSWORD) { $params += " /p `"$($env:WINDOWS_CERT_PASSWORD)`"" }
+            "VPK_SIGN_PARAMS=$params" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          }
+
       - name: Build NitroClip Windows release (Velopack)
         shell: pwsh
         env:
@@ -139,9 +159,14 @@ jobs:
       - name: Verify Windows Authenticode signature
         if: env.VPK_SIGN_PARAMS != ''
         shell: pwsh
-        env:
-          VPK_SIGN_PARAMS: ${{ secrets.VPK_SIGN_PARAMS }}
-        run: ./scripts/verify-windows-signing.ps1 -Path Releases/NitroClip-win-Setup.exe
+        run: ./scripts/verify-windows-signing.ps1 -Path Releases/NitroClip-win-Setup.exe -PortableZip Releases/NitroClip-win-Portable.zip
+
+      - name: Remove temporary code-signing certificate
+        if: always()
+        shell: pwsh
+        run: |
+          $pfx = Join-Path $env:RUNNER_TEMP 'nitroclip-codesign.pfx'
+          if (Test-Path $pfx) { Remove-Item -Force $pfx }
 
       - name: Add NitroWake release notes header
         shell: pwsh
@@ -166,6 +191,8 @@ jobs:
           - Built-in clip names: clips are automatically named "Game - detail - length" or "Game - length" with no setting; older timestamp clips migrate once on launch and custom names stay untouched.
           - On-screen indicator sits top-left, shows "Clip saved" plus the clip name, and toggles from Settings → App or the tray menu (unavailable on Wayland).
           - App/binary renamed to nitroclip.exe; startup entries and shortcuts refresh on update. Upstream HasteClip account/cloud code is feature-gated off by default.
+          - Updates & releases: opt-in anonymous update health reports (version/platform/channel/event only) feed a release dashboard and automatic rollout guard (halves rollout on high launch-failure rate, promotes after soak; `channel-pointer.sh guard`, `--rollout`, cautious rollout after `--revoke`); release dashboard at https://nitrocmd.app/releases/ shows signed pointers, health and history; weekly pointer-expiry reminder issue; offline backup drill script and key rotation docs.
+          - Packaging & signing: Linux releases include tarball, AppImage and Flatpak bundle from the same verified workflow; Windows Authenticode signing uses WINDOWS_CERT_PFX_BASE64/WINDOWS_CERT_PASSWORD when supplied (otherwise unsigned) and verifies the installer/portable binaries; macOS supports Developer ID signing plus notarization/stapling (MAC_SIGNING_P12, MAC_SIGNING_IDENTITY, NITRO_APPLE_TEAM_ID, APPLE_ID/APPLE_TEAM_ID/APPLE_APP_SPECIFIC_PASSWORD) and verifies the signed app.
           '@ | Set-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
           "- Source code: [NitroClip-source-$($env:VERSION).zip](https://github.com/kashcmdd/hasteclip/releases/download/v$($env:VERSION)/NitroClip-source-$($env:VERSION).zip)" | Add-Content -Encoding UTF8 Releases\NITRO_RELEASE_NOTES.txt
           Get-ChildItem Releases | Select-Object Name,Length
@@ -181,7 +208,12 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
 
-      - run: sudo apt-get update && sudo apt-get install -y build-essential libclang-dev libpipewire-0.3-dev libdbus-1-dev libasound2-dev patchelf
+      - run: sudo apt-get update && sudo apt-get install -y build-essential libclang-dev libpipewire-0.3-dev libdbus-1-dev libasound2-dev patchelf flatpak flatpak-builder
+
+      - name: Install Flatpak freedesktop runtime
+        run: |
+          flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+          flatpak install --user -y --noninteractive flathub org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
 
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
@@ -193,11 +225,13 @@ jobs:
         with:
           path: |
             target/release-package/ffmpeg-*.tar.xz
-          key: nitro-release-ffmpeg-linux-${{ hashFiles('scripts/release-linux.sh') }}
+            target/release-package/tools/appimagetool-x86_64.AppImage
+          key: nitro-release-linux-tools-${{ hashFiles('scripts/release-linux.sh', 'scripts/package-linux.sh') }}
 
       - name: Build NitroClip Linux release
         env:
           VERSION: ${{ inputs.version }}
+          NITRO_REQUIRE_FLATPAK: "1"
         run: scripts/release-linux.sh "$VERSION"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -226,6 +260,11 @@ jobs:
           VERSION: ${{ inputs.version }}
           MAC_SIGNING_P12: ${{ secrets.MAC_SIGNING_P12 }}
           MAC_SIGNING_PASSWORD: ${{ secrets.MAC_SIGNING_PASSWORD }}
+          MAC_SIGNING_IDENTITY: ${{ secrets.MAC_SIGNING_IDENTITY }}
+          NITRO_APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
         run: scripts/release-mac.sh "$VERSION"
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -339,14 +378,17 @@ jobs:
           NITRO_SIGNING_KEY: ${{ secrets.NITRO_SIGNING_KEY }}
           VERSION: ${{ inputs.version }}
           CHANNEL: ${{ inputs.channel }}
+          ROLLOUT: ${{ inputs.rollout }}
         run: |
           set -euo pipefail
           if [ -z "$NITRO_SIGNING_KEY" ]; then
             echo "Environment 'release' secret NITRO_SIGNING_KEY is required" >&2
             exit 1
           fi
+          case "$ROLLOUT" in ''|*[!0-9]*) echo "Invalid rollout: $ROLLOUT" >&2; exit 1 ;; esac
+          [ "$ROLLOUT" -ge 1 ] && [ "$ROLLOUT" -le 100 ] || { echo "Invalid rollout: $ROLLOUT" >&2; exit 1; }
           key="$RUNNER_TEMP/nitro-pointer-signing.pem"
           umask 077
           printf '%s' "$NITRO_SIGNING_KEY" > "$key"
           trap 'rm -f "$key"' EXIT
-          NITRO_SIGNING_KEY="$key" scripts/channel-pointer.sh "$CHANNEL" "$VERSION" --deploy
+          NITRO_SIGNING_KEY="$key" scripts/channel-pointer.sh "$CHANNEL" "$VERSION" --rollout "$ROLLOUT" --deploy

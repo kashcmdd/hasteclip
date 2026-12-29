@@ -405,7 +405,7 @@ fn pending_update_in(state: &mut UpdateState, new_version: &str, previous: &str)
     });
 }
 
-fn startup_health_in(state: &mut UpdateState, current: &str) -> Option<String> {
+fn startup_health_event_in(state: &mut UpdateState, current: &str) -> (Option<String>, Option<&'static str>) {
     if let Some(pending) = state.pending_health.clone() {
         if pending.version == current {
             if pending.launched {
@@ -416,11 +416,11 @@ fn startup_health_in(state: &mut UpdateState, current: &str) -> Option<String> {
                 state.pending_health = None;
                 let target = pending.previous.filter(|p| p != &pending.version && !state.bad_versions.contains(p));
                 state.rollback_to = target.clone();
-                return target;
+                return (target, Some("launch_failed"));
             }
             let pending = state.pending_health.as_mut().expect("pending checked");
             pending.launched = true;
-            return None;
+            return (None, Some("launch_started"));
         }
         // The version that was pending isn't the one running (the update
         // never applied, or another version took its place): drop the marker.
@@ -429,38 +429,47 @@ fn startup_health_in(state: &mut UpdateState, current: &str) -> Option<String> {
     if state.last_healthy_version.as_deref() != Some(current) && !state.bad_versions.iter().any(|v| v == current) {
         let previous = state.last_healthy_version.clone().filter(|v| v != current && !state.bad_versions.contains(v));
         state.pending_health = Some(PendingHealth { version: current.to_owned(), previous, launched: true });
+        return (None, Some("launch_started"));
     }
-    None
+    (None, None)
 }
 
-/// Call once at startup of `current`. Returns the previous version to roll
-/// back to when `current` crashed on its first launch. Otherwise starts the
-/// health window for a changed version.
-pub fn startup_health(current: &str) -> Option<String> {
+#[cfg(test)]
+fn startup_health_in(state: &mut UpdateState, current: &str) -> Option<String> {
+    startup_health_event_in(state, current).0
+}
+
+/// Call once at startup of `current`: returns the previous version to roll
+/// back to when `current` crashed on its first launch, and the health event
+/// to report when the user opted in.
+pub fn startup_health_event(current: &str) -> (Option<String>, Option<&'static str>) {
     let mut state = load_state();
-    let result = startup_health_in(&mut state, current);
+    let result = startup_health_event_in(&mut state, current);
     save_state(&state);
     result
 }
 
-fn mark_healthy_in(state: &mut UpdateState, current: &str) {
+fn mark_healthy_in(state: &mut UpdateState, current: &str) -> bool {
     if state.bad_versions.iter().any(|v| v == current) {
-        return;
+        return false;
     }
     let matches_pending = state.pending_health.as_ref().is_some_and(|p| p.version == current);
     if matches_pending || state.last_healthy_version.as_deref() != Some(current) {
         state.pending_health = None;
         state.last_healthy_version = Some(current.to_owned());
         state.rollback_to = None;
+        return true;
     }
+    false
 }
 
-/// Mark `current` healthy after it has run through the startup health window.
-/// A version already marked bad stays bad.
-pub fn mark_healthy(current: &str) {
+/// Like [`mark_healthy`], returning whether this completed the health window
+/// (for an opt-in `healthy` report).
+pub fn mark_healthy_event(current: &str) -> bool {
     let mut state = load_state();
-    mark_healthy_in(&mut state, current);
+    let marked = mark_healthy_in(&mut state, current);
     save_state(&state);
+    marked
 }
 
 /// Previous version to restore after a bad update, if a rollback is pending.

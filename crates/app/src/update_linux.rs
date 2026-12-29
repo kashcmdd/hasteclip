@@ -22,6 +22,11 @@ const TARBALL: &str = "NitroClip-linux-x64.tar.gz";
 /// The installed app: the folder the binary is in, if it's one we can update
 /// (unpacked from a release, ours to write to).
 pub fn install_dir() -> Option<PathBuf> {
+    // AppImages mount read-only and Flatpak apps are updated by Flatpak, not
+    // by unpacking a tarball over themselves.
+    if std::env::var_os("APPIMAGE").is_some() || std::path::Path::new("/.flatpak-info").exists() {
+        return None;
+    }
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?.to_path_buf();
     // A build, not a release: `target/debug`, `target/release`.

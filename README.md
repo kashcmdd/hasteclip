@@ -168,10 +168,18 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
   [--revoke V]` promotes, rolls back or refreshes pointers (`refresh`) without
   changing existing releases. The manual GitHub release workflow performs the
   same verification and pointer publication in the protected `release`
-  environment. Windows Authenticode signing is still optional
-  (`VPK_SIGN_PARAMS`); see [`docs/release-keys.md`](docs/release-keys.md) for
-  offline key custody, rotation rehearsal (`scripts/rehearse-key-rotation.sh`)
-  and code-signing setup.
+  environment. Linux releases include the tarball, AppImage and Flatpak bundle;
+  Windows Authenticode signing is optional (`WINDOWS_CERT_PFX_BASE64` /
+  `WINDOWS_CERT_PASSWORD` or `VPK_SIGN_PARAMS`) and verified when set; macOS
+  supports Developer ID signing and notarization/stapling. See
+  [`docs/release-keys.md`](docs/release-keys.md) for offline key custody,
+  rotation rehearsal (`scripts/rehearse-key-rotation.sh`), the quarterly
+  backup drill (`scripts/offline-backup-drill.sh`), pointer expiry reminders
+  and code-signing setup. The live signed pointers, opt-in update health and
+  pointer history are shown at
+  [`nitrocmd.app/releases/`](https://nitrocmd.app/releases/), and
+  `scripts/channel-pointer.sh guard <channel>` uses opt-in anonymous launch
+  health counts to lower rollout or promote after a soak period.
 - **Per-game recording profiles & broader game detection.** Settings → Video →
   Profiles gives a game its own frame rate, resolution, bitrate and
   microphone/desktop audio mix, applied when capture starts with the game

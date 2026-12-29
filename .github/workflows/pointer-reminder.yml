@@ -1,0 +1,71 @@
+# Weekly reminder to refresh signed update channel pointers before their
+# 21-day expiry. Opens (or updates) a GitHub issue when any pointer is within
+# the warning window or expired, and closes it once refreshed.
+name: Update pointer expiry reminder
+
+on:
+  schedule:
+    - cron: "17 13 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  reminder:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Check live pointer expiry
+        id: check
+        run: |
+          set +e
+          output="$(python3 scripts/check_pointer_expiry.py --warn-days 7 2>&1)"
+          rc=$?
+          printf '%s\n' "$output"
+          {
+            echo "result<<POINTER_EXPIRY_EOF"
+            printf '%s\n' "$output"
+            echo "POINTER_EXPIRY_EOF"
+            echo "rc=$rc"
+          } >> "$GITHUB_OUTPUT"
+          exit 0
+
+      - name: Open or close the refresh reminder issue
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RESULT: ${{ steps.check.outputs.result }}
+          RC: ${{ steps.check.outputs.rc }}
+        run: |
+          set -euo pipefail
+          existing="$(gh issue list --state open --limit 100 --json number,title \
+            --jq '.[] | select(.title == "NitroClip update pointers due for refresh") | .number' | head -1 || true)"
+          if [ "$RC" != "0" ]; then
+            cat > "$RUNNER_TEMP/pointer-expiry.md" <<BODY
+            The signed NitroClip update pointer check reported one or more pointers close to expiry or expired:
+
+            \`\`\`
+            $RESULT
+            \`\`\`
+
+            Refresh them before the 21-day expiry (this can be done from a machine with the release signing key):
+
+            \`\`\`bash
+            scripts/channel-pointer.sh refresh stable --deploy
+            scripts/channel-pointer.sh refresh beta --deploy
+            \`\`\`
+
+            Also check platform pointers (`stable-linux`, `stable-macos`, `beta-linux`, `beta-macos`) are covered; `refresh` re-signs every existing pointer for the channel. If a pointer is intentionally retired, remove its files from the \`updates\` branch and update the check.
+            BODY
+            if [ -z "$existing" ]; then
+              gh issue create --title "NitroClip update pointers due for refresh" --body-file "$RUNNER_TEMP/pointer-expiry.md"
+            else
+              gh issue comment "$existing" --body-file "$RUNNER_TEMP/pointer-expiry.md"
+            fi
+          elif [ -n "$existing" ]; then
+            gh issue close "$existing" --comment "All live update pointers are now outside the 7-day expiry warning window."
+          else
+            echo "All pointers are outside the warning window."
+          fi

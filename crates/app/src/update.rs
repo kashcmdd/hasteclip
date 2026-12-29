@@ -91,17 +91,25 @@ struct Shared {
     ready_version: Option<String>,
 }
 
-/// Record startup health once per process for an installed copy.
-fn begin_health(current: &str) {
+/// Record startup health once per process for an installed copy, and report
+/// the anonymous event when the user opted in.
+fn begin_health(current: &str, channel: crate::settings::UpdateChannel) {
     static ONCE: std::sync::Once = std::sync::Once::new();
     let current = current.to_owned();
     ONCE.call_once(move || {
-        if let Some(previous) = crate::update_sign::startup_health(&current) {
+        let (rollback, event) = crate::update_sign::startup_health_event(&current);
+        if let Some(event) = event {
+            crate::update_health::report(event, &current, channel);
+        }
+        if let Some(previous) = rollback {
             log::warn!("update: version {current} crashed on its first launch; next update will restore {previous}");
         }
+        let current = current.clone();
         let _ = std::thread::Builder::new().name("update-health".into()).spawn(move || {
             std::thread::sleep(HEALTH_AFTER);
-            crate::update_sign::mark_healthy(&current);
+            if crate::update_sign::mark_healthy_event(&current) {
+                crate::update_health::report("healthy", &current, channel);
+            }
         });
     });
 }
@@ -124,7 +132,8 @@ static QUEUED: Mutex<Option<(velopack::UpdateManager, velopack::VelopackAsset, b
 static QUEUED: Mutex<Option<(std::path::PathBuf, std::path::PathBuf, String, bool)>> = Mutex::new(None);
 
 impl Updater {
-    pub fn new(ctx: egui::Context, auto: bool, channel: crate::settings::UpdateChannel) -> Self {
+    pub fn new(ctx: egui::Context, auto: bool, channel: crate::settings::UpdateChannel, report_health: bool) -> Self {
+        crate::update_health::set_enabled(report_health);
         let shared = Arc::new(Mutex::new(Shared {
             status: Status::Unavailable,
             auto,
@@ -143,7 +152,7 @@ impl Updater {
             let options = velopack::UpdateOptions { AllowVersionDowngrade: true, ..Default::default() };
             let manager = velopack::UpdateManager::new(source, Some(options), None).ok();
             if let Some(m) = &manager {
-                begin_health(&m.get_current_version_as_string());
+                begin_health(&m.get_current_version_as_string(), channel);
             }
             let check_now = manager.as_ref().map(|m| {
                 {
@@ -173,7 +182,7 @@ impl Updater {
         #[cfg(target_os = "linux")]
         {
             let check_now = crate::update_linux::install_dir().map(|dir| {
-                begin_health(env!("CARGO_PKG_VERSION"));
+                begin_health(env!("CARGO_PKG_VERSION"), channel);
                 {
                     let mut s = shared.lock().unwrap();
                     s.status = Status::Idle;
@@ -203,7 +212,7 @@ impl Updater {
         #[cfg(target_os = "macos")]
         {
             let check_now = crate::update_mac::install_dir().map(|app| {
-                begin_health(env!("CARGO_PKG_VERSION"));
+                begin_health(env!("CARGO_PKG_VERSION"), channel);
                 {
                     let mut s = shared.lock().unwrap();
                     s.status = Status::Idle;
@@ -252,6 +261,11 @@ impl Updater {
 
     pub fn set_auto(&self, auto: bool) {
         self.shared.lock().unwrap().auto = auto;
+    }
+
+    /// Turn the opt-in anonymous update health reports on or off.
+    pub fn set_health_reports(&self, on: bool) {
+        crate::update_health::set_enabled(on);
     }
 
     /// Check (and download) now, whatever the setting.

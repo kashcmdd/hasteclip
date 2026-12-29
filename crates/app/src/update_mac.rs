@@ -37,6 +37,22 @@ const ZIP: &str = "NitroClip-mac-arm64.zip";
 /// (`codesign -dr -` on a release). Anything else isn't put in place.
 const REQUIREMENT: &str = r#"=identifier "io.github.nitroclip.NitroClip" and certificate root = H"57f24a68cb31a35998890f8b6f9b94b74918c2ea""#;
 
+/// Accepted code-signing requirements: the original HasteClip certificate
+/// (existing installs) and, when built with a Developer ID team id, the Apple
+/// Developer ID Application requirement for that team.
+fn requirements() -> Vec<String> {
+    let mut out = vec![REQUIREMENT.to_owned()];
+    if let Some(team) = option_env!("NITRO_APPLE_TEAM_ID") {
+        let team = team.trim();
+        if !team.is_empty() && team.len() <= 32 && team.bytes().all(|b| b.is_ascii_alphanumeric()) {
+            out.push(format!(
+                r#"=identifier "io.github.nitroclip.NitroClip" and anchor apple generic and certificate leaf[subject.OU] = "{team}""#
+            ));
+        }
+    }
+    out
+}
+
 /// The installed app bundle, if it's one we can update: signed as a release
 /// is, and somewhere that isn't a disk image or a build folder.
 pub fn install_dir() -> Option<PathBuf> {
@@ -79,14 +95,16 @@ fn can_write(path: &Path) -> bool {
     CString::new(path.as_os_str().as_bytes()).is_ok_and(|p| unsafe { libc::access(p.as_ptr(), libc::W_OK) } == 0)
 }
 
-/// Whether `app` is signed with HasteClip's certificate and sealed whole.
+/// Whether `app` is signed with a trusted release requirement and sealed whole.
 fn signed_by_us(app: &Path) -> bool {
-    Command::new("codesign")
-        .args(["--verify", "--deep", "--strict", "-R", REQUIREMENT])
-        .arg(app)
-        .stderr(std::process::Stdio::null())
-        .status()
-        .is_ok_and(|s| s.success())
+    requirements().iter().any(|requirement| {
+        Command::new("codesign")
+            .args(["--verify", "--deep", "--strict", "-R", requirement])
+            .arg(app)
+            .stderr(std::process::Stdio::null())
+            .status()
+            .is_ok_and(|s| s.success())
+    })
 }
 
 /// A release with a macOS app.

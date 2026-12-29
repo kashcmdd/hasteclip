@@ -1,0 +1,40 @@
+# Automatic rollout guard: reads opt-in update health counts and promotes
+# soaked pointers or halves rollout when the launch-failure rate is too high.
+# Runs every six hours and on demand; signing happens in the protected
+# `release` environment.
+name: NitroClip rollout guard
+
+on:
+  schedule:
+    - cron: "23 */6 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency: rollout-guard
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    environment: release
+    steps:
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
+
+      - name: Guard stable and beta channels
+        env:
+          NITRO_SIGNING_KEY: ${{ secrets.NITRO_SIGNING_KEY }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [ -z "$NITRO_SIGNING_KEY" ]; then
+            echo "Environment 'release' secret NITRO_SIGNING_KEY is required" >&2
+            exit 1
+          fi
+          key="$RUNNER_TEMP/nitro-guard-signing.pem"
+          umask 077
+          printf '%s' "$NITRO_SIGNING_KEY" > "$key"
+          trap 'rm -f "$key"' EXIT
+          for channel in stable beta; do
+            NITRO_SIGNING_KEY="$key" scripts/channel-pointer.sh guard "$channel" --deploy
+          done

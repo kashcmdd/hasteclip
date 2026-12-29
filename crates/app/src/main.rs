@@ -129,6 +129,7 @@ mod time_field;
 mod ui_kit;
 mod update;
 mod update_fetch;
+mod update_health;
 mod update_sign;
 #[cfg(target_os = "macos")]
 mod update_mac;
@@ -1245,7 +1246,7 @@ impl App {
         let setup_open = settings.setup_shown < setup::SETUP_ROUND && !demo::on();
         #[cfg(not(target_os = "macos"))]
         let setup_open = false;
-        let updater = update::Updater::new(ctx.clone(), settings.auto_update, settings.update_channel);
+        let updater = update::Updater::new(ctx.clone(), settings.auto_update, settings.update_channel, settings.update_health_reports);
         let (tray_tx, tray_rx) = std::sync::mpsc::channel();
         // Controls come in on the same port as later launches.
         let control = control::Control::new(ctx.clone(), std::sync::Arc::new(quick_save.clone()), live_audio.clone());

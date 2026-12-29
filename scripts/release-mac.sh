@@ -83,14 +83,14 @@ cat > "$app/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# Signed with HasteClip's own certificate (MAC_SIGNING_P12, base64, and
-# MAC_SIGNING_PASSWORD), the same for every release: macOS ties what it's
-# allowed (Screen Recording, Input Monitoring) to the app's identifier and
-# that certificate, so a new version keeps them. Ad hoc, each build is only
-# itself and loses them. It isn't Apple's, so Gatekeeper still asks the first
-# time. Without the certificate (a local build), ad hoc. ffmpeg keeps its own
-# signature; the app is sealed around it.
-sign=-
+# Signing: with a Developer ID Application certificate (MAC_SIGNING_P12 +
+# MAC_SIGNING_PASSWORD, optionally MAC_SIGNING_IDENTITY) and optional Apple
+# notarization (APPLE_ID + APPLE_TEAM_ID + APPLE_APP_SPECIFIC_PASSWORD, or
+# APPLE_API_KEY/APPLE_API_KEY_ID/APPLE_API_ISSUER). Without a certificate it
+# falls back to the HasteClip keychain identity if present, else ad hoc. Each
+# release has to keep the same identity for macOS permissions and updates.
+sign="-"
+keychain=""
 if [ -n "${MAC_SIGNING_P12:-}" ]; then
     echo "signing: making a keychain with the certificate"
     keychain="$PWD/$work/signing.keychain-db"
@@ -111,23 +111,86 @@ if [ -n "${MAC_SIGNING_P12:-}" ]; then
     while IFS= read -r k; do searched+=("$k"); done < <(security list-keychains -d user | sed -E 's/^[[:space:]]*"(.*)"$/\1/')
     security list-keychains -d user -s "$keychain" ${searched[@]+"${searched[@]}"}
     trap 'security list-keychains -d user -s ${searched[@]+"${searched[@]}"}; security delete-keychain "$keychain" 2>/dev/null || true' EXIT
-    # Not trusted (it isn't Apple's), so it's found by its hash.
+fi
+if [ -n "${MAC_SIGNING_IDENTITY:-}" ]; then
+    if [ -n "$keychain" ]; then
+        sign="$(security find-identity -v -p codesigning "$keychain" | awk -v want="$MAC_SIGNING_IDENTITY" 'index($0, want) {print $2; exit}')"
+    else
+        sign="$(security find-identity -v -p codesigning | awk -v want="$MAC_SIGNING_IDENTITY" 'index($0, want) {print $2; exit}')"
+    fi
+    [ -n "$sign" ] || { echo "the signing identity '$MAC_SIGNING_IDENTITY' wasn't found" >&2; exit 1; }
+    echo "signing: with Developer ID identity $sign"
+elif [ -n "$keychain" ]; then
+    # Existing HasteClip self-signed certificate fallback (development/local).
     sign="$(security find-identity -p codesigning "$keychain" | awk '/"HasteClip"/ {print $2; exit}')"
+    if [ -z "$sign" ]; then
+        sign="$(security find-identity -p codesigning "$keychain" | awk '/"Developer ID Application"/ {print $2; exit}')"
+    fi
     [ -n "$sign" ] || { echo "the signing certificate wasn't found" >&2; exit 1; }
     echo "signing: with $sign"
 else
-    echo "WARNING: MAC_SIGNING_P12 is empty; building an ad hoc-signed app (updates from it will be refused by the app's release signature check)." >&2
+    # Local builds may still use an identity already in the login keychain.
+    sign="$(security find-identity -v -p codesigning 2>/dev/null | awk '/"HasteClip"/ {print $2; exit}')"
+    if [ -z "$sign" ]; then sign="-"; fi
 fi
-codesign --force --sign "$sign" ${keychain:+--keychain "$keychain"} "$app/Contents/MacOS/nitroclip"
-codesign --force --sign "$sign" ${keychain:+--keychain "$keychain"} "$app"
-codesign --verify --strict "$app"
+if [ "$sign" = "-" ]; then
+    echo "WARNING: no signing identity supplied; building an ad hoc-signed app (SmartScreen/Gatekeeper warns, macOS updates require a matching Developer ID certificate)." >&2
+    codesign --force --sign - "$app/Contents/MacOS/ffmpeg"
+    codesign --force --sign - "$app/Contents/MacOS/ffprobe"
+    codesign --force --sign - "$app/Contents/MacOS/nitroclip"
+    codesign --force --sign - "$app"
+else
+    timestamp=()
+    if [ -n "$keychain" ] || [ -z "${MAC_SIGNING_P12:-}" ]; then
+        # Developer ID signatures need a secure timestamp for notarization.
+        timestamp=(--timestamp)
+    fi
+    codesign --force --options runtime "${timestamp[@]}" --sign "$sign" ${keychain:+--keychain "$keychain"} "$app/Contents/MacOS/ffmpeg"
+    codesign --force --options runtime "${timestamp[@]}" --sign "$sign" ${keychain:+--keychain "$keychain"} "$app/Contents/MacOS/ffprobe"
+    codesign --force --options runtime "${timestamp[@]}" --sign "$sign" ${keychain:+--keychain "$keychain"} "$app/Contents/MacOS/nitroclip"
+    codesign --force --options runtime "${timestamp[@]}" --entitlements "$root/packaging/macos/NitroClip.entitlements" --sign "$sign" ${keychain:+--keychain "$keychain"} "$app"
+fi
+codesign --verify --deep --strict "$app"
 codesign -dr - "$app" 2>&1 | grep designated
+if [ "$sign" != "-" ] && [ -z "${MAC_SIGNING_P12:-}" ] && [ -z "${MAC_SIGNING_IDENTITY:-}" ]; then
+    echo "WARNING: signed without notarization credentials; Gatekeeper may still ask on first launch." >&2
+fi
 
 # What the installed app updates itself from (update_mac.rs): the app,
 # zipped with ditto (which keeps its signature), and its checksum.
 ditto -c -k --keepParent "$app" "$out/$name.zip"
+
+# Notarize the app (zipped) and staple the ticket, then rebuild the final zip
+# so it carries the stapled ticket.
+notary_args=()
+if [ -n "${APPLE_API_KEY:-}" ] && [ -n "${APPLE_API_KEY_ID:-}" ] && [ -n "${APPLE_API_ISSUER:-}" ]; then
+    notary_args=(--key "$APPLE_API_KEY" --key-id "$APPLE_API_KEY_ID" --issuer "$APPLE_API_ISSUER")
+elif [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ] && [ -n "${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+    notary_args=(--apple-id "$APPLE_ID" --team-id "$APPLE_TEAM_ID" --password "$APPLE_APP_SPECIFIC_PASSWORD")
+fi
+if [ ${#notary_args[@]} -gt 0 ]; then
+    if [ "$sign" = "-" ]; then
+        echo "WARNING: notarization credentials are set but the app is ad hoc signed; skipping notarization." >&2
+    else
+        echo "notarizing: app"
+        xcrun notarytool submit "$out/$name.zip" "${notary_args[@]}" --wait
+        xcrun stapler staple "$app"
+        xcrun stapler validate "$app"
+        rm -f "$out/$name.zip"
+        ditto -c -k --keepParent "$app" "$out/$name.zip"
+    fi
+elif [ -n "${APPLE_ID:-}${APPLE_TEAM_ID:-}${APPLE_APP_SPECIFIC_PASSWORD:-}" ]; then
+    echo "WARNING: partial Apple notarization credentials; set APPLE_ID, APPLE_TEAM_ID and APPLE_APP_SPECIFIC_PASSWORD (or API key variables) together." >&2
+fi
 (cd "$out" && shasum -a 256 "$name.zip" > "$name.zip.sha256")
 
 ln -s /Applications "$work/dmg/Applications"
 hdiutil create -volname NitroClip -srcfolder "$work/dmg" -fs HFS+ -format UDZO -ov "$out/$name.dmg" >/dev/null
+if [ ${#notary_args[@]} -gt 0 ] && [ "$sign" != "-" ]; then
+    echo "notarizing: dmg"
+    xcrun notarytool submit "$out/$name.dmg" "${notary_args[@]}" --wait
+    xcrun stapler staple "$out/$name.dmg"
+    xcrun stapler validate "$out/$name.dmg"
+fi
+(cd "$out" && shasum -a 256 "$name.dmg" > "$name.dmg.sha256")
 echo "built $out/$name.dmg and $out/$name.zip"

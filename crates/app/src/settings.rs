@@ -1740,6 +1740,10 @@ pub struct RecordSettings {
     /// Stable or beta releases (beta includes GitHub prereleases).
     #[serde(default)]
     pub update_channel: UpdateChannel,
+    /// Opt-in anonymous update health counters (version, platform, channel,
+    /// launch health event) that let a bad rollout be paused automatically.
+    #[serde(default)]
+    pub update_health_reports: bool,
     /// Show NitroClip (or what you're clipping) on your Discord profile
     /// (Rich Presence).
     pub discord_presence: bool,
@@ -1929,6 +1933,7 @@ impl Default for RecordSettings {
             pause_for_steam: false,
             auto_update: true,
             update_channel: UpdateChannel::Stable,
+            update_health_reports: false,
             discord_presence: true,
             discord_presence_rev: 1,
             overlay_enabled: true,

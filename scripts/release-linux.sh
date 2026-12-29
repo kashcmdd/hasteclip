@@ -107,3 +107,4 @@ tar -C "$work" -czf "$out/$name.tar.gz" "$name"
 # The app's updater checks the download against this before installing it.
 (cd "$out" && sha256sum "$name.tar.gz" > "$name.tar.gz.sha256")
 echo "built $out/$name.tar.gz"
+"$root/scripts/package-linux.sh" "$version" "$out"

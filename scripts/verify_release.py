@@ -186,7 +186,11 @@ def verify_local(directory: Path, manifest: dict, platforms: list[str]) -> None:
             f"NitroClip-{version}-full.nupkg",
         ]
     if "linux" in platforms:
-        required.append("NitroClip-linux-x64.tar.gz")
+        required += [
+            "NitroClip-linux-x64.tar.gz",
+            "NitroClip-linux-x64.AppImage",
+            "NitroClip-linux-x64.flatpak",
+        ]
     if "macos" in platforms:
         required += ["NitroClip-mac-arm64.zip", "NitroClip-mac-arm64.dmg"]
     required.append(f"NitroClip-source-{version}.zip")

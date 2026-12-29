@@ -107,3 +107,111 @@ the repository/environment secret `VPK_SIGN_PARAMS`.
   `MAC_SIGNING_P12` / `MAC_SIGNING_PASSWORD` secrets and uses the HasteClip
   certificate identity required by `crates/app/src/update_mac.rs`; without it
   `release-mac.sh` builds ad hoc and the app's updater will refuse that app.
+
+## Scheduled pointer refresh reminder
+
+Signed channel pointers expire 21 days after signing. The
+`.github/workflows/pointer-reminder.yml` workflow runs weekly (and on demand)
+and calls `scripts/check_pointer_expiry.py --warn-days 7`. When any live
+pointer is within the warning window or expired, it opens (or updates) a
+GitHub issue titled **NitroClip update pointers due for refresh**; once the
+pointers are refreshed and outside the window, it closes that issue.
+
+Refresh locally or from a machine with the signing key:
+
+```bash
+scripts/channel-pointer.sh refresh stable --deploy
+scripts/channel-pointer.sh refresh beta --deploy
+python3 scripts/check_pointer_expiry.py --warn-days 7
+```
+
+`refresh` re-signs every existing pointer for the channel with a higher `seq`,
+a fresh 21-day `expires_at`, and the existing rollout percentage. The app
+reports “can't confirm updates are current” when a pointer is expired, and
+falls back to the signed GitHub release list only for missing/unreachable
+pointers, never for expired ones.
+
+## Automatic rollout guard
+
+`.github/workflows/rollout-guard.yml` runs every six hours in the protected
+`release` environment and calls:
+
+```bash
+scripts/channel-pointer.sh guard stable --deploy
+scripts/channel-pointer.sh guard beta --deploy
+```
+
+You can run it locally too (use `--dry-run` first, or `--health-file` to
+inspect a saved summary):
+
+```bash
+scripts/channel-pointer.sh guard beta --dry-run
+scripts/channel-pointer.sh guard beta --max-failure-rate 5 --min-reports 10 --soak-hours 24
+```
+
+The guard reads the aggregated opt-in update health summary from
+`https://clips.nitrocmd.app/api/v1/update-health/summary` (override with
+`NITRO_HEALTH_URL` or `--health-url`):
+
+- If a version has at least `--min-reports` first launches and its
+  `launch_failed / launch_started` rate is above `--max-failure-rate` (default
+  5%), its rollout is halved (minimum 1%) and a new signed pointer is pushed
+  with `seq + 1`, resetting the soak clock. At 1% the guard warns that revoking
+  and rolling back is due.
+- If the pointer has soaked for `--soak-hours` (default 24) without exceeding
+  the failure threshold, rollout steps up along `1, 5, 10, 25, 50, 100` and
+  the soak clock resets.
+- `channel-pointer.sh <channel> <version> --revoke BAD` (or `refresh --revoke`)
+  starts the replacement/re-signed pointer at a cautious rollout (10%, or half
+  the existing pointer's rollout) unless `--rollout` is given explicitly.
+
+The app's opt-in setting **Settings → About → Share update health** (off by
+default) sends only `event`, `version`, `channel` and `platform` — no install
+id, IP storage, account or clip data — when a new version first starts, passes
+its 20-second health window, or crashes on first launch. Aggregates are also
+shown publicly on `https://nitrocmd.app/releases/`.
+
+## Offline custody backup drill (quarterly)
+
+Do this every quarter and before rotating a key:
+
+1. Keep the canonical private key offline (encrypted archive or hardware token)
+   and one encrypted backup in a different physical place. Never email, paste
+   or commit the key.
+2. Restore one copy to a temporary machine/directory that has no network
+   access to release channels, set `chmod 600`, and run:
+   ```bash
+   scripts/offline-backup-drill.sh /path/to/restored-release-key.pem
+   ```
+   The script prints no key material; it signs/verifies a test payload and
+   checks the public fingerprint matches the built-in current or next key.
+3. Confirm the restored key's fingerprint against the written custody log
+   (fingerprints only, never private material). Confirm the other backup opens
+   too.
+4. Re-run `scripts/rehearse-key-rotation.sh` and verify a recent release with
+   `scripts/verify-release.sh <version> --remote --channel <channel>`.
+5. Destroy the temporary restored copy and securely clear temporary media.
+   Record the drill date, operator, key fingerprints and any findings in the
+   custody log.
+6. Check the pointer expiry reminder issue and `scripts/check_pointer_expiry.py`
+   before leaving the drill.
+
+## Windows and macOS signing secrets
+
+- **Windows Authenticode:** `WINDOWS_CERT_PFX_BASE64` (base64 PFX) and
+  `WINDOWS_CERT_PASSWORD` are decoded into a runner-temporary PFX, used as
+  `VPK_SIGN_PARAMS` with `signtool` and a DigiCert timestamp, removed in an
+  always-run step, and checked by `scripts/verify-windows-signing.ps1` on the
+  installer and portable executables. If those secrets are empty, the
+  existing `VPK_SIGN_PARAMS` secret is used; if that is empty too, the release
+  warns and publishes unsigned binaries.
+- **macOS Developer ID + notarization:** `MAC_SIGNING_P12` (base64 P12) and
+  `MAC_SIGNING_PASSWORD` import the Developer ID Application certificate;
+  `MAC_SIGNING_IDENTITY` selects it when multiple identities exist.
+  `NITRO_APPLE_TEAM_ID` bakes the team id into the updater's accepted
+  designated requirement (the original HasteClip certificate remains accepted
+  for older installs), and `APPLE_ID` + `APPLE_TEAM_ID` +
+  `APPLE_APP_SPECIFIC_PASSWORD` (or `APPLE_API_KEY`, `APPLE_API_KEY_ID`,
+  `APPLE_API_ISSUER`) submit the app zip and DMG to `notarytool`, then staple
+  them. Without an identity the script falls back to the HasteClip keychain
+  certificate or an ad hoc build and warns.
