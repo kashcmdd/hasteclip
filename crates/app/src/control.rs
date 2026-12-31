@@ -57,6 +57,10 @@ pub enum Request {
     Screenshot,
     /// Mark the moment in the recording.
     Mark,
+    /// Save clip / mark moment from an untrusted `nitroclip://` URL launch
+    /// (browser or Shortcuts): the app checks the web-links setting and rate
+    /// limit, and says why when refused.
+    UrlAction { action: crate::automation::Action },
     /// Clipping on or off; `on` left out, the other way.
     Clipping { on: Option<bool> },
     Recording { on: Option<bool> },
@@ -582,6 +586,10 @@ impl App {
             Request::Screenshot => reply.no("No screenshots on this system yet"),
             // Done on its connection.
             Request::Mark => reply.ok(),
+            Request::UrlAction { action } => match self.url_action(ctx, action) {
+                Ok(()) => reply.ok(),
+                Err(why) => reply.no(&why),
+            },
             Request::Clipping { on } => {
                 if on.unwrap_or(!self.rec_state.clipping) != self.rec_state.clipping {
                     self.toggle_buffer();
@@ -988,6 +996,8 @@ mod tests {
         let cases = [
             (r#"{"do":"save_clip"}"#, Request::SaveClip { secs: None }),
             (r#"{"id":2,"do":"save_clip","secs":30}"#, Request::SaveClip { secs: Some(30) }),
+            (r#"{"do":"url_action","action":"save-clip"}"#, Request::UrlAction { action: crate::automation::Action::SaveClip }),
+            (r#"{"do":"url_action","action":"mark-moment"}"#, Request::UrlAction { action: crate::automation::Action::MarkMoment }),
             (r#"{"do":"clipping","on":false}"#, Request::Clipping { on: Some(false) }),
             (r#"{"do":"recording"}"#, Request::Recording { on: None }),
             (r#"{"do":"stream","on":true}"#, Request::Stream { on: Some(true) }),

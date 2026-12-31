@@ -1830,6 +1830,11 @@ pub struct RecordSettings {
     /// the fallback for strings not translated yet).
     #[serde(default)]
     pub language: crate::i18n::Language,
+    /// Trust `nitroclip://` URL launches to trigger Save clip / Mark moment.
+    /// Off by default: browsers can open the scheme, so only explicit CLI
+    /// (`--action`) and desktop entries are trusted without this.
+    #[serde(default)]
+    pub allow_web_actions: bool,
     /// Deleting a clip removes it for good instead of moving it to the
     /// Recycle Bin / Trash (then it asks first).
     pub delete_permanently: bool,
@@ -1994,6 +1999,7 @@ impl Default for RecordSettings {
             setup_shown: 0,
             onboarding_done: false,
             language: crate::i18n::Language::System,
+            allow_web_actions: false,
             audio_sources: default_sources(),
             limiter: true,
             game_capture: None,

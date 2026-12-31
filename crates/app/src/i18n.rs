@@ -185,6 +185,12 @@ fn translate_es(key: &str) -> Option<&'static str> {
         "Nothing was saved" => "No se guardó nada",
         // Automation
         "Shortcuts & desktop actions" => "Atajos y acciones del escritorio",
+        "Allow web links to trigger actions" => "Permitir que enlaces web activen acciones",
+        "Off by default. When on, nitroclip:// URLs (including from a browser page or Shortcuts' Open URLs) can save a clip or mark a moment. They are rate-limited and every use shows a toast. `nitroclip --action` and Linux desktop actions stay trusted either way." => {
+            "Desactivado por defecto. Si se activa, las URL nitroclip:// (incluidas las de una página web o Abrir URL de Atajos) pueden guardar un clip o marcar un momento. Tienen límite de frecuencia y cada uso muestra un aviso. `nitroclip --action` y las acciones del escritorio de Linux siguen siendo de confianza."
+        }
+        "On — nitroclip:// links work (rate-limited)" => "Activado — los enlaces nitroclip:// funcionan (con límite)",
+        "Off — use `nitroclip --action` or desktop actions" => "Desactivado — usa `nitroclip --action` o las acciones del escritorio",
         "Save clip" => "Guardar clip",
         "Mark moment" => "Marcar momento",
         "Copy save-clip URL" => "Copiar URL para guardar clip",

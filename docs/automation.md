@@ -31,26 +31,39 @@ hands the request over and exits, so it never opens a second instance or
 touches the log rotation. If NitroClip isn't running the command exits with
 status 1 and logs why.
 
+## Web links (`nitroclip://`)
+
+`nitroclip://save-clip` and `nitroclip://mark-moment` are treated as untrusted
+because a browser page can open them. They are **off by default**; turn on
+**Settings → Shortcuts → Allow web links to trigger actions** to use them.
+When enabled they are rate-limited (at most one every 3 seconds and five per
+minute), and every attempt shows a toast. `nitroclip --action` (all
+platforms) and the Linux `.desktop` actions are trusted CLI invocations and
+do not need that setting.
+
 ## macOS Shortcuts
 
 NitroClip.app declares the `nitroclip` URL scheme (`CFBundleURLTypes` in
 `Info.plist`) and handles `kAEGetURL` Apple events while running.
 
-In the Shortcuts app:
+In the Shortcuts app, either:
 
-1. Create a shortcut and add **Open URLs**.
-2. Enter `nitroclip://save-clip` or `nitroclip://mark-moment`.
-3. Optional: add a **Run Shortcut** / **Open App** step for NitroClip first if
-   the shortcut may run while NitroClip is closed.
-4. Assign the shortcut to a keyboard shortcut, menu bar item, Dock stack, or
-   use it from another Shortcut.
+1. Add **Run Shell Script** with
+   `"/Applications/NitroClip.app/Contents/MacOS/nitroclip" --action save-clip`
+   (or `mark-moment`). This is the trusted CLI path and works without enabling
+   web links; or
+2. Turn on **Allow web links to trigger actions** in NitroClip's Settings, add
+   **Open URLs**, and use `nitroclip://save-clip` or
+   `nitroclip://mark-moment`.
 
-The same URLs work with `open nitroclip://save-clip` in Terminal or any other
-automation that can open a URL. (A native App Intents extension would need a
-Swift/Xcode app-extension target; the URL scheme is the zero-extension route
-and works in Shortcuts' Open URLs action and macOS automations.)
-Not tested on macOS hardware in this change; the plist wiring and Apple-event
-handler compile as part of the macOS target.
+Add a **Run Shortcut** / **Open App** step for NitroClip first if the shortcut
+may run while NitroClip is closed. Assign it to a keyboard shortcut, menu bar
+item, Dock stack, or use it from another Shortcut.
+
+(A native App Intents extension would need a Swift/Xcode app-extension target;
+the CLI and URL scheme work without an extension.) Not tested on macOS
+hardware in this change; the plist wiring and Apple-event handler compile as
+part of the macOS target.
 
 ## Linux desktop actions
 
@@ -82,4 +95,5 @@ entry.
 The CLI command works from shortcuts, Task Scheduler, AutoHotkey and scripts.
 On launch NitroClip registers the `nitroclip://` URL protocol under
 `HKCU\Software\Classes\nitroclip`, so `nitroclip://save-clip` and
-`nitroclip://mark-moment` can also be opened from any URL-capable tool.
+`nitroclip://mark-moment` can also be opened from URL-capable tools when
+**Allow web links to trigger actions** is enabled in Settings → Shortcuts.

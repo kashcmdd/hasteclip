@@ -203,12 +203,14 @@ The app stays **GPL-3.0-or-later**. Source is available here; upstream is at
 - **Setup, diagnostics and automation.** Fresh installs get a three-step
   guided setup (clips folder, sound sources and Save clip shortcut, updates);
   Settings → About and the Feedback menu export a diagnostics zip of recent
-  logs, system info and settings with tokens, stream keys and webhook URLs
-  removed. Shortcuts and desktop tools have **Save clip** and **Mark moment**
-  actions: `nitroclip --action save-clip|mark-moment` everywhere, macOS
-  `nitroclip://save-clip` / `nitroclip://mark-moment` URLs for the Shortcuts
-  app, Linux `.desktop` actions (plus `x-scheme-handler/nitroclip`) and a
-  Windows URL protocol. See [`docs/automation.md`](docs/automation.md).
+  logs, system info and settings with tokens, stream keys, webhook URLs,
+  credential-store secrets and user paths removed, previewed before saving.
+  Shortcuts and desktop tools have **Save clip** and **Mark moment**
+  actions: `nitroclip --action save-clip|mark-moment` everywhere (trusted CLI),
+  macOS Shortcuts Run Shell Script or opt-in `nitroclip://` URLs (`Allow web
+  links to trigger actions`, off by default and rate-limited), Linux
+  `.desktop` actions (plus `x-scheme-handler/nitroclip`) and a Windows URL
+  protocol. See [`docs/automation.md`](docs/automation.md).
   Accessibility adds AccessKit roles/labels and visible keyboard focus for
   custom controls, and the Language setting (System / English / Español)
   uses a translation catalog for the new setup, diagnostics and automation

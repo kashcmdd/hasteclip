@@ -131,7 +131,7 @@ fn group_matches(name: &str, f: &Filter) -> bool {
         "Clips" => f.shows(&["clips folder", "location", "directory", "folder per game", "delete", "trash", "permanently", "output", "recycle", "bin"]),
         "Screenshots" => capture::SCREENSHOTS && f.shows(&["screenshots", "take a screenshot", "shortcut", "hotkey", "format", "png", "jpg", "jpeg", "copy", "clipboard", "paste", "keyboard"]),
         "Saved sound" => f.shows(&["play a sound when a clip is saved", "sound", "volume", "record the sound", "in clip", "add your own"]),
-        "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings", "shortcuts app", "desktop action", "desktop actions", "automation", "url", "command line"]),
+        "Shortcuts" => f.shows(&["shortcuts", "hotkey", "keyboard", "save clip", "take a screenshot", "start or stop clipping", "start or stop recording", "fullscreen games", "input monitoring", "permission", "system settings", "shortcuts app", "desktop action", "desktop actions", "automation", "url", "web link", "web links", "command line"]),
         #[cfg(target_os = "macos")]
         "Permissions" => crate::setup::Need::ALL.iter().any(|n| f.shows(n.words()) || f.shows(&[n.label()])) || f.shows(&["permissions", "privacy", "allow"]),
         "Voice" => f.shows(&["save by voice", "hasteclip that", "speech", "command", "voice samples", "review", "keep", "improve", "nitro clip", "nitro screenshot", "nitro wake", "wake phrase", "voice commands"]),
@@ -1219,9 +1219,25 @@ impl App {
                     h.configure_desktop();
                 }
             }
+            if f.shows(&["web link", "web links", "url", "automation", "shortcuts app", "desktop action", "desktop actions", "command line", "macos shortcuts"]) {
+                let on = self.settings.allow_web_actions;
+                l.row(
+                    Row::new(crate::i18n::t("Allow web links to trigger actions"))
+                        .tip(
+                            crate::i18n::t("Allow web links to trigger actions"),
+                            crate::i18n::t("Off by default. When on, nitroclip:// URLs (including from a browser page or Shortcuts' Open URLs) can save a clip or mark a moment. They are rate-limited and every use shows a toast. `nitroclip --action` and Linux desktop actions stay trusted either way."),
+                        )
+                        .note(if on {
+                            crate::i18n::t("On — nitroclip:// links work (rate-limited)")
+                        } else {
+                            crate::i18n::t("Off — use `nitroclip --action` or desktop actions")
+                        }),
+                    |ui| ui_kit::switch(ui, &mut self.settings.allow_web_actions),
+                );
+            }
             if f.shows(&["shortcuts app", "desktop action", "desktop actions", "automation", "url", "command line", "macos shortcuts"]) {
                 let note = if cfg!(target_os = "macos") {
-                    "In the Shortcuts app, add Open URLs and use nitroclip://save-clip or nitroclip://mark-moment while NitroClip runs."
+                    "In Shortcuts, run `nitroclip --action save-clip` (or mark-moment) with Run Shell Script, or enable web links above and use Open URLs with nitroclip://save-clip."
                 } else if cfg!(target_os = "linux") {
                     "Save clip and Mark moment are desktop actions of NitroClip's launcher entry; scripts can run nitroclip --action save-clip or open nitroclip://save-clip."
                 } else {

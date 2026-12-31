@@ -42,6 +42,11 @@ jobs:
           scripts/rehearse-key-rotation.sh
           bash -n scripts/*.sh
           python3 -m py_compile scripts/verify_release.py scripts/rollout_guard.py scripts/check_pointer_expiry.py scripts/changelog_section.py
+          # The current version must have a changelog section, and a missing
+          # one must fail (so release packaging refuses it too).
+          version="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)"
+          python3 scripts/changelog_section.py "$version" >/dev/null
+          ! python3 scripts/changelog_section.py 0.0.0-missing >/dev/null 2>&1
 
       - run: cargo clippy --workspace --all-targets
 

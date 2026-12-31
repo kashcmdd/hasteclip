@@ -16,15 +16,49 @@
 
 use std::io::{BufRead, BufReader, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::time::Duration;
+use std::time::{Duration, Instant};
+
+/// URL actions are rate-limited: at least this long between accepted actions...
+const URL_ACTION_GAP: Duration = Duration::from_secs(3);
+/// ...and at most this many in a rolling minute.
+const URL_ACTIONS_PER_MINUTE: usize = 5;
+
+/// Whether a URL-origin action is allowed now: prunes old timestamps, checks
+/// the gap and rolling-minute cap, and records `now` when allowed.
+pub fn allow_url_action(log: &mut Vec<Instant>, now: Instant) -> bool {
+    log.retain(|t| now.saturating_duration_since(*t) < Duration::from_secs(60));
+    if log.last().is_some_and(|t| now.saturating_duration_since(*t) < URL_ACTION_GAP) || log.len() >= URL_ACTIONS_PER_MINUTE {
+        return false;
+    }
+    log.push(now);
+    true
+}
+
+use serde::{Deserialize, Serialize};
 
 /// An automation action.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Action {
     /// Save a clip while clipping, or mark the moment while recording.
     SaveClip,
     /// Mark the moment in the recording.
     MarkMoment,
+}
+
+/// Where an action launch came from: an explicit local CLI command or a
+/// `nitroclip://` URL opened by a browser/Shortcuts. URL launches are
+/// untrusted and subject to the web-links setting and rate limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Cli,
+    Url,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Invocation {
+    pub action: Action,
+    pub source: Source,
 }
 
 impl Action {
@@ -39,10 +73,11 @@ impl Action {
         format!("nitroclip://{}", self.slug())
     }
 
-    fn request_line(self) -> &'static str {
-        match self {
-            Action::SaveClip => r#"{"id":1,"do":"save_clip"}"#,
-            Action::MarkMoment => r#"{"id":1,"do":"mark"}"#,
+    fn request_line(self, source: Source) -> String {
+        match (self, source) {
+            (Action::SaveClip, Source::Cli) => r#"{"id":1,"do":"save_clip"}"#.to_owned(),
+            (Action::MarkMoment, Source::Cli) => r#"{"id":1,"do":"mark"}"#.to_owned(),
+            (action, Source::Url) => format!(r#"{{"id":1,"do":"url_action","action":"{}"}}"#, action.slug()),
         }
     }
 }
@@ -59,22 +94,24 @@ pub fn action_from_url(url: &str) -> Option<Action> {
     }
 }
 
-/// Read an action from command-line arguments (without the program name):
-/// `--action save-clip`, `-a mark-moment`, `action save-clip`, or a
-/// `nitroclip://…` URL.
-pub fn action_from_args(args: impl IntoIterator<Item = String>) -> Option<Action> {
+/// Read an action and its trust source from command-line arguments (without
+/// the program name): `--action save-clip`, `-a mark-moment`,
+/// `action save-clip` are explicit CLI invocations (trusted); a bare
+/// `nitroclip://…` URL (how browsers and macOS Shortcuts launch the app) is
+/// a URL invocation (untrusted, see [`Source::Url`]).
+pub fn invocation_from_args(args: impl IntoIterator<Item = String>) -> Option<Invocation> {
     let mut args = args.into_iter();
     while let Some(arg) = args.next() {
         let lower = arg.to_ascii_lowercase();
         if lower == "--action" || lower == "-a" || lower == "action" {
             let value = args.next()?;
             if let Some(action) = action_from_url(&format!("nitroclip://{}", value.trim_matches('/'))) {
-                return Some(action);
+                return Some(Invocation { action, source: Source::Cli });
             }
         } else if let Some(action) = action_from_url(&arg) {
-            return Some(action);
+            return Some(Invocation { action, source: Source::Url });
         } else if let Some(action) = lower.strip_prefix("--action=").and_then(|v| action_from_url(&format!("nitroclip://{}", v.trim_matches('/')))) {
-            return Some(action);
+            return Some(Invocation { action, source: Source::Cli });
         }
     }
     None
@@ -82,20 +119,24 @@ pub fn action_from_args(args: impl IntoIterator<Item = String>) -> Option<Action
 
 /// Ask the running NitroClip to do `action` over its local control port.
 /// Returns NitroClip's reason when it couldn't do it.
-pub fn run(action: Action) -> Result<(), String> {
-    run_on(crate::tray::PORT, action)
+pub fn run(action: Action, source: Source) -> Result<(), String> {
+    run_on(crate::tray::PORT, action, source)
 }
 
-fn run_on(port: u16, action: Action) -> Result<(), String> {
+fn run_on(port: u16, action: Action, source: Source) -> Result<(), String> {
     let addr = SocketAddr::from(([127, 0, 0, 1], port));
     let mut stream = TcpStream::connect_timeout(&addr, Duration::from_secs(2))
         .map_err(|_| "NitroClip isn't running (or isn't responding on its control port)".to_owned())?;
     let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
-    let hello = b"ctrl{\"hello\":2,\"client\":\"nitroclip-automation\"}\n";
-    stream.write_all(hello).map_err(|e| format!("Couldn't reach NitroClip: {e}"))?;
-    stream.write_all(action.request_line().as_bytes()).map_err(|e| format!("Couldn't send the action: {e}"))?;
+    let client = match source {
+        Source::Cli => "nitroclip-automation",
+        Source::Url => "nitroclip-url",
+    };
+    let hello = format!("ctrl{{\"hello\":2,\"client\":\"{client}\"}}\n");
+    stream.write_all(hello.as_bytes()).map_err(|e| format!("Couldn't reach NitroClip: {e}"))?;
+    stream.write_all(action.request_line(source).as_bytes()).map_err(|e| format!("Couldn't send the action: {e}"))?;
     stream.write_all(b"\n").map_err(|e| format!("Couldn't send the action: {e}"))?;
     let mut reader = BufReader::new(stream);
     let mut line = String::new();
@@ -152,6 +193,22 @@ mod tests {
     use super::*;
 
     #[test]
+    fn url_actions_are_off_by_default_and_rate_limited() {
+        assert!(!crate::settings::RecordSettings::default().allow_web_actions);
+        let base = Instant::now();
+        let mut log = Vec::new();
+        assert!(allow_url_action(&mut log, base));
+        assert!(!allow_url_action(&mut log, base + Duration::from_secs(1)), "gap enforced");
+        assert!(allow_url_action(&mut log, base + Duration::from_secs(4)));
+        assert!(allow_url_action(&mut log, base + Duration::from_secs(8)));
+        assert!(allow_url_action(&mut log, base + Duration::from_secs(12)));
+        assert!(allow_url_action(&mut log, base + Duration::from_secs(16)));
+        assert_eq!(log.len(), 5);
+        assert!(!allow_url_action(&mut log, base + Duration::from_secs(20)), "five a minute at most");
+        assert!(allow_url_action(&mut log, base + Duration::from_secs(61)), "old entries expire");
+    }
+
+    #[test]
     fn parses_urls_and_arguments() {
         assert_eq!(action_from_url("nitroclip://save-clip"), Some(Action::SaveClip));
         assert_eq!(action_from_url("NITROCLIP://save_clip/"), Some(Action::SaveClip));
@@ -160,12 +217,14 @@ mod tests {
         assert_eq!(action_from_url("nitroclip://nope"), None);
         assert_eq!(action_from_url("https://example.com/save-clip"), None);
         let args = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
-        assert_eq!(action_from_args(args(&["--action", "save-clip"])), Some(Action::SaveClip));
-        assert_eq!(action_from_args(args(&["-a", "mark"])), Some(Action::MarkMoment));
-        assert_eq!(action_from_args(args(&["action", "save-clip"])), Some(Action::SaveClip));
-        assert_eq!(action_from_args(args(&["--action=mark-moment"])), Some(Action::MarkMoment));
-        assert_eq!(action_from_args(args(&["nitroclip://save-clip"])), Some(Action::SaveClip));
-        assert_eq!(action_from_args(args(&["--autostart"])), None);
+        let cli = |action| Some(Invocation { action, source: Source::Cli });
+        let url = |action| Some(Invocation { action, source: Source::Url });
+        assert_eq!(invocation_from_args(args(&["--action", "save-clip"])), cli(Action::SaveClip));
+        assert_eq!(invocation_from_args(args(&["-a", "mark"])), cli(Action::MarkMoment));
+        assert_eq!(invocation_from_args(args(&["action", "save-clip"])), cli(Action::SaveClip));
+        assert_eq!(invocation_from_args(args(&["--action=mark-moment"])), cli(Action::MarkMoment));
+        assert_eq!(invocation_from_args(args(&["nitroclip://save-clip"])), url(Action::SaveClip));
+        assert_eq!(invocation_from_args(args(&["--autostart"])), None);
     }
 
     #[test]
@@ -186,14 +245,14 @@ mod tests {
             stream.write_all(reply.as_bytes()).unwrap();
             (hello, request)
         });
-        assert_eq!(run_on(port, Action::SaveClip), Ok(()));
+        assert_eq!(run_on(port, Action::SaveClip, Source::Cli), Ok(()));
         let (hello, request) = server.join().unwrap();
         assert!(hello.starts_with("ctrl{\"hello\":2"), "{hello}");
         assert!(request.contains("\"do\":\"save_clip\""), "{request}");
 
         let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let port = listener.local_addr().unwrap().port();
-        std::thread::spawn(move || {
+        let server = std::thread::spawn(move || {
             let (mut stream, _) = listener.accept().unwrap();
             let mut reader = BufReader::new(stream.try_clone().unwrap());
             let mut line = String::new();
@@ -201,7 +260,24 @@ mod tests {
             reader.read_line(&mut line).unwrap();
             stream.write_all(b"{\"reply\":1,\"ok\":false,\"why\":\"Not recording\"}\n").unwrap();
         });
-        assert_eq!(run_on(port, Action::MarkMoment), Err("Not recording".into()));
+        assert_eq!(run_on(port, Action::MarkMoment, Source::Cli), Err("Not recording".into()));
+        server.join().unwrap();
+
+        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            reader.read_line(&mut line).unwrap();
+            stream.write_all(b"{\"reply\":1,\"ok\":true}\n").unwrap();
+            line
+        });
+        assert_eq!(run_on(port, Action::SaveClip, Source::Url), Ok(()));
+        let request = server.join().unwrap();
+        assert!(request.contains("\"do\":\"url_action\""), "{request}");
+        assert!(request.contains("\"action\":\"save-clip\""), "{request}");
     }
 
     #[test]

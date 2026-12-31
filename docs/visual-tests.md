@@ -12,6 +12,12 @@ Checked-in baseline PNGs live in `crates/app/tests/visual/baseline/`:
 - `controls-gallery.png` — ui_kit controls (buttons, rows, switch, segmented,
   choice field, value field, text field, menu items, keycaps).
 
+A platform can have its own baseline at
+`baseline/<os>/<name>.png` (`linux`, `macos`, `windows`); when present it is
+used instead of the shared one. That keeps the shared set small while allowing
+a per-OS baseline if font rasterisation on one runner differs enough to trip
+the tolerance (0.2% of pixels, channel delta over 12).
+
 The rasteriser uses the app's bundled Hanken Grotesk and Phosphor fonts, the
 Nitro dark palette, and reduced-motion mode for deterministic frames.
 

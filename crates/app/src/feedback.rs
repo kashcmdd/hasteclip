@@ -17,7 +17,7 @@ use egui::{Rect, Sense};
 use egui_phosphor::regular as icon;
 
 use crate::App;
-use crate::ui_kit::{self, Item};
+use crate::ui_kit::{self, Btn, Dismissed as _, Item};
 
 /// What the menu was asked for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,9 +94,19 @@ impl App {
         ctx.open_url(egui::OpenUrl::new_tab(url));
     }
 
-    /// Ask where to save a diagnostics zip, then write it. Nothing is sent:
-    /// the file stays wherever the person picks until they share it.
+    /// Build the diagnostics preview so the person can inspect the entries
+    /// (secrets and user paths already redacted) before choosing where to
+    /// save the zip.
     pub(crate) fn export_diagnostics(&mut self) {
+        match crate::diagnostics::preview(&self.settings) {
+            Ok(preview) => self.diagnostics_preview = Some(preview),
+            Err(e) => self.toast_error(crate::i18n::format("Couldn't export diagnostics: {}", &[&e])),
+        }
+    }
+
+    /// After the preview is confirmed: ask where to save the zip, then write
+    /// it. Nothing is sent; the file stays where the person picks.
+    fn save_diagnostics(&mut self) {
         let mut dialog = rfd::FileDialog::new()
             .add_filter("Zip archive", &["zip"])
             .set_file_name(crate::diagnostics::suggested_name());
@@ -110,6 +120,42 @@ impl App {
                 self.toast_icon(icon::FILE_ZIP, text);
             }
             Err(e) => self.toast_error(crate::i18n::format("Couldn't export diagnostics: {}", &[&e])),
+        }
+    }
+
+    /// Preview dialog before saving a diagnostics bundle.
+    pub(crate) fn diagnostics_dialog(&mut self, ctx: &egui::Context) {
+        let Some(preview) = self.diagnostics_preview.clone() else { return };
+        let (mut confirm, mut cancel) = (false, false);
+        let modal = ui_kit::dialog(ctx, "diagnostics_preview", 580.0, |ui| {
+            let p = crate::theme::pal(ui);
+            ui_kit::dialog_title(ui, crate::i18n::t("Export diagnostics"));
+            ui_kit::dialog_text(
+                ui,
+                "Review what will be saved. Secrets, tokens, webhook URLs and user paths are redacted; nothing is uploaded or saved until you choose a location.",
+            );
+            ui.add_space(6.0);
+            egui::ScrollArea::vertical().id_salt("diagnostics_preview_scroll").max_height(360.0).show(ui, |ui| {
+                for entry in &preview.entries {
+                    ui.label(crate::theme::text(format!("{}  ({} bytes)", entry.name, entry.size), 12.5, crate::theme::W::Semibold).color(p.text));
+                    ui.add(egui::Label::new(crate::theme::text(entry.text.trim(), 11.5, crate::theme::W::Regular).color(p.text2)).wrap());
+                    ui.add_space(8.0);
+                }
+            });
+            ui_kit::dialog_buttons(ui, |ui| {
+                if Btn::primary(crate::i18n::t("Export…")).id("diagnostics_confirm").show(ui).clicked() {
+                    confirm = true;
+                }
+                if Btn::ghost("Cancel").show(ui).clicked() {
+                    cancel = true;
+                }
+            });
+        });
+        if confirm {
+            self.diagnostics_preview = None;
+            self.save_diagnostics();
+        } else if cancel || modal.dismissed() {
+            self.diagnostics_preview = None;
         }
     }
 

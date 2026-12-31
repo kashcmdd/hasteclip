@@ -400,9 +400,9 @@ fn main() -> eframe::Result<()> {
     // A shortcut/desktop action/URL launch (`nitroclip --action save-clip`,
     // `nitroclip://mark-moment`): hand it to the running app over its local
     // control port and exit, before single-instance or settings work.
-    if let Some(action) = automation::action_from_args(std::env::args().skip(1)) {
-        log::info!("automation: asking NitroClip to {}", action.slug());
-        let result = automation::run(action);
+    if let Some(invocation) = automation::invocation_from_args(std::env::args().skip(1)) {
+        log::info!("automation: asking NitroClip to {} ({:?})", invocation.action.slug(), invocation.source);
+        let result = automation::run(invocation.action, invocation.source);
         match &result {
             Ok(()) => log::info!("automation: done"),
             Err(e) => log::error!("automation failed: {e}"),
@@ -1131,6 +1131,8 @@ struct App {
     setup_open: bool,
     /// The first-run setup wizard's state, while it's open (see `onboarding`).
     onboarding: Option<onboarding::State>,
+    /// Diagnostics bundle preview waiting for confirmation before saving.
+    diagnostics_preview: Option<diagnostics::Preview>,
     /// What was shown last frame (page, library filter, Settings' pane), to
     /// scroll a new view back to the top and bring its content in.
     last_view: Option<(Page, library::Filter, Option<settings_ui::Pane>)>,
@@ -1170,6 +1172,8 @@ struct App {
     /// A Stream Deck, or another app on this computer, controlling this one
     /// (see `control.rs`).
     control: control::Control,
+    /// Recently accepted `nitroclip://` URL actions, for rate limiting.
+    url_actions: Vec<Instant>,
     /// Listens for "HasteClip that".
     pub(crate) voice: voice::Voice,
     pub(crate) voice_review: voice_review::Review,
@@ -1231,6 +1235,13 @@ impl App {
         let current_version = env!("CARGO_PKG_VERSION");
         let settings_before_decision = settings.to_json();
         let first_run = settings.last_seen_version.is_none() && !settings::saved_before();
+        let has_current_entry = changelog::entry_for(current_version).is_some();
+        if !has_current_entry && !first_run && !test_instance() && !demo::on() {
+            log::warn!(
+                "changelog: this build has no CHANGELOG.md section for {current_version}; keeping last_seen_version so the next update still shows notes"
+            );
+        }
+        let mark_seen = has_current_entry || first_run || test_instance() || demo::on();
         let decision = changelog::whats_new_to_show(
             settings.last_seen_version.as_deref(),
             current_version,
@@ -1240,7 +1251,7 @@ impl App {
         let mut whats_new = None;
         match decision {
             changelog::WhatsNew::FirstInstall | changelog::WhatsNew::Nothing => {
-                if settings.last_seen_version.as_deref() != Some(current_version) {
+                if mark_seen && settings.last_seen_version.as_deref() != Some(current_version) {
                     settings.last_seen_version = Some(current_version.to_owned());
                 }
             }
@@ -1365,6 +1376,7 @@ impl App {
             voice_review: Default::default(),
             quick_save,
             control,
+            url_actions: Vec::new(),
             hotkeys,
             recording_shortcut: None,
             confirm_reset: false,
@@ -1507,6 +1519,7 @@ impl App {
             wake_prompt,
             setup_open,
             onboarding: None,
+            diagnostics_preview: None,
             edit_return: None,
             nav: nav::History::default(),
             web_images: Default::default(),
@@ -2354,6 +2367,7 @@ impl eframe::App for App {
             || self.wake_prompt
             || self.setup_open
             || self.onboarding.is_some()
+            || self.diagnostics_preview.is_some()
             || self.show_keys.is_some()
             || ctx.memory(|m| m.top_modal_layer().is_some())
             || ctx.any_popup_open();
@@ -2426,6 +2440,7 @@ impl eframe::App for App {
         #[cfg(target_os = "macos")]
         self.setup_dialog(&ctx);
         self.onboarding_dialog(&ctx);
+        self.diagnostics_dialog(&ctx);
         ui_kit::pointer_cursor(&ctx);
         ui_kit::lenient_clicks(&ctx);
         laps.lap("dialogs");
@@ -2902,7 +2917,9 @@ impl App {
                 }
                 tray::Cmd::SaveClip => self.save_clip(),
                 tray::Cmd::ShareLastClip => self.share_last_clip(),
-                tray::Cmd::Action(action) => self.run_automation(ctx, action),
+                tray::Cmd::Action(action) => {
+                    let _ = self.url_action(ctx, action);
+                }
                 tray::Cmd::ToggleBuffer => self.toggle_buffer(),
                 tray::Cmd::ToggleMicMute => self.toggle_mic_mute(),
                 tray::Cmd::ToggleOverlay => {
@@ -4196,26 +4213,57 @@ impl App {
         );
     }
 
-    /// Do a macOS Shortcuts / native automation action that arrived without a
-    /// control connection.
-    fn run_automation(&mut self, ctx: &egui::Context, action: crate::automation::Action) {
-        match action {
+    /// Do an untrusted `nitroclip://` action (browser page or macOS Shortcuts
+    /// URL): off by default, rate-limited (at most one every 3 s and five a
+    /// minute), and every outcome is toasted so the person sees what a web
+    /// link did.
+    pub(crate) fn url_action(&mut self, ctx: &egui::Context, action: crate::automation::Action) -> Result<(), String> {
+        if !self.settings.allow_web_actions {
+            let why = "Web links can't trigger actions (turn on Allow web links to trigger actions in Settings → Shortcuts)";
+            self.toast_error(why);
+            ctx.request_repaint();
+            return Err("Web link actions are off".into());
+        }
+        if !crate::automation::allow_url_action(&mut self.url_actions, Instant::now()) {
+            self.toast_error("Web link actions are rate-limited; try again in a few seconds");
+            ctx.request_repaint();
+            return Err("Too many web link actions".into());
+        }
+        let result = match action {
             crate::automation::Action::SaveClip => {
                 if self.rec_state.clipping {
                     self.save_clip();
+                    Ok(())
                 } else if self.rec_state.recording {
-                    let _ = self.quick_save.mark_moment();
+                    if self.quick_save.mark_moment() {
+                        Ok(())
+                    } else {
+                        Err("Not recording".to_owned())
+                    }
                 } else {
-                    self.toast_error("Clipping isn't on");
+                    Err("Clipping isn't on".to_owned())
                 }
             }
             crate::automation::Action::MarkMoment => {
-                if !self.quick_save.mark_moment() {
-                    self.toast_error("Not recording");
+                if self.quick_save.mark_moment() {
+                    Ok(())
+                } else {
+                    Err("Not recording".to_owned())
                 }
             }
+        };
+        match &result {
+            Ok(()) => {
+                let what = match action {
+                    crate::automation::Action::SaveClip => "Web link: Save clip",
+                    crate::automation::Action::MarkMoment => "Web link: Mark moment",
+                };
+                self.toast_icon(egui_phosphor::regular::LINK, what);
+            }
+            Err(why) => self.toast_error(why.clone()),
         }
         ctx.request_repaint();
+        result
     }
 
     /// Share the most recently saved clip to Nitro (tray menu).

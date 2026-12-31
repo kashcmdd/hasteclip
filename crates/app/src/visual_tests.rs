@@ -28,6 +28,19 @@ fn baseline_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/visual/baseline")
 }
 
+/// Use an OS-specific baseline (`baseline/<os>/<name>.png`) when present,
+/// else the shared `baseline/<name>.png`. This lets CI add a per-OS baseline
+/// only for the platform whose font rasterisation differs.
+fn baseline_path(name: &str, for_write: bool) -> PathBuf {
+    let shared = baseline_dir().join(format!("{name}.png"));
+    let per_os = baseline_dir().join(std::env::consts::OS).join(format!("{name}.png"));
+    if per_os.exists() || (for_write && baseline_dir().join(std::env::consts::OS).is_dir()) {
+        per_os
+    } else {
+        shared
+    }
+}
+
 fn diff_dir() -> PathBuf {
     // `target/visual-diffs` under the workspace target dir, where CI uploads.
     PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/visual-diffs")
@@ -190,12 +203,15 @@ fn sample(tex: &Texture, uv: Pos2) -> [u8; 4] {
 }
 
 fn compare_png(name: &str, actual: &[u8]) {
-    let baseline = baseline_dir().join(format!("{name}.png"));
     if std::env::var_os("UPDATE_VISUAL_BASELINES").is_some() {
-        std::fs::create_dir_all(baseline_dir()).unwrap();
+        let baseline = baseline_path(name, true);
+        if let Some(parent) = baseline.parent() {
+            std::fs::create_dir_all(parent).unwrap();
+        }
         write_png(&baseline, actual).unwrap();
         return;
     }
+    let baseline = baseline_path(name, false);
     let expected = std::fs::read(&baseline).unwrap_or_else(|e| {
         panic!(
             "missing visual baseline {}: {e}. Generate it with UPDATE_VISUAL_BASELINES=1 cargo test -p nitroclip visual_tests",

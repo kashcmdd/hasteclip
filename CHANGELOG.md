@@ -5,6 +5,28 @@ One section per released version, newest first. Sections use **Added**,
 version's section for the signed release manifest and release notes, and the
 app embeds this file for the post-update What's new window.
 
+## 0.11.0-nitro.78 — 2026-12-31
+
+### Improved
+- `nitroclip://` URL actions (browser pages and Shortcuts' Open URLs) are now
+  untrusted: **Settings → Shortcuts → Allow web links to trigger actions** is
+  off by default, URL actions are rate-limited (one every 3 seconds, at most
+  five a minute), and every accepted or refused URL action shows a toast.
+  `nitroclip --action` and Linux `.desktop` actions remain trusted CLI paths;
+  macOS Shortcuts can use **Run Shell Script** with `--action` instead.
+- Diagnostics export now previews the zip's entries (with redacted contents)
+  before asking where to save, and redaction covers keychain/credential-store
+  secrets, saved link tokens and manage URLs, bearer headers, Discord webhook
+  URLs, `u1.…` uploader tokens, manage cookies, sensitive query/JSON fields,
+  and user folder paths (`/home/<name>`, `/Users/<name>`, `C:\Users\<name>`).
+- Missing `CHANGELOG.md` sections for the running version now log a warning
+  and leave `last_seen_version` unchanged instead of silently skipping notes;
+  CI checks both that the current version has a section and that a missing
+  section fails `scripts/changelog_section.py`.
+- Snapshot tests can use per-OS baselines (`baseline/<os>/<name>.png`) while
+  keeping the shared baseline set as the fallback; docs note the 0.2% pixel
+  tolerance and per-OS update process.
+
 ## 0.11.0-nitro.77 — 2026-12-29
 
 ### Added
